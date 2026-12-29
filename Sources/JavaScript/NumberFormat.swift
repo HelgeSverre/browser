@@ -265,6 +265,9 @@ extension JSNumberFormat {
             append("literal", upTo: range.upperBound)
             return parts
         }
+        // Some unit patterns express the count in the word itself, as in
+        // the Arabic dual. In that case there is no number to substitute.
+        if digits.isEmpty && !names.isEmpty { return parts(in: 0..<text.count) }
         return parts(in: 0..<start) + number + parts(in: end..<text.count)
     }
 

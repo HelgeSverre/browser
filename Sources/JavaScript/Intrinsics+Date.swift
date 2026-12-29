@@ -401,6 +401,14 @@ extension JSInterpreter {
         method(prototype, "toUTCString", 0) { interpreter, this, _, _ in
             .string(JSTime.utcString(try interpreter.timeValue(this, "toUTCString")))
         }
+        method(prototype, "toTemporalInstant", 0) { interpreter, this, _, _ in
+            let time = try interpreter.timeValue(this, "toTemporalInstant")
+            guard time.isFinite else {
+                throw JSError.range("Date.prototype.toTemporalInstant requires a valid finite Date")
+            }
+            let ns = Int128(Int64(time)) * TemporalMath.nsPerMillisecond
+            return .object(try interpreter.makeTemporalInstant(ns))
+        }
         if let utcString = prototype.ownProperty("toUTCString") {
             prototype.defineOwn("toGMTString", utcString)
         }

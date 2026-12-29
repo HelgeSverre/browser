@@ -554,7 +554,7 @@ extension JSObject: JSReferenceHolder {
         case .enumeration(let state): graph.visit(record: state)
         case .typedArray(let state): graph.visit(record: state)
         case .proxy(let state): graph.visit(record: state)
-        case .arrayBuffer, .dateTimeFormat, .weakRef, .regExp, nil: break
+        case .arrayBuffer, .dateTimeFormat, .weakRef, .regExp, .temporal, nil: break
         }
     }
 }

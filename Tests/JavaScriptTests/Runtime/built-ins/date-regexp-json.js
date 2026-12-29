@@ -25,6 +25,103 @@ describe("Date", () => {
     });
 });
 
+describe("Temporal", () => {
+    test("zoned differences retain the clock remainder after counting whole months", () => {
+        const start = Temporal.ZonedDateTime.from("2024-01-15T00:00Z[UTC]");
+        const end = Temporal.ZonedDateTime.from("2024-02-15T01:00Z[UTC]");
+        const options = { largestUnit: "month" };
+        expect(start.until(end, options).toString()).toBe("P1MT1H");
+        expect(end.since(start, options).toString()).toBe("P1MT1H");
+        expect(start.since(end, options).toString()).toBe("-P1MT1H");
+    });
+
+    test("the two sides of a clock change use the same transition instant", () => {
+        const before = Temporal.ZonedDateTime.from("2024-03-09T12:00[America/New_York]");
+        const after = before.add({ days: 1 });
+        expect(after.hour).toBe(12);
+        expect(before.until(after, { largestUnit: "hour" }).hours).toBe(23);
+        expect(before.until(after, { largestUnit: "day" }).days).toBe(1);
+        expect(after.hoursInDay).toBe(23);
+        const transition = before.getTimeZoneTransition("next");
+        expect(transition.toInstant().toString()).toBe("2024-03-10T07:00:00Z");
+        expect(after.getTimeZoneTransition("previous").equals(transition)).toBe(true);
+        expect(transition.subtract({ nanoseconds: 1 }).getTimeZoneTransition("next").equals(transition)).toBe(true);
+        expect(transition.add({ nanoseconds: 1 }).getTimeZoneTransition("previous").equals(transition)).toBe(true);
+    });
+
+    test("zone aliases compare by primary identifier and offsets retain their input precision", () => {
+        const eastern = new Temporal.ZonedDateTime(0n, "us/eastern");
+        expect(eastern.timeZoneId).toBe("US/Eastern");
+        expect(eastern.equals(eastern.withTimeZone("America/New_York"))).toBe(true);
+        expect(eastern.equals(eastern.withTimeZone("-05:00"))).toBe(false);
+        const date = "1900-01-01T12:00";
+        const zone = "[Europe/Paris]";
+        const paris = Temporal.ZonedDateTime.from(date + "+00:09" + zone);
+        expect(paris.offset).toBe("+00:09:21");
+        expect(paris.toString()).toBe(date + ":00+00:09" + zone);
+        expect(() => Temporal.ZonedDateTime.from(date + "+00:09:00" + zone)).toThrow(RangeError);
+    });
+
+    test("calendar fields distinguish eras, leap months, and constrained month ends", () => {
+        const bce = Temporal.PlainDate.from({ calendar: "gregory", era: "bce", eraYear: 1, month: 2, day: 29 });
+        expect(bce.year).toBe(0);
+        expect(bce.eraYear).toBe(1);
+        expect(bce.with({ era: "ce", eraYear: 2 }).day).toBe(28);
+        expect(() => bce.with({ year: 2, era: "ce", eraYear: 1 })).toThrow(RangeError);
+        const adar = new Temporal.PlainDate(2024, 2, 15, "hebrew");
+        expect(adar.monthCode).toBe("M05L");
+        expect(adar.month).toBe(6);
+        expect(adar.monthsInYear).toBe(13);
+        expect(adar.add({ months: 1 }).monthCode).toBe("M06");
+        const thai = Temporal.PlainDate.from({ calendar: "buddhist", year: 2566, month: 2, day: 31 });
+        expect(thai.toString()).toBe("2023-02-28[u-ca=buddhist]");
+    });
+
+    test("out-of-range calendar fields and month arithmetic cannot wrap into valid dates", () => {
+        expect(() => Temporal.PlainDate.from({ calendar: "persian", year: 1e9, month: 1, day: 1 }))
+            .toThrow(RangeError);
+        for (const calendar of ["indian", "persian"]) {
+            const start = new Temporal.PlainDate(2024, 1, 15, calendar);
+            expect(() => start.add({ months: 140000000 })).toThrow(RangeError);
+        }
+    });
+
+    test("partial dates preserve the source calendar and the ISO reference date", () => {
+        const date = new Temporal.PlainDate(2024, 2, 15, "hebrew");
+        expect(Temporal.PlainYearMonth.from(date).equals(date.toPlainYearMonth())).toBe(true);
+        expect(Temporal.PlainMonthDay.from(date).equals(date.toPlainMonthDay())).toBe(true);
+        const leap = new Temporal.PlainMonthDay(2, 29, "gregory", 2000);
+        expect(leap.toString({ calendarName: "never" })).toBe("2000-02-29");
+        expect(leap.toPlainDate({ era: "ce", eraYear: 2023 }).day).toBe(28);
+        expect(new Temporal.PlainYearMonth(2010, 5, "gregory", 16).toString({ calendarName: "never" }))
+            .toBe("2010-05-16");
+        const yearMonth = date.toPlainYearMonth();
+        expect(yearMonth.toLocaleString("en-US-u-ca-hebrew"))
+            .toBe(yearMonth.toLocaleString("en-US", { calendar: "hebrew" }));
+        expect(() => yearMonth.toLocaleString("en-US-u-ca-hebrew", { calendar: "gregory" })).toThrow(RangeError);
+        expect(Temporal.PlainMonthDay.from("+999999-03-02").toString()).toBe("03-02");
+    });
+
+    test("durations localize unit lists and fractional seconds with a single sign", () => {
+        const duration = Temporal.Duration.from("-PT1H2M3.004S");
+        expect(duration.toLocaleString("en-US", { style: "digital" })).toBe("-1:02:03.004");
+        expect(duration.toLocaleString("en-US", { style: "digital", fractionalDigits: 2 })).toBe("-1:02:03.00");
+        expect(Temporal.Duration.from("PT1H2M").toLocaleString("en-US", { style: "long" }))
+            .toBe("1 hour, 2 minutes");
+        // The Arabic dual form already expresses the count.
+        expect(Temporal.Duration.from("P2D").toLocaleString("ar-EG", { style: "long" })).toBe("يومان");
+        expect(() => duration.toLocaleString("en-US", { hours: "numeric", seconds: "long" })).toThrow(RangeError);
+    });
+
+    test("epoch nanoseconds use BigInt coercion and retain the precision of the input", () => {
+        expect(new Temporal.Instant("0x10").epochNanoseconds).toBe(16n);
+        expect(new Date(-1).toTemporalInstant().epochNanoseconds).toBe(-1000000n);
+        expect(() => Temporal.Instant.fromEpochNanoseconds("1" + "0".repeat(100))).toThrow(RangeError);
+        expect(() => new Temporal.PlainDate(1e100, 2, 1)).toThrow(RangeError);
+        expect(() => new Temporal.Duration(0, 0, 0, 0, 1.25)).toThrow(RangeError);
+    });
+});
+
 describe("Date.parse", () => {
     test("numeric dates are local time with the month before the day", () => {
         const at = (...fields) => new Date(...fields).getTime();
@@ -42,6 +139,25 @@ describe("Date.parse", () => {
 });
 
 describe("Intl.DateTimeFormat", () => {
+    test("Temporal wall times and instants use the selected time zone on the given date", () => {
+        const options = { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+        const format = new Intl.DateTimeFormat("en-GB", options);
+        for (const [date, offset] of [["2024-01-12", "-05:00"], ["2024-07-12", "-04:00"]]) {
+            const wall = Temporal.PlainDateTime.from(date + "T09:15");
+            const instant = Temporal.Instant.from(date + "T09:15" + offset);
+            expect(format.format(wall)).toBe("09:15");
+            expect(format.format(instant)).toBe(format.format(wall));
+            expect(format.formatToParts(wall).find(part => part.type === "hour").value).toBe("09");
+            expect(wall.toLocaleString("en-GB", options)).toBe("09:15");
+            expect(instant.toLocaleString("en-GB", options)).toBe("09:15");
+        }
+        const gap = Temporal.PlainDateTime.from("2024-03-10T02:15");
+        expect(format.format(gap)).toBe("02:15");
+        expect(() => format.format(Temporal.PlainDate.from("2024-03-10"))).toThrow(TypeError);
+        expect(() => format.format(new Temporal.Duration())).toThrow(TypeError);
+        expect(() => format.format(new Temporal.ZonedDateTime(0n, "UTC"))).toThrow(TypeError);
+    });
+
     test("constructs formats with a selected zone and reports independent effective options", () => {
         const options = { timeZone: "UTC" };
         const called = Intl.DateTimeFormat("en-US", options);

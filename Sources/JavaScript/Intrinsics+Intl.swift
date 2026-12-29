@@ -12,6 +12,7 @@ final class JSDateTimeFormatState {
     let dateStyle: DateFormatter.Style?
     let timeStyle: DateFormatter.Style?
     let template: String
+    let defaultComponents: Bool
     var boundFormat: JSObject?
 
     init(
@@ -22,7 +23,8 @@ final class JSDateTimeFormatState {
         components: [String: String],
         dateStyle: DateFormatter.Style?,
         timeStyle: DateFormatter.Style?,
-        template: String
+        template: String,
+        defaultComponents: Bool
     ) {
         self.locale = locale
         self.localeIdentifier = localeIdentifier
@@ -34,6 +36,7 @@ final class JSDateTimeFormatState {
         self.dateStyle = dateStyle
         self.timeStyle = timeStyle
         self.template = template
+        self.defaultComponents = defaultComponents
     }
 
     func formatter() -> DateFormatter {
@@ -325,7 +328,7 @@ extension JSInterpreter {
 
     /// Parts of a date that an operation can require or fall back to.
     enum DateParts {
-        case date, time, all
+        case date, time, all, yearMonth, monthDay
 
         fileprivate var names: [String] {
             let date = ["year", "month", "day"]
@@ -334,6 +337,8 @@ extension JSInterpreter {
             case .date: date
             case .time: time
             case .all: date + time
+            case .yearMonth: ["year", "month"]
+            case .monthDay: ["month", "day"]
             }
         }
     }
@@ -343,20 +348,40 @@ extension JSInterpreter {
         _ locales: JSValue,
         _ optionsValue: JSValue,
         required: DateParts = .all,
-        defaults: DateParts = .date
+        defaults: DateParts = .date,
+        zoneOverride: String? = nil
     ) throws -> JSDateTimeFormatState {
         let requested = try intlLocales(locales)
-        let (locale, localeIdentifier) = resolveIntlLocale(requested)
         let options: JSObject?
-        if JSInterpreter.isNullish(optionsValue) {
+        if case .undefined = optionsValue {
             options = nil
         } else {
             options = try toObject(optionsValue)
         }
 
+        _ = try intlOption(options, "localeMatcher", allowed: ["lookup", "best fit"])
+        let calendar = try intlTypeOption(options, "calendar")
+        var resolved = ResolvedLocale(self, requested, supported: ["ca": JSIntlValues.calendars])
+        resolved.override("ca", calendar, among: JSIntlValues.calendars)
+        let localeIdentifier = resolved.tag
+        var tag = JSLocaleTag(resolved.base)
+        tag.keywords = resolved.values
+        let locale = Locale(identifier: tag.text)
+        let hour12 = try dateTimeFormatBooleanOption(options, "hour12")
+        let hourCycle = try intlOption(options, "hourCycle", allowed: ["h11", "h12", "h23", "h24"])
         let timeZone: TimeZone
         let timeZoneIdentifier: String
-        if let requestedZone = try intlOption(options, "timeZone") {
+        let requestedZone = try intlOption(options, "timeZone")
+        if let zoneOverride {
+            guard requestedZone == nil else {
+                throw JSError.type("ZonedDateTime already specifies a time zone")
+            }
+            guard let zone = TemporalTimeZone.timeZone(for: zoneOverride) else {
+                throw JSError.range("unsupported formatter time zone")
+            }
+            timeZone = zone
+            timeZoneIdentifier = zoneOverride
+        } else if let requestedZone {
             guard let resolved = TimeZone(identifier: requestedZone) else {
                 throw JSError.range("invalid time zone '\(requestedZone)'")
             }
@@ -367,7 +392,6 @@ extension JSInterpreter {
             timeZoneIdentifier = timeZone.identifier == "GMT" ? "UTC" : timeZone.identifier
         }
 
-        _ = try intlOption(options, "localeMatcher", allowed: ["lookup", "best fit"])
         _ = try intlOption(options, "formatMatcher", allowed: ["basic", "best fit"])
         let styles = ["full", "long", "medium", "short"]
         let dateStyle = try intlOption(options, "dateStyle", allowed: Set(styles)).flatMap(
@@ -396,6 +420,7 @@ extension JSInterpreter {
                 components[name] = value
             }
         }
+        let defaultComponents = components.isEmpty && dateStyle == nil && timeStyle == nil
         if dateStyle != nil || timeStyle != nil {
             guard components.isEmpty else {
                 throw JSError.type("dateStyle and timeStyle cannot be combined with date components")
@@ -407,16 +432,14 @@ extension JSInterpreter {
             .allSatisfy({ components[$0] == nil })
         {
             for name in defaults.names { components[name] = "numeric" }
-        }
-        let hour12 = try dateTimeFormatBooleanOption(options, "hour12")
-        let hourCycle = try intlOption(options, "hourCycle", allowed: ["h11", "h12", "h23", "h24"])
-        if hour12 != nil, hourCycle != nil {
-            throw JSError.type("hour12 and hourCycle cannot both be set")
+            if zoneOverride != nil && components["timeZoneName"] == nil {
+                components["timeZoneName"] = "short"
+            }
         }
         let template = dateTimeFormatTemplate(
             components,
             hour12: hour12,
-            hourCycle: hourCycle
+            hourCycle: hour12 == nil ? hourCycle : nil
         )
         return JSDateTimeFormatState(
             locale: locale,
@@ -426,7 +449,8 @@ extension JSInterpreter {
             components: components,
             dateStyle: dateStyle,
             timeStyle: timeStyle,
-            template: template
+            template: template,
+            defaultComponents: defaultComponents
         )
     }
 
@@ -507,10 +531,111 @@ extension JSInterpreter {
         return .string(state.formatter().string(from: Date(timeIntervalSince1970: time / 1_000)))
     }
 
-    private func dateTimeValue(_ value: JSValue) throws -> Date {
+    func localizedTemporalDate(
+        _ value: JSValue,
+        _ arguments: UnsafeBufferPointer<JSValue>,
+        defaults: DateParts,
+        zone: String? = nil
+    ) throws -> JSValue {
+        let state = try makeDateTimeFormatState(
+            arguments.at(0),
+            arguments.at(1),
+            defaults: defaults,
+            zoneOverride: zone
+        )
+        let resolved = try formatState(state, for: value)
+        let date = try dateTimeValue(value, allowZoned: zone != nil)
+        return .string(resolved.formatter().string(from: date))
+    }
+
+    /// HandleDateTimeValue selects a pattern for the input type. Plain values
+    /// keep their ISO wall fields even in a gap in the formatter's time zone.
+    private func formatState(_ state: JSDateTimeFormatState, for value: JSValue) throws
+        -> JSDateTimeFormatState
+    {
+        guard case .object(let object) = value, let record = object.temporal else { return state }
+        let defaults: DateParts
+        var plain = true
+        func checkCalendar(_ id: String, allowISO: Bool = true) throws {
+            guard (allowISO && id == "iso8601") || state.calendarIdentifier == id else {
+                throw JSError.range("Temporal calendar does not match formatter")
+            }
+        }
+        switch record.payload {
+        case .plainTime: defaults = .time
+        case .plainYearMonth(_, let cal):
+            try checkCalendar(cal, allowISO: false)
+            defaults = .yearMonth
+        case .plainMonthDay(_, let cal):
+            try checkCalendar(cal, allowISO: false)
+            defaults = .monthDay
+        case .plainDate(_, let cal):
+            try checkCalendar(cal)
+            defaults = .date
+        case .plainDateTime(_, let cal):
+            try checkCalendar(cal)
+            defaults = .all
+        case .instant:
+            defaults = .all
+            plain = false
+        case .zonedDateTime(_, _, let cal):
+            try checkCalendar(cal)
+            return state
+        case .duration: return state
+        }
+        if !plain && !state.defaultComponents { return state }
+        var names = defaults.names
+        if defaults == .date || defaults == .all { names.append("weekday") }
+        if names.contains("year") { names.append("era") }
+        let fields =
+            state.defaultComponents
+            ? Dictionary(uniqueKeysWithValues: defaults.names.map { ($0, "numeric") })
+            : state.components.filter { names.contains($0.key) }
+        let dateStyle = defaults == .time ? nil : state.dateStyle
+        let timeStyle = defaults == .time || defaults == .all ? state.timeStyle : nil
+        guard !fields.isEmpty || dateStyle != nil || timeStyle != nil else {
+            throw JSError.type("no requested components apply to this Temporal value")
+        }
+        let template =
+            fields == state.components
+            ? state.template : dateTimeFormatTemplate(fields, hour12: nil, hourCycle: nil)
+        return JSDateTimeFormatState(
+            locale: state.locale,
+            localeIdentifier: state.localeIdentifier,
+            timeZone: plain ? TimeZone(secondsFromGMT: 0)! : state.timeZone,
+            timeZoneIdentifier: plain ? "UTC" : state.timeZoneIdentifier,
+            components: fields,
+            dateStyle: dateStyle,
+            timeStyle: timeStyle,
+            template: template,
+            defaultComponents: state.defaultComponents
+        )
+    }
+
+    private func dateTimeValue(_ value: JSValue, allowZoned: Bool = false) throws -> Date {
         let time: Double
         if case .undefined = value {
             time = Date().timeIntervalSince1970 * 1_000
+        } else if case .object(let object) = value, let record = object.temporal {
+            let local: TemporalISODateTime
+            switch record.payload {
+            case .instant(let ns):
+                return TemporalTimeZone.foundationDate(ns)
+            case .zonedDateTime(let ns, _, _):
+                guard allowZoned else { throw JSError.type("cannot format a ZonedDateTime directly") }
+                return TemporalTimeZone.foundationDate(ns)
+            case .plainDate(let date, _), .plainYearMonth(let date, _), .plainMonthDay(let date, _):
+                var noon = TemporalISOTime.midnight
+                noon.hour = 12
+                local = TemporalISODateTime(date: date, time: noon)
+            case .plainDateTime(let dt, _):
+                local = dt
+            case .plainTime(let time):
+                local = TemporalISODateTime(date: TemporalISODate(year: 1970, month: 1, day: 1), time: time)
+            case .duration:
+                throw JSError.type("cannot format a Duration as a date")
+            }
+            return TemporalTimeZone.foundationDate(TemporalMath.isoDateToEpochNanoseconds(local))
         } else if case .object(let object) = value, let dateValue = object.dateValue {
             time = dateValue
         } else {
@@ -580,8 +705,9 @@ extension JSInterpreter {
             let state = try interpreter.dateTimeFormat(this, "format")
             if let boundFormat = state.boundFormat { return .object(boundFormat) }
             let function = interpreter.makeBuiltin("", 1) { interpreter, _, arguments, _ in
+                let resolved = try interpreter.formatState(state, for: arguments.at(0))
                 let date = try interpreter.dateTimeValue(arguments.at(0))
-                return .string(state.formatter().string(from: date))
+                return .string(resolved.formatter().string(from: date))
             }
             state.boundFormat = function
             return .object(function)
@@ -592,8 +718,9 @@ extension JSInterpreter {
         )
         method(prototype, "formatToParts", 1) { interpreter, this, arguments, _ in
             let state = try interpreter.dateTimeFormat(this, "formatToParts")
+            let resolved = try interpreter.formatState(state, for: arguments.at(0))
             let date = try interpreter.dateTimeValue(arguments.at(0))
-            let parts = state.formatParts(from: date).map { part -> JSValue in
+            let parts = resolved.formatParts(from: date).map { part -> JSValue in
                 let entry = interpreter.makeObject()
                 entry.defineOwn("type", JSProperty(slot: .data(.string(part.type))))
                 entry.defineOwn("value", JSProperty(slot: .data(.string(part.value))))

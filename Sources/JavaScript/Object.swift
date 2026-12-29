@@ -403,6 +403,7 @@ public class JSObject: CustomStringConvertible {
         case regExp = 0xA800
         case typedArray = 0xB000
         case proxy = 0xB800
+        case temporal = 0xC000
     }
 
     /// The position that a cycle pass gave this object. It says nothing about any other pass.
@@ -499,6 +500,8 @@ public class JSObject: CustomStringConvertible {
                 return .typedArray(Unmanaged<JSTypedArray>.fromOpaque(ptr).takeUnretainedValue())
             case BuiltinSlotTag.proxy.rawValue:
                 return .proxy(Unmanaged<JSProxy>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.temporal.rawValue:
+                return .temporal(Unmanaged<JSTemporalRecord>.fromOpaque(ptr).takeUnretainedValue())
             default:
                 preconditionFailure("invalid built-in slot tag: \(tag)")
             }
@@ -515,6 +518,7 @@ public class JSObject: CustomStringConvertible {
                 case .numberFormat(let record): setBuiltinSlot(record, tag: .numberFormat)
                 case .dateTimeFormat(let record): setBuiltinSlot(record, tag: .dateTimeFormat)
                 case .intl(let record): setBuiltinSlot(record, tag: .intl)
+                case .temporal(let record): setBuiltinSlot(record, tag: .temporal)
                 case .disposableStack(let record): setBuiltinSlot(record, tag: .disposableStack)
                 case .regExpIteration(let record): setBuiltinSlot(record, tag: .regExpIteration)
                 case .arrayBuffer(let record): setBuiltinSlot(record, tag: .arrayBuffer)
@@ -752,6 +756,7 @@ public class JSObject: CustomStringConvertible {
         case numberFormat(JSNumberFormatState)
         case dateTimeFormat(JSDateTimeFormatState)
         case intl(JSIntlRecord)
+        case temporal(JSTemporalRecord)
         case disposableStack(JSDisposableStack)
         case regExpIteration(JSRegExpIteration)
         case arrayBuffer(JSArrayBuffer)
@@ -795,6 +800,13 @@ public class JSObject: CustomStringConvertible {
             return nil
         }
         set { builtinSlots = newValue.map(BuiltinSlots.intl) }
+    }
+    final var temporal: JSTemporalRecord? {
+        get {
+            if case .temporal(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.temporal) }
     }
     final var disposableStack: JSDisposableStack? {
         get {
