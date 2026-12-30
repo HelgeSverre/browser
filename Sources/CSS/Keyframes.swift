@@ -11,6 +11,7 @@ struct KeyframesRule: Sendable {
     private struct Frame: Sendable {
         var declarations: [String: StoredDeclaration] = [:]
         var timing: String?
+        var composition: AnimationComposition?
     }
 
     struct SelectorKey: Hashable, Sendable {
@@ -60,8 +61,13 @@ struct KeyframesRule: Sendable {
                         }
                         continue
                     }
-                    // CSS Animations 1 §3: ignore animation-* except animation-timing-function
-                    // (and animation-composition, which is not a keyframe-interpolated style).
+                    // CSS Animations 2 §4.11. A keyframe uses the first composition in the list.
+                    if prop == "animation-composition",
+                        let list = MotionShorthand.normalizedList(declaration.value, for: prop),
+                        let first = splitTopLevel(list, separator: ",").first
+                    {
+                        frame.composition = AnimationComposition(rawValue: first)
+                    }
                     if prop == "animation" || prop.hasPrefix("animation-") {
                         continue
                     }
@@ -85,6 +91,9 @@ struct KeyframesRule: Sendable {
                 }
                 if let timing = frame.timing {
                     entry.frame.timing = timing
+                }
+                if let composition = frame.composition {
+                    entry.frame.composition = composition
                 }
                 stops[key] = entry
             }
@@ -193,7 +202,8 @@ struct KeyframesRule: Sendable {
                         offset: key.offset,
                         rangeName: key.rangeName,
                         value: resolved,
-                        timing: timing
+                        timing: timing,
+                        composite: frame.composition
                     )
                 )
             }

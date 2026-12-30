@@ -223,6 +223,11 @@ package enum CSSInterpolation {
         }
     }
 
+    static func isOpacity(_ property: String) -> Bool {
+        if case .unitNumber = propertyType(for: property) { return true }
+        return false
+    }
+
     package static func kind(for property: String) -> CSSPropertyInterpolationKind {
         switch propertyType(for: property) {
         case .notAnimatable: return .notAnimatable

@@ -574,6 +574,48 @@ import Testing
         #expect(page.title == animated + "|10px 20px|5px 6px")
     }
 
+    @Test func effectEasingPrecedesKeyframeSelectionAndEndpointComposition() async throws {
+        let page = Page(
+            html: """
+                <style>
+                @keyframes drift {
+                    from { left: 40px; animation-composition: add }
+                    to { left: 120px; animation-composition: replace }
+                }
+                div { position: relative; left: 25px }
+                #css { animation: drift 1s linear -0.5s paused both; animation-composition: accumulate }
+                </style>
+                <div id="css"></div><div id="script"></div>
+                <script>
+                const css = document.getElementById('css');
+                const box = document.getElementById('script');
+                const effect = css.getAnimations()[0].effect;
+                const values = [getComputedStyle(css).left, effect.composite,
+                    ...effect.getKeyframes().map(frame => frame.composite)];
+                function sample(frames, easing) {
+                    const animation = box.animate(frames, { duration: 1000, easing });
+                    animation.pause();
+                    animation.currentTime = 500;
+                    values.push(getComputedStyle(box).left, animation.effect.getComputedTiming().progress);
+                    animation.cancel();
+                }
+                const pair = [{ left: '40px' }, { left: '120px' }];
+                sample(pair, 'linear');
+                sample(pair, 'cubic-bezier(0.2,-0.5,0.8,-0.5)');
+                sample(pair, 'cubic-bezier(0.2,1.5,0.8,1.5)');
+                sample([{ left: '0px', easing: 'steps(3, end)' }, { left: '90px', offset: 0.25 },
+                    { left: '120px' }], 'cubic-bezier(0.2,0,0.8,0)');
+                document.title = values.join("|");
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "92.5px|accumulate|add|replace|80px|0.5|20px|-0.25|140px|1.25|30px|0.125")
+    }
+
     @Test func percentageTransformAnimationResolvesReferenceBoxBeforeGeometryRead() async throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)

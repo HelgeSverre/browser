@@ -164,7 +164,10 @@ struct ScriptEffectTiming: Sendable {
         }
         let directedProgress = reversed ? 1.0 - simpleIterationProgress : simpleIterationProgress
         let transformedProgress =
-            TimingFunction.parse(easing)?.value(at: directedProgress, before: phase == .before)
+            TimingFunction.parse(easing)?.value(
+                at: directedProgress,
+                before: reversed ? phase == .after : phase == .before
+            )
             ?? directedProgress
 
         object["progress"] = .number(transformedProgress)
@@ -226,7 +229,7 @@ final class ScriptKeyframeEffect {
                 ScriptKeyframe(
                     offset: snap.offset,
                     easing: snap.easing,
-                    composite: "auto",
+                    composite: snap.composite,
                     properties: snap.properties
                 )
             }
@@ -244,17 +247,9 @@ final class ScriptKeyframeEffect {
     }
 
     func updateTiming(_ newTiming: ScriptEffectTiming) throws {
-        if usesDelegateState, let delegate = animation?.delegate {
-            timing = effectiveTiming()
+        if usesDelegateState {
+            keyframes = effectiveKeyframes()
             usesDelegateState = false
-            keyframes = delegate.keyframes().map { snap in
-                ScriptKeyframe(
-                    offset: snap.offset,
-                    easing: snap.easing,
-                    composite: "auto",
-                    properties: snap.properties
-                )
-            }
         }
         timing = newTiming
         if let animation {
@@ -304,6 +299,7 @@ protocol ScriptAnimationDelegate: AnyObject {
     var direction: String { get }
     var fill: String { get }
     var easing: String { get }
+    var composite: String { get }
     func keyframes() -> [DocumentTimeline.AnimationKeyframeSnapshot]
     func setID(_ id: String)
     func setCurrentTime(_ ms: Double?) throws
@@ -428,6 +424,10 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
 
     var easing: String {
         currentSnapshot()?.easing ?? "linear"
+    }
+
+    var composite: String {
+        currentSnapshot()?.composite ?? "replace"
     }
 
     func keyframes() -> [DocumentTimeline.AnimationKeyframeSnapshot] {
@@ -2195,7 +2195,7 @@ final class ScriptAnimations {
             owner: self,
             target: state.element,
             pseudoElement: state.pseudoElement,
-            composite: "replace",
+            composite: usesDelegateState ? state.delegate?.composite ?? "replace" : "replace",
             keyframes: state.keyframes,
             timing: state.timing,
             usesDelegateState: usesDelegateState
@@ -2512,7 +2512,8 @@ final class ScriptAnimations {
             properties: properties,
             duration: timing.duration / 1000.0,
             delay: timing.delay / 1000.0,
-            timing: TimingFunction.parse(timing.easing) ?? .linear,
+            timing: .linear,
+            effectTiming: TimingFunction.parse(timing.easing) ?? .linear,
             iterations: timing.iterations,
             direction: AnimationDirection(rawValue: timing.direction) ?? .normal,
             fill: AnimationFill(rawValue: fillName) ?? .none,

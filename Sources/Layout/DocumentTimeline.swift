@@ -135,11 +135,13 @@ package final class DocumentTimeline {
         package let direction: String
         package let fill: String
         package let easing: String
+        package let composite: String
     }
 
     package struct AnimationKeyframeSnapshot: Sendable {
         package let offset: Double
         package let easing: String
+        package let composite: String
         package let properties: [(name: String, value: String)]
     }
 
@@ -503,7 +505,8 @@ package final class DocumentTimeline {
                 iterations: rule.iterations,
                 direction: rule.direction.rawValue,
                 fill: rule.fill.rawValue,
-                easing: rule.timing.cssText
+                easing: rule.effectTiming.cssText,
+                composite: rule.composition.rawValue
             )
         }
     }
@@ -690,7 +693,8 @@ package final class DocumentTimeline {
                 iterations: 1,
                 direction: "normal",
                 fill: "backwards",
-                easing: rule.transition.timing.cssText
+                easing: rule.transition.timing.cssText,
+                composite: "replace"
             )
         }
     }

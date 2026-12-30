@@ -279,15 +279,23 @@ extension DocumentTimeline {
         guard let found = locate(handle) else { return [] }
         switch found {
         case .animation(let anim, _):
-            var buckets: [(offset: Double, easing: String, properties: [(name: String, value: String)])] = []
+            var buckets:
+                [(
+                    offset: Double, easing: String, composite: String,
+                    properties: [(name: String, value: String)]
+                )] = []
             for prop in anim.rule.properties.keys.sorted() {
                 guard let stops = anim.rule.properties[prop] else { continue }
                 for stop in stops {
-                    let easing = stop.timing?.cssText ?? "linear"
-                    if let index = buckets.firstIndex(where: { abs($0.offset - stop.offset) < 1e-12 }) {
+                    let easing = (stop.timing ?? anim.rule.timing).cssText
+                    let composite = stop.composite?.rawValue ?? "auto"
+                    if let index = buckets.firstIndex(where: {
+                        abs($0.offset - stop.offset) < 1e-12 && $0.easing == easing
+                            && $0.composite == composite
+                    }) {
                         buckets[index].properties.append((prop, stop.value))
                     } else {
-                        buckets.append((stop.offset, easing, [(prop, stop.value)]))
+                        buckets.append((stop.offset, easing, composite, [(prop, stop.value)]))
                     }
                 }
             }
@@ -296,6 +304,7 @@ extension DocumentTimeline {
                 AnimationKeyframeSnapshot(
                     offset: $0.offset,
                     easing: $0.easing,
+                    composite: $0.composite,
                     properties: $0.properties
                 )
             }
@@ -304,11 +313,13 @@ extension DocumentTimeline {
                 AnimationKeyframeSnapshot(
                     offset: 0,
                     easing: tr.rule.transition.timing.cssText,
+                    composite: "auto",
                     properties: [(tr.rule.property, tr.rule.from)]
                 ),
                 AnimationKeyframeSnapshot(
                     offset: 1,
                     easing: "linear",
+                    composite: "auto",
                     properties: [(tr.rule.property, tr.rule.to)]
                 ),
             ]
