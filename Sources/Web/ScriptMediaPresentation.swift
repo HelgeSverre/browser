@@ -82,8 +82,10 @@ private final class ScriptVideoPresentationSurface: @unchecked Sendable {
 final class ScriptMediaPresentation: @unchecked Sendable {
     private final class Binding {
         let node: Node
-        let tracks: [ScriptMediaTrack]
-        let hasAudio: Bool
+        private weak var stream: ScriptMediaStream?
+        private var trackRevision: Int?
+        private(set) var tracks: [ScriptMediaTrack] = []
+        private(set) var hasAudio = false
         let surface: ScriptVideoPresentationSurface
         var metadataLoaded = false
         var playbackStartedAt: ContinuousClock.Instant?
@@ -92,16 +94,29 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         var canAutoplay = true
         var playPromises: [JSHostPromise] = []
 
-        init(
-            node: Node,
-            tracks: [ScriptMediaTrack],
-            hasAudio: Bool,
-            surface: ScriptVideoPresentationSurface
-        ) {
+        init(node: Node, stream: ScriptMediaStream, surface: ScriptVideoPresentationSurface) {
             self.node = node
-            self.tracks = tracks
-            self.hasAudio = hasAudio
+            self.stream = stream
             self.surface = surface
+            reconcileTracks()
+        }
+
+        // A bound stream can gain or lose tracks without a new srcObject.
+        func reconcileTracks() {
+            guard let stream, trackRevision != stream.trackRevision else { return }
+            trackRevision = stream.trackRevision
+            let allTracks = stream.tracks.compactMap { $0.hostState as? ScriptMediaTrack }
+            hasAudio = allTracks.contains { $0.kind == .audio }
+            let video = allTracks.filter { $0.kind == .video }
+            for track in tracks where !video.contains(where: { $0 === track }) {
+                track.removePresentationFrameHandler(for: self)
+            }
+            for track in video where !tracks.contains(where: { $0 === track }) {
+                track.addPresentationFrameHandler(for: self) { [weak surface] frame in
+                    surface?.receive(frame)
+                }
+            }
+            tracks = video
         }
     }
 
@@ -146,22 +161,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
             guard let self else { return }
             self.inbox.post(.frame(nodeID), at: self.now())
         }
-        let allTracks = stream.tracks.compactMap { $0.hostState as? ScriptMediaTrack }
-        let tracks = allTracks.filter {
-            $0.kind == .video
-        }
-        let binding = Binding(
-            node: node,
-            tracks: tracks,
-            hasAudio: allTracks.contains { $0.kind == .audio },
-            surface: surface
-        )
-        for track in tracks {
-            track.addPresentationFrameHandler(for: binding) { [weak surface] frame in
-                surface?.receive(frame)
-            }
-        }
-        bindings[nodeID] = binding
+        bindings[nodeID] = Binding(node: node, stream: stream, surface: surface)
         sourceObjectSlot[element] = .object(streamObject)
     }
 
@@ -268,6 +268,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
     /// every document checkpoint.
     func reconcile(in bridge: ScriptBridge) throws {
         for binding in bindings.values {
+            binding.reconcileTracks()
             let node = binding.node
             let element = bridge.video.element(for: node)
             guard binding.canAutoplay,

@@ -8,7 +8,9 @@
     /// Synthetic inputs for repeatable localhost WebRTC smoke checks. This type is
     /// only compiled in debug builds and BrowserTab only selects it when the caller
     /// opts in through `BROWSER_TEST_MEDIA=1`.
-    final class BrowserTestMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider {
+    final class BrowserTestMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider,
+        ScriptDisplayCaptureProvider
+    {
         static var isEnabled: Bool {
             ProcessInfo.processInfo.environment["BROWSER_TEST_MEDIA"] == "1"
         }
@@ -109,17 +111,50 @@
                         $0.kind == kind && $0.deviceID == selection.deviceID
                     })
                 else { throw ScriptMediaCaptureError.notFound }
-                let identifier = UUID()
-                let source = TestMediaCaptureSource(
+                let source = makeSource(
                     kind: kind,
                     variant: device.deviceID.hasSuffix("two") || device.facingMode == .environment ? 1 : 0,
                     videoSettings: selection.video ?? Self.videoModes[0].settings,
-                    audioSettings: selection.audio ?? Self.audioMode,
-                    stopped: { [weak self] in self?.removeSource(identifier) }
+                    audioSettings: selection.audio ?? Self.audioMode
                 )
-                lock.withLock { sources[identifier] = source }
                 return (kind, device.deviceID, device.label, source)
             }
+        }
+
+        /// A fresh generated surface per request. Never read the actual desktop in test mode.
+        func requestDisplayCapture(
+            site: String,
+            completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
+        ) {
+            guard enabled, Self.isLoopback(site) else {
+                completion(.failure(ScriptDisplayCaptureError.denied))
+                return
+            }
+            let source = makeSource(
+                kind: .video,
+                variant: 1,
+                videoSettings: Self.videoModes[0].settings,
+                audioSettings: nil
+            )
+            completion(.success(ScriptDisplayCaptureResult(label: "Test display", source: source)))
+        }
+
+        private func makeSource(
+            kind: ScriptMediaCaptureKind,
+            variant: Int,
+            videoSettings: ScriptVideoSettings?,
+            audioSettings: ScriptAudioSettings?
+        ) -> TestMediaCaptureSource {
+            let identifier = UUID()
+            let source = TestMediaCaptureSource(
+                kind: kind,
+                variant: variant,
+                videoSettings: videoSettings,
+                audioSettings: audioSettings,
+                stopped: { [weak self] in self?.removeSource(identifier) }
+            )
+            lock.withLock { sources[identifier] = source }
+            return source
         }
 
         func revokeAll() {

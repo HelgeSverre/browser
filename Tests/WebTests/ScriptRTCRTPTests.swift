@@ -276,6 +276,75 @@ struct ScriptRTCRTPTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func addTrackReusesAnIdleReceiverOfTheSameKind() async throws {
+        let page = Page(
+            html: """
+                <canvas></canvas><script>
+                const pc = new RTCPeerConnection();
+                pc.addTransceiver('audio');
+                const stopped = pc.addTransceiver('video');
+                stopped.stop();
+                const receiver = pc.addTransceiver('video', {direction: 'recvonly'});
+                const inactive = pc.addTransceiver('video', {direction: 'inactive'});
+                const stream = document.querySelector('canvas').captureStream();
+                const track = stream.getVideoTracks()[0];
+                const first = pc.addTrack(track, stream);
+                const second = pc.addTrack(track.clone(), stream);
+                document.title = [first === receiver.sender, first.track === track,
+                  receiver.direction, second === inactive.sender, inactive.direction,
+                  pc.getTransceivers().length].join(',');
+                pc.close();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,sendrecv,true,sendonly,4")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func addingMediaKeepsTheNegotiatedDataSectionAndMID() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const a = new RTCPeerConnection();
+                  const b = new RTCPeerConnection();
+                  a.createDataChannel('text');
+                  const first = await a.createOffer();
+                  await a.setLocalDescription(first);
+                  await b.setRemoteDescription(first);
+                  await b.setLocalDescription(await b.createAnswer());
+                  await a.setRemoteDescription(b.localDescription);
+                  for (const pc of [a,b]) {
+                    pc.addTransceiver('audio');
+                    pc.addTransceiver('video');
+                  }
+                  const next = await a.createOffer();
+                  await a.setLocalDescription(next);
+                  await b.setRemoteDescription(next);
+                  const answer = await b.createAnswer();
+                  await b.setLocalDescription(answer);
+                  await a.setRemoteDescription(answer);
+                  const sections = d => d.sdp.split('m=').slice(1).map(m =>
+                    m.split(' ')[0] + ':' + m.split('a=mid:')[1].split('\\r')[0]).join(',');
+                  document.title = [next, answer, await b.createOffer()].map(sections).join('|');
+                  a.close();
+                  b.close();
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(
+            page.title == Array(repeating: "application:0,audio:1,video:2", count: 3).joined(separator: "|")
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func renegotiationAddsTracksToExistingRemoteStreamsAndRemovesDisassociatedTracks() async throws {
         let page = Page(
             html: """

@@ -9,6 +9,23 @@
 
     @Suite("Synthetic local media inputs")
     struct BrowserTestMediaCaptureTests {
+        @Test func simulatedDisplayIsFreshAndLocalOnly() async throws {
+            let capture = BrowserTestMediaCapture(testing: true)
+            defer { capture.revokeAll() }
+            func request(_ site: String) async throws -> ScriptDisplayCaptureResult {
+                try await withCheckedThrowingContinuation { continuation in
+                    capture.requestDisplayCapture(site: site) { continuation.resume(with: $0) }
+                }
+            }
+            await #expect(throws: ScriptDisplayCaptureError.self) {
+                try await request("https://example.test")
+            }
+            let first = try await request("http://localhost:8081")
+            let next = try await request("http://localhost:8081")
+            #expect(first.source !== next.source)
+            #expect(first.source.videoSettings?.width == 640)
+        }
+
         @Test(.timeLimit(.minutes(1))) func limitsGeneratedInputsToLoopbackAndEmitsBothMediaKinds()
             async throws
         {

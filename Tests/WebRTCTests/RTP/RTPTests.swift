@@ -56,6 +56,20 @@ struct RTPTests {
         _ = try depacketizer.receive(packets[0])
         let frames = try depacketizer.receive(packets[2])
         #expect(frames.isEmpty)
+        #expect(depacketizer.needsKeyFrame)
+
+        // A receiver joining mid-stream also needs an IDR before it can
+        // display its first non-IDR slice.
+        var lateReceiver = RTPDepacketizer(codec: .h264)
+        for packet in packets { _ = try lateReceiver.receive(packet) }
+        #expect(lateReceiver.needsKeyFrame)
+        let refresh = try packetizer.packetizeH264(nalUnits: [Data([0x65, 1])], timestamp: 2)
+        for packet in refresh {
+            _ = try depacketizer.receive(packet)
+            _ = try lateReceiver.receive(packet)
+        }
+        #expect(!depacketizer.needsKeyFrame)
+        #expect(!lateReceiver.needsKeyFrame)
     }
 
     @Test func h264PacketizerRejectsAnRTPAggregationHeaderAsANALUnit() throws {

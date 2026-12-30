@@ -17,6 +17,7 @@ final class CanvasBindings {
     /// The context of each canvas, or the state of one that an offscreen canvas controls.
     private var contexts: [ObjectIdentifier: JSObject] = [:]
     private var captures: [UUID: CanvasCaptureSource] = [:]
+    var hasCaptures: Bool { !captures.isEmpty }
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge

@@ -1002,12 +1002,17 @@ extension Page {
         }
     }
 
-    /// A headless host has no display refresh to adjust scroll or collect observer entries.
+    /// Canvas tracks sample pixels on presentation, just as observers sample geometry.
+    /// A headless host has no display refresh to drive either one.
+    private var needsAutomationPaint: Bool {
+        guard let scripts else { return false }
+        return scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
+            || scripts.loadedCanvases?.hasCaptures == true
+    }
+
     package var automationNeedsPresentation: Bool {
         if needsScrollAnchorUpdate { return true }
-        guard let scripts,
-            scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
-        else { return false }
+        guard needsAutomationPaint else { return false }
         guard let geometry = clientGeometry else { return true }
         return geometry.awaitsPresentation || geometry.needsObserverSample
     }
@@ -1086,7 +1091,7 @@ extension Page {
                     ? CancellationError()
                     : WebAutomationError.evaluationFailed("Execution context was destroyed.")
             }
-            var ranObserverPaint = false
+            var ranPaint = false
             try await withTaskCancellationHandler(
                 operation: {
                     var iterator = signals.makeAsyncIterator()
@@ -1095,11 +1100,8 @@ extension Page {
                         guard !endsAutomationWaits, !bridge.isClosed, scripts === bridge else {
                             throw ended()
                         }
-                        if (!ranObserverPaint || bridge.needsLayout)
-                            && (bridge.intersectionObservers.hasTargets
-                                || bridge.resizeObservers.hasTargets)
-                        {
-                            ranObserverPaint = true
+                        if (!ranPaint || bridge.needsLayout) && needsAutomationPaint {
+                            ranPaint = true
                             let vp =
                                 clientGeometry?.viewport
                                 ?? LayoutViewport(size: CGSize(width: 1280, height: 800), scale: 1)

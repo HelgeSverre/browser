@@ -239,6 +239,7 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
     private(set) var mid: String?
     private(set) var direction: String
     private(set) var currentDirection: String?
+    private(set) var hasSent = false
     private(set) var stopped = false
     private(set) var preferredCodecs: [ScriptRTCRtpCodecCapability]?
     // `getTransceivers()` must return the same wrapper for the connection's
@@ -276,6 +277,7 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
     func updateNegotiated(mid: String?, currentDirection: String?) {
         self.mid = mid
         self.currentDirection = currentDirection
+        if currentDirection == "sendrecv" || currentDirection == "sendonly" { hasSent = true }
     }
 
     func stop() {
@@ -355,6 +357,24 @@ final class ScriptRTCRtpPeerState: JSReferenceHolder {
 
     func sender(for track: JSObject) -> ScriptRTCRtpSender? {
         transceivers.first { $0.sender.trackObject === track }?.sender
+    }
+
+    /// A receiver negotiated before local media was available can become
+    /// bidirectional. A previously sending transceiver cannot be recycled.
+    func reuseSender(for track: JSObject, kind: String, streams: [JSObject]) throws -> JSObject? {
+        guard
+            let transceiver = transceivers.first(where: {
+                !$0.stopped && !$0.hasSent && $0.kind == kind && $0.sender.trackObject == nil
+            }), let object = transceiver.sender.wrapperObject
+        else { return nil }
+        try transceiver.sender.replaceTrack(track, kind: kind)
+        transceiver.sender.setStreams(streams)
+        switch transceiver.direction {
+        case "recvonly": try transceiver.setDirection("sendrecv")
+        case "inactive": try transceiver.setDirection("sendonly")
+        default: break
+        }
+        return object
     }
 
     func receivers() -> [ScriptRTCRtpReceiver] { transceivers.map(\.receiver) }

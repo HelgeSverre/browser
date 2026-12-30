@@ -70,7 +70,8 @@ struct MediaElementPresentationTests {
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func remoteVideoFramesReachTheBoundPresentationSurface() async throws {
+    @Test(arguments: [false, true])
+    func remoteVideoFramesReachTheBoundPresentationSurface(addAfterBinding: Bool) async throws {
         let page = Page(
             html: "<script>void 0;</script><video></video>",
             url: URL(string: "https://media.example.test/")!
@@ -81,12 +82,17 @@ struct MediaElementPresentationTests {
         let bridge = try #require(page.scripts)
         let trackObject = try ScriptMedia.makeRemoteTrack(kind: .video, in: bridge)
         let streamObject = try ScriptMedia.makeStream(
-            tracks: [trackObject],
+            tracks: addAfterBinding ? [] : [trackObject],
             in: bridge.context,
             events: bridge.events
         )
         bridge.context.setHostFunction("remoteStream") { _ in .object(streamObject) }
         _ = try bridge.context.evaluate("document.querySelector('video').srcObject = remoteStream()")
+        if addAfterBinding {
+            bridge.context.setHostFunction("remoteTrack") { _ in .object(trackObject) }
+            _ = try bridge.context.evaluate("remoteStream().addTrack(remoteTrack())")
+            bridge.checkpoint()
+        }
 
         let track = try #require(trackObject.hostState as? ScriptMediaTrack)
         let sink = track.makeIncomingFrameSink()

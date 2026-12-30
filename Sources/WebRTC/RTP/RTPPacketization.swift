@@ -177,12 +177,14 @@ public struct RTPPacketizer: Sendable {
 public struct RTPDepacketizer: Sendable {
     public let codec: RTPCodec
     private var h264Assembly: H264Assembly?
+    private enum H264Recovery { case initial, decoding, awaitingIDR }
+    private var h264Recovery = H264Recovery.initial
     private var vp8Depacketizer: VP8Depacketizer?
 
-    /// Whether an interrupted VP8 stream needs a partition-zero keyframe
-    /// before the decoder can safely resume. The media layer turns this into
-    /// feedback for the sender instead of presenting a corrupt delta frame.
-    public var needsKeyFrame: Bool { vp8Depacketizer?.needsKeyFrame ?? false }
+    /// The media layer retries negotiated PLI feedback until a refresh arrives.
+    public var needsKeyFrame: Bool {
+        h264Recovery == .awaitingIDR || vp8Depacketizer?.needsKeyFrame == true
+    }
 
     public init(codec: RTPCodec) {
         self.codec = codec
@@ -191,7 +193,19 @@ public struct RTPDepacketizer: Sendable {
 
     public mutating func receive(_ packet: RTPPacket) throws -> [RTPFrame] {
         guard packet.payloadType == codec.payloadType else { return [] }
-        if codec.isH264 { return try receiveH264(packet) }
+        if codec.isH264 {
+            let frames = try receiveH264(packet)
+            // Parameter sets can precede the first IDR. Request a refresh
+            // only once a dependent slice arrives without a reference.
+            for frame in frames {
+                switch (frame.payload.first ?? 0) & 0x1F {
+                case 5: h264Recovery = .decoding
+                case 1...4 where h264Recovery == .initial: h264Recovery = .awaitingIDR
+                default: break
+                }
+            }
+            return frames
+        }
         if codec.isVP8 {
             guard var vp8Depacketizer else { return [] }
             // Preserve recovery state even when descriptor parsing fails.
@@ -260,6 +274,7 @@ public struct RTPDepacketizer: Sendable {
                 assembly.expectedSequence == packet.sequenceNumber
             else {
                 h264Assembly = nil
+                h264Recovery = .awaitingIDR
                 return []
             }
             assembly.payload.append(fragment)
