@@ -1258,6 +1258,7 @@ extension CSSPropertyValue {
         case ("block", "table"): return "table"
         case ("inline", "table"): return "inline-table"
         case ("inline", "ruby"): return "ruby"
+        case ("block", "ruby"): return "block ruby"
         default: return nil
         }
     }

@@ -1763,6 +1763,8 @@ struct DeclarationTests {
             ("ruby-text", "ruby-text"),
             ("inline ruby", "ruby"),
             ("RUBY INLINE", "ruby"),
+            ("block ruby", "block ruby"),
+            ("RUBY BLOCK", "block ruby"),
             ("list-item", "list-item"),
             ("block list-item", "list-item"),
             ("list-item flow block", "list-item"),

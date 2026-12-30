@@ -228,6 +228,29 @@ import Web
         )
     }
 
+    @Test func rubyDisplayKeepsItsInsideModeWhenBlockified() async throws {
+        let page = Page(
+            html: """
+                <style>@supports (display: block ruby) { span { color: blue } }</style>
+                <div><span style="display:ruby block">A</span></div>
+                <script>
+                  const item = document.querySelector('span');
+                  const style = getComputedStyle(item);
+                  const values = [CSS.supports('display', 'ruby block'), item.style.display, style.display, style.color];
+                  item.style.display = 'inline ruby';
+                  values.push(style.display);
+                  item.parentElement.style.display = 'flex';
+                  values.push(item.style.display, style.display);
+                  document.title = values.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|block ruby|block ruby|rgb(0, 0, 255)|ruby|ruby|block ruby")
+    }
+
     @Test func computedRelativeInsetsResolveAgainstTheOppositeSideBeforeTransforms() async throws {
         let page = Page(
             html: """

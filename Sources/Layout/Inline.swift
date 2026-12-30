@@ -2236,7 +2236,7 @@ private struct InlineLineAccumulator {
                     }
                     // The base and each annotation occupy distinct inline fragments.
                     // The base's client rect excludes the extra line space for annotation tracks.
-                    let owner = rubyPair.ruby.node
+                    let owner = rubyPair.ruby.isAnonymousBox ? container.node : rubyPair.ruby.node
                     container.decoratedInlines.insert(ObjectIdentifier(owner))
                     let metrics = rubyPair.ruby.fontMetrics
                     let base = CGRect(
