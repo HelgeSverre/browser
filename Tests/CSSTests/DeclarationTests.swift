@@ -1776,6 +1776,29 @@ struct DeclarationTests {
         #expect(sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))["display"] == "inline-table")
     }
 
+    @Test func typedAttributesDistinguishInvalidSyntaxFromMissingValues() {
+        let sheet = StyleSheet(
+            """
+            div { width: 9px; width: attr(-1 px, 4px);
+                color: red; color: attr(data-ink type(<color>));
+                height: attr(data-length type(<length>), 3px);
+                padding-top: attr(data-value unknown, 5px);
+                margin-top: attr(data-offset px, var(--gap)); --gap: 8px }
+            """,
+            viewportWidth: 320
+        )
+        let node = Node(tag: "div", attributes: ["data-length": "2e1px", "data-value": "7"])
+        let style = sheet.style(for: node, inheriting: ["color": "blue"])
+        #expect(style["width"] == "9px")
+        #expect(style["color"] == "blue")
+        #expect(style["height"] == "20px")
+        #expect(style["padding-top"] == "5px")
+        #expect(style["margin-top"] == "8px")
+        for value in ["attr(-1 px, 4px)", "attr(data-x type(<url>))", "attr(data-x type(<bogus>))"] {
+            #expect(!StyleSheet.supports("width: \(value)"))
+        }
+    }
+
     @Test func contentRejectsMalformedListsBeforeCascading() {
         for value in [
             "normal", "none", #""text" / "description""#, #"attr(data-label, "text")"#,

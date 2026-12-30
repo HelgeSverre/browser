@@ -202,6 +202,7 @@ enum CSSPropertyValue {
     static func normalized(_ input: String, for name: String) -> String? {
         let byteCount = input.utf8.count
         guard byteCount > 0 else { return nil }
+        if GeneratedContent.AttributeValue.parse(input, for: name) != nil { return input }
         if containsSubstitutionFunction(input), let valid = input.pendingSubstitutionIsValid {
             return valid ? input : nil
         }

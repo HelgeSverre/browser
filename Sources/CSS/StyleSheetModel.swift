@@ -415,7 +415,8 @@ package struct ParsedAuthorStyleSheet: Sendable {
 
 struct SelectorRule: Sendable {
     let selector: Selector
-    let declarations: [Declaration]
+    var declarations: [Declaration]
+    var attributeValues: [Int: GeneratedContent.AttributeValue] = [:]
     let layer: Layer
     let media: MediaQuery?
     let containers: [ContainerQuery]

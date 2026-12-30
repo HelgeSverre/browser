@@ -1130,7 +1130,7 @@ public struct StyleSheet: Sendable {
     /// conditions, which change as the same document is resized.
     public struct MatchedRules: Sendable {
         fileprivate struct ScopedRules: Sendable {
-            let rules: [SelectorRule]
+            var rules: [SelectorRule]
             let contextOrder: Int
             let fromHost: Bool
         }
@@ -1138,7 +1138,8 @@ public struct StyleSheet: Sendable {
         fileprivate let scope: ObjectIdentifier?
         fileprivate var rules: [SelectorRule]
         fileprivate var scopedRules: [ScopedRules] = []
-        fileprivate let inline: [Declaration]
+        fileprivate var inline: [Declaration]
+        package fileprivate(set) var valueAttributes: Set<String> = []
         fileprivate let presentation: [Declaration]
         fileprivate let documentPrefersDark: Bool
         fileprivate let isHTMLTable: Bool
@@ -1153,6 +1154,53 @@ public struct StyleSheet: Sendable {
                 && presentation.isEmpty
         }
 
+        /// Snapshot the originating element's attributes alongside its matched
+        /// rules. Keep invalid values in cascade order as unset, so a missing
+        /// attribute cannot expose an earlier declaration.
+        fileprivate mutating func bindAttributes(of node: Node) {
+            var dependencies = Set<String>()
+            func bind(_ reference: GeneratedContent.AttributeValue, to declaration: inout Declaration) {
+                let name = node.namespace == .html ? reference.name.asciiLowercased : reference.name
+                dependencies.insert(name)
+                let property = declaration.name
+                let value = reference.substituting(node.attributeList[name])
+                if let value, let normalized = CSSPropertyValue.normalized(value, for: property),
+                    let resolved = CSSParser.expand(
+                        name: property,
+                        value: normalized,
+                        important: declaration.important
+                    ).first
+                {
+                    declaration = resolved
+                } else {
+                    declaration = Declaration(
+                        name: property,
+                        value: "unset",
+                        important: declaration.important
+                    )
+                }
+            }
+            func bindRules(_ rules: inout [SelectorRule]) {
+                for index in rules.indices where !rules[index].attributeValues.isEmpty {
+                    for (offset, reference) in rules[index].attributeValues {
+                        bind(reference, to: &rules[index].declarations[offset])
+                    }
+                }
+            }
+            bindRules(&rules)
+            for i in scopedRules.indices { bindRules(&scopedRules[i].rules) }
+            for index in inline.indices {
+                let declaration = inline[index]
+                if let reference = GeneratedContent.AttributeValue.parse(
+                    declaration.value,
+                    for: declaration.name
+                ) {
+                    bind(reference, to: &inline[index])
+                }
+            }
+            valueAttributes = dependencies
+        }
+
         /// Source order uniquely identifies a selector within one indexed sheet.
         /// Element-specific declarations and additional scopes need their own cascade.
         package func matchesSameRules(as other: MatchedRules) -> Bool {
@@ -1160,6 +1208,7 @@ public struct StyleSheet: Sendable {
                 && documentPrefersDark == other.documentPrefersDark
                 && quirksMode == other.quirksMode
                 && (!hasTreeCounting || treeCount == other.treeCount)
+                && valueAttributes.isEmpty && other.valueAttributes.isEmpty
                 && scopedRules.isEmpty
                 && other.scopedRules.isEmpty
                 && inline.isEmpty && other.inline.isEmpty
@@ -1650,6 +1699,7 @@ public struct StyleSheet: Sendable {
                 }
             }
         }
+        result.bindAttributes(of: node)
         return result
     }
 
@@ -2743,6 +2793,12 @@ public struct StyleSheet: Sendable {
             result.hasTreeCountingFunctions = true
         }
         let setsContent = rule.declarations.contains { $0.name == "content" || $0.name == "all" }
+        var attributeValues: [Int: GeneratedContent.AttributeValue] = [:]
+        for (index, declaration) in rule.declarations.enumerated() {
+            if let value = GeneratedContent.AttributeValue.parse(declaration.value, for: declaration.name) {
+                attributeValues[index] = value
+            }
+        }
         let indexContent = setsContent && !rule.isStartingStyle
         for selector in rule.selectors where !selector.isUnsupported {
             actions.formUnion(selector.userActions)
@@ -2750,6 +2806,7 @@ public struct StyleSheet: Sendable {
             let selectorRule = SelectorRule(
                 selector: selector,
                 declarations: rule.declarations,
+                attributeValues: attributeValues,
                 layer: rule.layer,
                 media: rule.media,
                 containers: rule.containers,
