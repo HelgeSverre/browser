@@ -622,6 +622,51 @@ import Testing
         #expect(page.title == animated + "|10px 20px|5px 6px")
     }
 
+    @Test func registeredLengthsInterpolateWhileUnregisteredPropertiesRemainDiscrete() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  @property --Size { syntax: "<length>"; inherits: false; initial-value: 0px }
+                  @keyframes grow { from { --Size: 1em } to { --Size: 100px } }
+                  div { font-size: 20px; --Size: 1em; --size: 1em }
+                </style>
+                <div></div>
+                <script>
+                  const box = document.querySelector("div");
+                  const samples = [];
+                  function sample(effect, name) {
+                    const read = () => getComputedStyle(box).getPropertyValue(name);
+                    if (!effect) { samples.push('missing'); return; }
+                    effect.pause();
+                    for (const time of [250, 500]) {
+                      effect.currentTime = time;
+                      samples.push(read());
+                    }
+                    effect.cancel();
+                    samples.push(read());
+                  }
+                  box.style.animation = "grow 1s linear paused";
+                  sample(box.getAnimations()[0], '--Size');
+                  box.style.animation = "none";
+                  for (const name of ['--Size', '--size']) {
+                    sample(box.animate({ [name]: ['1em', '100px'] }, 1000), name);
+                  }
+                  CSS.registerProperty({ name:'--shift', syntax:'<length>', inherits:false, initialValue:'-8px' });
+                  box.style.transition = '--shift 1s linear';
+                  getComputedStyle(box).getPropertyValue('--shift');
+                  box.style.setProperty('--shift', '24px');
+                  sample(box.getAnimations()[0], '--shift');
+                  document.title = samples.join();
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "40px,60px,20px,40px,60px,20px,1em,100px,1em,0px,8px,24px")
+    }
+
     @Test func effectEasingPrecedesKeyframeSelectionAndEndpointComposition() async throws {
         let page = Page(
             html: """

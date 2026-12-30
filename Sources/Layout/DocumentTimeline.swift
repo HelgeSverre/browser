@@ -2209,6 +2209,7 @@ package final class DocumentTimeline {
         isInlineContainer: Bool,
         at time: Instant
     ) -> State {
+        let context = sheet.interpolationContext(context)
         if let stale = states[key], stale.node !== node {
             unregisterHandles(of: stale)
             animatedTargets.remove(key)
