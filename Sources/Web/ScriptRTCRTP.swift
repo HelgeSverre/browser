@@ -274,6 +274,21 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
         if notifyPeer { peerState?.didMutate() }
     }
 
+    private(set) var outboundVideo: ScriptRTCVideoStatistics?
+    private(set) var inboundVideo: ScriptRTCVideoStatistics?
+
+    /// Stats survive a temporary inactive direction and follow the source
+    /// across track replacement. A new SSRC starts a separate report.
+    func configureVideoStatistics(sending: Bool, remoteSSRC: UInt32?) {
+        guard kind == "video", !stopped else { return }
+        if sending && outboundVideo == nil {
+            outboundVideo = ScriptRTCVideoStatistics(ssrc: localSSRC)
+        }
+        if let remoteSSRC, inboundVideo?.ssrc != remoteSSRC {
+            inboundVideo = ScriptRTCVideoStatistics(ssrc: remoteSSRC)
+        }
+    }
+
     func updateNegotiated(mid: String?, currentDirection: String?) {
         self.mid = mid
         self.currentDirection = currentDirection
