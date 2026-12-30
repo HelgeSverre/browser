@@ -373,29 +373,42 @@ extension Engine {
                 reflow = true
             } else if styleChanged {
                 guard !reflow else { return false }
-                if box.node.namespace != .html || box.isTable || box.displayKind.isTablePart
-                    || box.select != nil || box.node.tag == "details" || box.node.isHTMLDialog
-                    || box.backdrop != nil
+                let changed = changedNames
+                // Standard properties already reflect resolved `var(...)` values, so a
+                // custom-property-only diff cannot alter this box's own geometry or paint.
+                // Descendants are still visited below after `applyStyleDiff` updates
+                // inheritance.
+                let onlyCustomProperties =
+                    !sheet.hasRegisteredProperties && !changed.isEmpty
+                    && changed.allSatisfy { $0.hasPrefix("--") }
+                if !onlyCustomProperties
+                    && (box.node.namespace != .html || box.isTable || box.displayKind.isTablePart
+                        || box.select != nil || box.node.tag == "details" || box.node.isHTMLDialog
+                        || box.backdrop != nil)
                 {
                     return false
                 }
-                let changed = changedNames
                 var insetChanges = Set<String>()
                 var localPaintRebuild = false
                 var hasPaintChange = false
-                for property in changed {
-                    if isPaintOnlyForGeometry(property, on: box, needsPaintRebuild: &localPaintRebuild) {
-                        hasPaintChange = true
-                        continue
+                if !onlyCustomProperties {
+                    for property in changed {
+                        if isPaintOnlyForGeometry(property, on: box, needsPaintRebuild: &localPaintRebuild) {
+                            hasPaintChange = true
+                            continue
+                        }
+                        if Self.isNoOpBorderWidthChange(property, from: box, updated: updated) {
+                            continue
+                        }
+                        if property.hasPrefix("--"), !sheet.hasRegisteredProperties {
+                            continue
+                        }
+                        if Self.outOfFlowInsetProperties.contains(property) {
+                            insetChanges.insert(property)
+                            continue
+                        }
+                        return false
                     }
-                    if Self.isNoOpBorderWidthChange(property, from: box, updated: updated) {
-                        continue
-                    }
-                    if Self.outOfFlowInsetProperties.contains(property) {
-                        insetChanges.insert(property)
-                        continue
-                    }
-                    return false
                 }
 
                 if !insetChanges.isEmpty {
@@ -446,7 +459,11 @@ extension Engine {
                     if horizontalMoved {
                         guard hasDefiniteOutOfFlowDimension(box, axis: "width", basis: localArea.width),
                             box.preferredRatio == nil
-                                || hasDefiniteOutOfFlowDimension(box, axis: "height", basis: localArea.height)
+                                || hasDefiniteOutOfFlowDimension(
+                                    box,
+                                    axis: "height",
+                                    basis: localArea.height
+                                )
                         else {
                             return false
                         }
@@ -454,7 +471,11 @@ extension Engine {
                     if verticalMoved {
                         guard hasDefiniteOutOfFlowDimension(box, axis: "height", basis: localArea.height),
                             box.preferredRatio == nil
-                                || hasDefiniteOutOfFlowDimension(box, axis: "width", basis: localArea.width)
+                                || hasDefiniteOutOfFlowDimension(
+                                    box,
+                                    axis: "width",
+                                    basis: localArea.width
+                                )
                         else {
                             return false
                         }
@@ -507,7 +528,8 @@ extension Engine {
                     }
                 } else {
                     if !invalidatesScrollGeometry,
-                        changed.contains(where: { Self.scrollGeometryInvalidatingProperties.contains($0) })
+                        changed.contains(where: { Self.scrollGeometryInvalidatingProperties.contains($0) }
+                        )
                     {
                         invalidatesScrollGeometry = true
                     }
@@ -515,7 +537,9 @@ extension Engine {
                     applyStyleDiff(to: box, parent: styleParent, updated: updated, changed: changed)
                     if hasPaintChange { paintChanged = true }
                     if localPaintRebuild { requiresPaintRebuild = true }
-                    if hasPaintChange, box.isGenerated || box.pseudoElement != nil || box.node.isElement {
+                    if hasPaintChange || onlyCustomProperties,
+                        box.isGenerated || box.pseudoElement != nil || box.node.isElement
+                    {
                         changedBoxes.append((box, styleParent))
                     }
                 }

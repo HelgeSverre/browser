@@ -594,6 +594,39 @@ struct UserActionInvalidationTests {
         )
         #expect(visibleEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(boxNode)) == .reflow)
         #expect(visibleEngine.clientBoxes(scroll: 0)[ObjectIdentifier(innerNode)]?.rects.first?.width == 175)
+
+        // Setting a custom property whose value matches the active fallback leaves
+        // every resolved property unchanged, even with non-HTML descendants.
+        let varDoc = HTMLParser.parse(
+            """
+            <main id="host" style="display:grid;grid-template-columns:var(--col-w, 120px) 1fr">
+              <div id="left">L</div>
+              <svg width="10" height="10"></svg>
+            </main>
+            """
+        )
+        let varHost = try #require(varDoc.descendants.first { $0["id"] == "host" })
+        let varLeft = try #require(varDoc.descendants.first { $0["id"] == "left" })
+        let varEngine = LayoutEngine(
+            varDoc,
+            css: "body { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        varHost.setAttribute(
+            "style",
+            value: "display:grid;grid-template-columns:var(--col-w, 120px) 1fr;--col-w:120px;--unused:4px"
+        )
+        #expect(varEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(varHost)) == .unchanged)
+        #expect(varEngine.clientBoxes(scroll: 0)[ObjectIdentifier(varLeft)]?.rects.first?.width == 120)
+
+        // Changing a custom property that alters a resolved layout property rebuilds.
+        varHost.setAttribute(
+            "style",
+            value: "display:grid;grid-template-columns:var(--col-w, 120px) 1fr;--col-w:160px;--unused:4px"
+        )
+        #expect(varEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(varHost)) == .rebuild)
     }
 
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {

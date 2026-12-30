@@ -1296,23 +1296,185 @@ extension Array where Element == DrawCommand {
 }
 
 final class Engine {
-    struct TextMeasurementKey: Hashable {
+    struct SpacedTextKey: Hashable {
         let text: String
-        let font: CTFont
         let spacing: TextSpacing
-        let isKerning: Bool
-        // Fonts can be equal and differ in these.
-        private let isCapitalized: Bool
-        private let isUnkerned: Bool
+    }
 
-        init(text: String, font: CTFont, spacing: TextSpacing, isKerning: Bool = false) {
-            self.text = text
+    final class FontTextMetrics {
+        private static let shapingTableTags: Set<UInt32> = [
+            0x4753_5542,  // GSUB
+            0x4750_4F53,  // GPOS
+            0x6B65_726E,  // kern
+            0x6B65_7278,  // kerx
+            0x6D6F_7278,  // morx
+            0x6D6F_7274,  // mort
+            0x7472_616B,  // trak
+            0x6F70_6264,  // opbd
+        ]
+
+        /// Keeps the font alive for the lifetime of this cache so its
+        /// `ObjectIdentifier` cannot be reused.
+        let font: CTFont
+        let isCapitalized: Bool
+        let isUnkerned: Bool
+        let plainAttributes: CFDictionary?
+        private var lastTrackedAttributes: (letter: Double, attributes: CFDictionary)?
+        private var coversASCIICached: Bool?
+        private var hasSimpleASCIICached: Bool?
+        private var asciiAdvances: [Double]?
+        private var asciiSingleWidths: [Double]?
+        var plainWidths: [String: Double] = [:]
+        var spacedWidths: [SpacedTextKey: Double] = [:]
+        var kerningPairs: [String: Double] = [:]
+        var plainFallbackFonts: [String: [CTFont]] = [:]
+        var spacedFallbackFonts: [SpacedTextKey: [CTFont]] = [:]
+
+        init(font: CTFont) {
             self.font = font
-            self.spacing = spacing
-            self.isKerning = isKerning
             let synthesis = fontSynthesis(of: font)
             isCapitalized = synthesis?.capitalScale != nil
             isUnkerned = synthesis?.disablesKerning == true
+            if let synthesis {
+                let changesGlyphs =
+                    synthesis.boldness != 0 || synthesis.slant != 0 || synthesis.fallbackSlant != 0
+                    || synthesis.baselineOffset != 0
+                if !changesGlyphs, synthesis.capitalScale == nil {
+                    plainAttributes =
+                        synthesis.disablesKerning
+                        ? NSDictionary(
+                            objects: [font, 0 as NSNumber],
+                            forKeys: [kCTFontAttributeName as NSString, kCTKernAttributeName as NSString]
+                        )
+                        : NSDictionary(object: font, forKey: kCTFontAttributeName as NSString)
+                } else {
+                    plainAttributes = nil
+                }
+            } else {
+                plainAttributes = NSDictionary(object: font, forKey: kCTFontAttributeName as NSString)
+            }
+        }
+
+        var coversASCII: Bool {
+            if let cached = coversASCIICached { return cached }
+            var chars = (32...126).map { UniChar($0) }
+            var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+            let covered = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count)
+            coversASCIICached = covered
+            return covered
+        }
+
+        func coversASCIIByte(_ byte: UInt8) -> Bool {
+            if let cached = coversASCIICached { return cached }
+            var char = UniChar(byte)
+            var glyph: CGGlyph = 0
+            return CTFontGetGlyphsForCharacters(font, &char, &glyph, 1) && glyph != 0
+        }
+
+        /// True when printable ASCII can be measured by summing per-character
+        /// glyph advances without shaping, kerning, or fallback fonts.
+        var hasSimpleASCII: Bool {
+            if let cached = hasSimpleASCIICached { return cached }
+            guard !isCapitalized, plainAttributes != nil else {
+                hasSimpleASCIICached = false
+                return false
+            }
+            if let tables = CTFontCopyAvailableTables(font, []) {
+                let count = CFArrayGetCount(tables)
+                for index in 0..<count {
+                    let raw = UInt(bitPattern: CFArrayGetValueAtIndex(tables, index))
+                    let tag = UInt32(truncatingIfNeeded: raw)
+                    if Self.shapingTableTags.contains(tag) {
+                        hasSimpleASCIICached = false
+                        return false
+                    }
+                }
+            }
+            guard coversASCII else {
+                hasSimpleASCIICached = false
+                return false
+            }
+            var chars = (32...126).map { UniChar($0) }
+            var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+            var advances = [CGSize](repeating: .zero, count: chars.count)
+            CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count)
+            _ = CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, chars.count)
+            var table = [Double](repeating: 0, count: 128)
+            for (index, code) in (32...126).enumerated() {
+                table[code] = Double(advances[index].width)
+            }
+            asciiAdvances = table
+            hasSimpleASCIICached = true
+            return true
+        }
+
+        func simpleASCIIWidth(_ text: String) -> Double? {
+            guard hasSimpleASCII, let table = asciiAdvances else { return nil }
+            var total = 0.0
+            for byte in text.utf8 {
+                guard byte >= 32, byte <= 126 else { return nil }
+                total += table[Int(byte)]
+            }
+            return total
+        }
+
+        func singleASCIIWidth(at byte: Int) -> Double? {
+            guard let table = asciiSingleWidths else { return nil }
+            let value = table[byte]
+            return value.isNaN ? nil : value
+        }
+
+        func setSingleASCIIWidth(_ width: Double, at byte: Int) {
+            if asciiSingleWidths == nil {
+                asciiSingleWidths = [Double](repeating: .nan, count: 128)
+            }
+            asciiSingleWidths![byte] = width
+        }
+
+        func plainLine(_ text: String) -> CTLine {
+            if let plainAttributes,
+                let attributed = CFAttributedStringCreate(nil, text as CFString, plainAttributes)
+            {
+                return CTLineCreateWithAttributedString(attributed)
+            }
+            return CTLineCreateWithAttributedString(
+                attributedText(text, font: font, spacing: TextSpacing())
+            )
+        }
+
+        func trackedLine(_ text: String, letter: Double) -> CTLine {
+            guard plainAttributes != nil else {
+                return CTLineCreateWithAttributedString(
+                    attributedText(text, font: font, spacing: TextSpacing(letter: letter))
+                )
+            }
+            let attributes: CFDictionary
+            if let cached = lastTrackedAttributes, cached.letter == letter {
+                attributes = cached.attributes
+            } else {
+                let created: NSDictionary =
+                    isUnkerned
+                    ? NSDictionary(
+                        objects: [font, 0 as NSNumber, letter as NSNumber],
+                        forKeys: [
+                            kCTFontAttributeName as NSString,
+                            kCTKernAttributeName as NSString,
+                            kCTTrackingAttributeName as NSString,
+                        ]
+                    )
+                    : NSDictionary(
+                        objects: [font, letter as NSNumber],
+                        forKeys: [kCTFontAttributeName as NSString, kCTTrackingAttributeName as NSString]
+                    )
+                attributes = created
+                lastTrackedAttributes = (letter, created)
+            }
+            if let attributed = CFAttributedStringCreate(nil, text as CFString, attributes) {
+                return CTLineCreateWithAttributedString(attributed)
+            }
+            return CTLineCreateWithAttributedString(
+                attributedText(text, font: font, spacing: TextSpacing(letter: letter))
+            )
         }
     }
 
@@ -1376,9 +1538,26 @@ final class Engine {
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     fileprivate var stylePool = StylePool()
-    var textMeasurements: [TextMeasurementKey: Double] = [:]
-    var textFallbackFonts: [TextMeasurementKey: [CTFont]] = [:]
-    var asciiFontCoverage: [ObjectIdentifier: Bool] = [:]
+    var fontTextMetrics: [ObjectIdentifier: FontTextMetrics] = [:]
+    private var lastFontMetricsID: ObjectIdentifier?
+    private var lastFontMetrics: FontTextMetrics?
+
+    func metrics(for font: CTFont) -> FontTextMetrics {
+        let id = ObjectIdentifier(font)
+        if lastFontMetricsID == id, let lastFontMetrics {
+            return lastFontMetrics
+        }
+        if let cached = fontTextMetrics[id] {
+            lastFontMetricsID = id
+            lastFontMetrics = cached
+            return cached
+        }
+        let created = FontTextMetrics(font: font)
+        fontTextMetrics[id] = created
+        lastFontMetricsID = id
+        lastFontMetrics = created
+        return created
+    }
     var lineBreakCache: [LineBreakCacheKey: (breaks: [Int], autoHyphens: [Int])] = [:]
     private var recentFontCascades:
         [(style: ComputedStyle, fontSize: Double, cjkLanguage: String?, cascade: FontCascade)] = []
@@ -1409,9 +1588,9 @@ final class Engine {
     }
 
     func clearTextMeasurements() {
-        textMeasurements.removeAll(keepingCapacity: true)
-        textFallbackFonts.removeAll(keepingCapacity: true)
-        asciiFontCoverage.removeAll(keepingCapacity: true)
+        fontTextMetrics.removeAll(keepingCapacity: true)
+        lastFontMetricsID = nil
+        lastFontMetrics = nil
     }
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
