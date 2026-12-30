@@ -18,6 +18,10 @@ dialog:not([open]) {
     display: none;
 }
 
+dialog:modal, :popover-open, :fullscreen {
+    overlay: auto !important;
+}
+
 dialog:modal {
     position: fixed;
     inset: 0;

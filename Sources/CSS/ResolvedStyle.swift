@@ -757,7 +757,7 @@ extension CSSResolvedStyle {
             clip-path column-rule-style column-span contain container-name counter-increment
             counter-reset counter-set d filter float font-size-adjust grid-template-areas
             grid-template-columns grid-template-rows list-style-image margin-trim mask-image max-height max-width
-            outline-style perspective position-area resize rotate scale scroll-snap-align scroll-snap-type
+            outline-style overlay perspective position-area resize rotate scale scroll-snap-align scroll-snap-type
             shape-outside stroke
             stroke-dasharray text-combine-upright text-decoration-line text-emphasis-style text-shadow
             text-transform transform translate white-space-trim

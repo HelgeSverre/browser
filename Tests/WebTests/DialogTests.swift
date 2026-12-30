@@ -380,6 +380,47 @@ import Testing
         #expect(modalFrame.minY == 120)
     }
 
+    @Test func overlayIsControlledByTheTopLayerDespiteAuthorDeclarations() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  @supports (overlay: auto) { dialog { --support: valid } }
+                  @supports (overlay: visible) { dialog { --support: invalid } }
+                  dialog { overlay: none !important }
+                </style>
+                <dialog></dialog><div popover="manual"></div>
+                <script>
+                  const dialog = document.querySelector('dialog');
+                  const panel = document.querySelector('div');
+                  const style = getComputedStyle(dialog);
+                  const log = ['auto', 'none', 'visible', 'auto none'].map(v => CSS.supports('overlay', v));
+                  log.push(style.getPropertyValue('--support'), style.overlay);
+                  dialog.showModal();
+                  log.push(style.overlay, getComputedStyle(dialog, '::backdrop').overlay);
+                  dialog.close();
+                  log.push(style.overlay);
+                  panel.style.setProperty('overlay', 'AUTO', 'important');
+                  panel.style.overlay = 'invalid';
+                  const value = () => getComputedStyle(panel).getPropertyValue('overlay');
+                  log.push(panel.style.overlay, value());
+                  panel.showPopover();
+                  log.push(value());
+                  panel.hidePopover();
+                  const effect = panel.animate([{ overlay: 'auto' }, { overlay: 'auto' }], 1000);
+                  effect.pause();
+                  effect.currentTime = 500;
+                  log.push(value());
+                  document.title = log.join();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,false,false,valid,none,auto,none,none,auto,none,auto,none")
+    }
+
     @Test func nestedModalStackAndEscapeDismissalRespectCancelAndKeydownPrevention() async throws {
         let page = Page(
             html: """
