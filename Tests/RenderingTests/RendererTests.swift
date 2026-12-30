@@ -1139,9 +1139,12 @@ final class RendererTests: XCTestCase {
             images: [:],
             fonts: [:]
         )
-        _ = scrollEngine.paint(scroll: 0)
-        _ = scrollEngine.scroll(at: ObjectIdentifier(localNode), by: CGVector(dx: 0, dy: 20))
-        _ = scrollEngine.scroll(at: ObjectIdentifier(scrollNode), by: CGVector(dx: 0, dy: 20))
+        // Set scrollTop without revealing the overlay thumbs over the gradients.
+        let clients = scrollEngine.clientBoxes(scroll: 0)
+        for node in [localNode, scrollNode] {
+            let client = try XCTUnwrap(clients[ObjectIdentifier(node)])
+            XCTAssertTrue(scrollEngine.scroll(client, to: CGPoint(x: 0, y: 20)))
+        }
         let scrollList = scrollEngine.paint(scroll: 0).displayList
         let scrollSW = try SoftwareRenderer.render(scrollList)
         // #local scrolled down 20px shows blue; #scroll stays on red.
@@ -1150,6 +1153,19 @@ final class RendererTests: XCTestCase {
         try requireMetal()
         let scrollMetal = try MetalRenderer().render(scrollList)
         XCTAssertEqual(rgbaBytes(scrollMetal), rgbaBytes(scrollSW))
+
+        // A wheel input reveals the thumb only on the scroller that moved.
+        XCTAssertEqual(
+            scrollEngine.scroll(at: ObjectIdentifier(scrollNode), by: CGVector(dx: 0, dy: 1)),
+            .zero
+        )
+        let active = scrollEngine.paint(scroll: 0).displayList
+        XCTAssertEqual(pixel(scrollSW, x: 35, y: 30), [255, 0, 0, 255])
+        for image in [try SoftwareRenderer.render(active), try MetalRenderer().render(active)] {
+            XCTAssertEqual(pixel(image, x: 35, y: 10), [0, 0, 255, 255])
+            // The center is 40% opaque black over red.
+            XCTAssertEqual(pixel(image, x: 35, y: 30), [153, 0, 0, 255])
+        }
 
         // 2. background-attachment: fixed inside a transformed ancestor anchors to its padding box.
         let fixedDoc = HTMLParser.parse(
