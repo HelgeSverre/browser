@@ -167,6 +167,32 @@ struct WebPlatformTests {
                   await test_driver_internal.send_keys(other, "fg");
                   assert_equals(other.value, "fg");
                 }, "keys");
+                promise_test(async t => {
+                  const list = document.createElement("select");
+                  list.size = 2;
+                  list.innerHTML = "<option selected>A</option><option>B</option>";
+                  document.body.appendChild(list);
+                  const down = () => test_driver_internal.send_keys(list, "\\uE015");
+                  const events = [];
+                  for (const name of ["keydown", "keyup"]) {
+                    list.addEventListener(name, t.step_func(e => {
+                      assert_true(e.isTrusted);
+                      assert_equals(document.activeElement, list);
+                      assert_equals(e.key, "ArrowDown");
+                      assert_equals(e.code, "ArrowDown");
+                      events.push(e.type);
+                    }));
+                  }
+                  list.disabled = true;
+                  await promise_rejects_js(t, Error, down());
+                  list.disabled = false;
+                  list.addEventListener("keydown", e => e.preventDefault(), {once:true});
+                  await down();
+                  assert_equals(list.selectedIndex, 0);
+                  await down();
+                  assert_equals(list.selectedIndex, 1);
+                  assert_array_equals(events, ["keydown","keyup","keydown","keyup"]);
+                }, "select arrow");
                 </script>
                 """,
             url: OfflineTransport.origin
@@ -175,7 +201,7 @@ struct WebPlatformTests {
         let report = try await completion(of: page, testDriver: true)
         #expect(report.status == 0)
         #expect(
-            report.tests.map(\.status) == [0, 0],
+            report.tests.map(\.status) == [0, 0, 0],
             Comment(rawValue: report.tests.compactMap(\.message).joined(separator: "\n"))
         )
     }

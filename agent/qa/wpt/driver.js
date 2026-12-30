@@ -15,11 +15,12 @@
 
     driver.click = (element, {x, y}) => enqueue(element, {click: {x, y}});
     driver.send_keys = (element, text) => {
-        // Reject controls and WebDriver special keys before inserting any prefix.
-        if (typeof text !== "string" || /[\x00-\x1f\x7f-\x9f\ue000-\ue05d]/.test(text)) {
-            return Promise.reject(new Error("Only printable keys are supported"));
+        // A standalone WebDriver ArrowDown is supported only for select controls.
+        const arrowDown = text === "\uE015";
+        if (!arrowDown && (typeof text !== "string" || /[\x00-\x1f\x7f-\x9f\ue000-\ue05d]/.test(text))) {
+            return Promise.reject(new Error("Unsupported key sequence"));
         }
-        return enqueue(element, {keys: {text}});
+        return enqueue(element, {keys: {text, arrowDown}});
     };
 
     driver.inputTarget = () => queue[0].element;
@@ -42,5 +43,5 @@
         return JSON.stringify(action);
     };
     driver.finishAction = () => queue.shift().resolve();
-    driver.rejectInput = () => queue.shift().reject(new Error("element is not editable"));
+    driver.rejectInput = () => queue.shift().reject(new Error("invalid keyboard target"));
 })();

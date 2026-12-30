@@ -80,9 +80,11 @@ actions in the top document.
   pressing through the pointer input path.
 - `test_driver.send_keys(element, text)` focuses a text or number input or
   textarea and dispatches printable key presses and releases. The engine
-  handles editing, including cancellation. The driver rejects stale,
-  disabled or read-only fields, changes of focus between characters, and
-  sequences containing control characters or special WebDriver keys.
+  handles editing, including cancellation. A standalone WebDriver ArrowDown
+  (U+E015) is supported on a select. The harness sends the key pair and
+  leaves picker behavior to the engine. It rejects stale, disabled or
+  read-only fields, focus changes between characters, control characters
+  and other special key sequences.
 
 Frame input and other testdriver actions are unsupported. HTTPS, alternate
 hosts and WebSockets lack their normal environment. Pages that require them
