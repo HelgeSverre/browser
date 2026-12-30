@@ -22,6 +22,40 @@ def leaves(tree, prefix=""):
                 yield path, item
 
 
+def references(url, links, fuzzy):
+    """Resolve manifest v9 overrides before sending each direct edge to Swift."""
+    limits = {}
+    if not isinstance(fuzzy, list):
+        return None
+    for rule in fuzzy:
+        match rule:
+            case [key, [[lo, hi], [few, many]]] if all(
+                type(n) is int for n in (lo, hi, few, many)
+            ):
+                # The comparison worker decodes both intervals as Swift Int.
+                if not (
+                    0 <= lo <= hi <= sys.maxsize and 0 <= few <= many <= sys.maxsize
+                ):
+                    return None
+            case _:
+                return None
+        if key is not None:
+            if not isinstance(key, list) or key[:1] != [url] or key[1:] not in links:
+                return None
+            key = tuple(key[1:])
+        if key in limits:
+            return None
+        limits[key] = {"channel": [lo, hi], "pixels": [few, many]}
+    return [
+        {
+            "url": path,
+            "relation": relation,
+            "fuzzy": limits.get((path, relation), limits.get(None)),
+        }
+        for path, relation in links
+    ]
+
+
 def inventory(manifest):
     if manifest["version"] != 9:
         raise ValueError("Expected manifest v9")
@@ -31,18 +65,22 @@ def inventory(manifest):
         for path, item in leaves(tree):
             url = "/" + item[0] if item[0] else path
             meta = item[-1]
-            refs = item[1] if kind == "reftest" else []
+            refs = (
+                references(url, item[1], meta.get("fuzzy", []))
+                if kind == "reftest"
+                else []
+            )
             skip = (
                 kind not in ("testharness", "reftest", "crashtest", "test262")
                 or meta.get("jsshell")
-                or meta.get("fuzzy")
+                or refs is None
                 or meta.get("viewport_size")
                 or meta.get("dpi")
             )
             yield {
                 "kind": kind,
                 "url": url,
-                "refs": refs,
+                "refs": refs or [],
                 "seconds": 60 if meta.get("timeout") == "long" else 10,
                 "skip": bool(skip),
             }

@@ -23,7 +23,7 @@ final class BlockExternal: URLProtocol, @unchecked Sendable {
 struct Job: Decodable {
     let url: String
     let kind: String
-    let refs: [[String]]
+    let refs: [ReftestReference]
     let seconds: Int
 }
 struct ResultRow: Codable {
@@ -62,17 +62,17 @@ struct ResultRow: Codable {
             let actual = try draw(page)
             var comparisons: [ReftestOutcome.Comparison] = []
             for link in job.refs {
-                guard link.count == 2 else { return ResultRow(status: "ERROR") }
-                let other = try await load(link[0])
+                let other = try await load(link.url)
                 defer { other.close() }
                 guard other.diagnostics.isEmpty else { return ResultRow(status: "ERROR") }
                 let diff = try PixelDifference(actual, draw(other))
+                let matches = link.matches(maximum: Int(diff.maximumChannelDifference), count: diff.count)
                 let solid =
-                    diff.count == 0
+                    matches
                     && (actual.dataProvider?.data as Data?).map {
                         data in !data.enumerated().contains { offset, byte in byte != data[offset % 4] }
                     } == true
-                comparisons.append(.init(relation: link[1], identical: diff.count == 0, solid: solid))
+                comparisons.append(.init(relation: link.relation, matches: matches, solid: solid))
             }
             return ResultRow(status: ReftestOutcome.evaluate(comparisons).rawValue)
         }
