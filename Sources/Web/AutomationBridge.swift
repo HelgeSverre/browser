@@ -1711,6 +1711,7 @@ extension Page {
                 inlineFrameContext: .root,
                 visibility: visibility
             )
+            page.awaitingInstallation = previousHistory != nil
             history.commit(response.url)
             page.location.history = history
             page.mediaCapture = mediaCapture
@@ -1749,6 +1750,7 @@ extension Page {
                 scripting: true,
                 networkLog: networkLog,
                 history: history,
+                replacingDocument: previousHistory != nil,
                 completion: completion,
                 automation: automation
             ),

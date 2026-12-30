@@ -573,7 +573,7 @@ struct ViewportTests {
             if let update = try await content.nextTask()?.title { title = update }
         }
         await content.close()
-        #expect(title == "hash swap verified hide | show reveal verified frame end")
+        #expect(title == "hash swap verified hide load show reveal verified frame end")
     }
 
     @Test(arguments: ["classic", "module"])

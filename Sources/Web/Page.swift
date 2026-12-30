@@ -100,6 +100,11 @@ public final class Page {
     private let loader = DocumentLoader()
     private var imageUpdate: ContinuousClock.Instant?
     private(set) var navigation: DocumentNavigation?
+
+    /// The host loads a replacement provisionally. A download or a cancelled
+    /// load keeps the incumbent document alive until a successful commit.
+    var awaitingInstallation = false
+    private var deferredWindowLoad: (() throws -> Void)?
     public private(set) var diagnostics: [PageDiagnostic] = []
     /// Diagnostic categories are deduplicated. An uncaught script exception
     /// must not mask a separate failure in the host.
@@ -787,6 +792,7 @@ public final class Page {
     }
 
     private func stop() {
+        deferredWindowLoad = nil
         documentNetwork = nil
         document.submitForm = nil
         plannedSubmissions.removeAll()
@@ -1134,6 +1140,8 @@ public final class Page {
         package var replacing: NavigationHistory.Entry?
         package var restoring: Bool
         package var observeIcons: Bool
+        /// Hosts staging a replacement call didInstall after retiring the old document.
+        package var replacingDocument: Bool
         package var preview: LoadingPreview?
         package var completion: LoadCompletion
         package var automation: PageAutomationOptions?
@@ -1149,6 +1157,7 @@ public final class Page {
             replacing: NavigationHistory.Entry? = nil,
             restoring: Bool = false,
             observeIcons: Bool = false,
+            replacingDocument: Bool = false,
             preview: LoadingPreview? = nil,
             completion: LoadCompletion = .interactive,
             automation: PageAutomationOptions? = nil,
@@ -1163,6 +1172,7 @@ public final class Page {
             self.replacing = replacing
             self.restoring = restoring
             self.observeIcons = observeIcons
+            self.replacingDocument = replacingDocument
             self.preview = preview
             self.completion = completion
             self.automation = automation
@@ -1394,6 +1404,7 @@ public final class Page {
         var provisional = options.history
         provisional.commit(response.url, replacing: options.replacing, restoring: options.restoring)
         page.location.history = provisional
+        page.awaitingInstallation = options.replacingDocument
         if let target = options.replacing {
             page.swapType =
                 !options.restoring ? .replace : target == options.history.current ? .reload : .traverse
@@ -2001,15 +2012,8 @@ public final class Page {
         resources.base = url
         try await loadAssets(using: resources, viewport: viewport, policy: bridge?.policy ?? policy)
         if let bridge { updateImages(resources: resources, policy: bridge.policy) }
-        let complete = { [weak self, weak bridge] in
+        let fireWindowLoad = { [weak self, weak bridge] in
             guard let self else { return }
-            if let bridge, !pendingFrameScripts.isEmpty {
-                for node in pendingFrameScripts where node.nodeDocument === document {
-                    _ = processWritten(node, using: bridge)
-                }
-                try interactive()
-                try domReady()
-            }
             network.timing?.mark(.domComplete, at: frameClock())
             bridge?.readyState = .complete
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
@@ -2021,6 +2025,21 @@ public final class Page {
             windowDocument.didLoad(at: frameClock())
             bridge?.performance.queueNavigationEntry()
         }
+        let complete = { [weak self, weak bridge] in
+            guard let self else { return }
+            if let bridge, !pendingFrameScripts.isEmpty {
+                for node in pendingFrameScripts where node.nodeDocument === document {
+                    _ = processWritten(node, using: bridge)
+                }
+                try interactive()
+                try domReady()
+            }
+            if awaitingInstallation, bridge != nil {
+                deferredWindowLoad = fireWindowLoad
+            } else {
+                try fireWindowLoad()
+            }
+        }
         if let bridge, !pendingFrameScripts.isEmpty || loader.delaysLoad || loader.images.hasEvents {
             bridge.pendingLoad = (
                 framesReady: { [weak self] in self?.inlineFrames.values.contains(where: \.isLoading) == false
@@ -2030,7 +2049,7 @@ public final class Page {
         } else {
             try await runTask(using: bridge, session: session, complete)
         }
-        bridge?.schedulePageReveal()
+        if !awaitingInstallation { bridge?.schedulePageReveal() }
         startFrameNavigations(using: session)
         if let request = location.takeRequest() { navigation = request }
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
@@ -2327,6 +2346,31 @@ public final class Page {
 
     package var hasNonPassiveWheelListeners: Bool {
         document.hasDocumentNonPassiveWheelListeners || windowTarget.hasNonPassiveWheelListeners
+    }
+
+    /// Called after the old page has unloaded and the new document owns the tab.
+    /// Resources still loading at commit keep their existing completion task.
+    package func didInstall(
+        session: BrowserSession,
+        isolation: isolated (any Actor)? = #isolation
+    ) async {
+        guard awaitingInstallation else { return }
+        awaitingInstallation = false
+        guard let bridge = scripts else { return }
+        if let load = deferredWindowLoad {
+            deferredWindowLoad = nil
+            // Preparation acquired the cookie view for this task. Run its
+            // listeners before yielding the committed document to another task.
+            let writes = performTask(using: bridge, cookies: bridge.latestCookies, load)
+            if !writes.isEmpty { await session.applyScriptCookieWrites(writes, for: url) }
+            guard scripts === bridge else { return }
+            startPendingWork(using: bridge, session: session)
+            startFrameNavigations(using: session)
+            // The host consumes a navigation from load as a document task,
+            // just as it does when a pending resource delays the event.
+            if location.pending != nil { bridge.timers.queueTask(for: document) { _ in } }
+        }
+        bridge.schedulePageReveal()
     }
 
     /// After preparation the page may still need document tasks before window.load.
@@ -4149,6 +4193,10 @@ public final class Page {
         if !writes.isEmpty { await session.applyScriptCookieWrites(writes, for: url) }
         try Task.checkCancellation()
         guard scripts === bridge else { return }
+        startPendingWork(using: bridge, session: session)
+    }
+
+    private func startPendingWork(using bridge: ScriptBridge, session: BrowserSession) {
         if bridge.needsLayout {
             baseHref = authorSheets.current.baseHref
             reconcileFontLinks(policy: bridge.policy)

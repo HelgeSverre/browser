@@ -137,7 +137,8 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
                 <script>
                   let log = "", reveal;
-                  onpageshow = () => { log += "show "; };
+                  onload = () => { sessionStorage.log += "load "; };
+                  onpageshow = () => { sessionStorage.log += "show "; };
                   onpagereveal = e => { reveal = e; log += "reveal "; };
                   addEventListener("pagereveal", e => {
                     if (e === reveal && e instanceof PageRevealEvent && e.isTrusted && e.target === window &&
@@ -145,7 +146,7 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   });
                   requestAnimationFrame(() => {
                     log += "frame ";
-                    requestAnimationFrame(() => { document.title = sessionStorage.log + "| " + log + "end"; });
+                    requestAnimationFrame(() => { document.title = sessionStorage.log + log + "end"; });
                   });
                 </script>
                 """

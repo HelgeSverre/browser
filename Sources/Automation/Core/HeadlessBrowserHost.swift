@@ -1205,7 +1205,7 @@ private actor HeadlessTarget {
             )
             // A new target has no document to keep.
             if page == nil, let blank = URL(string: "about:blank") {
-                commitLoadedPage(try await load(blank), loaderId: loaderId, historyMode: .push)
+                await commitLoadedPage(try await load(blank), loaderId: loaderId, historyMode: .push)
             }
             return .download(frameId: targetId, loaderId: loaderId, url: url)
         } catch is CancellationError {
@@ -1214,7 +1214,7 @@ private actor HeadlessTarget {
             throw AutomationError.navigationFailed(String(describing: error))
         }
 
-        commitLoadedPage(loadedPage, loaderId: loaderId, historyMode: historyMode)
+        await commitLoadedPage(loadedPage, loaderId: loaderId, historyMode: historyMode)
         return AutomationNavigateResult(
             frameId: targetId,
             loaderId: loaderId,
@@ -1233,7 +1233,7 @@ private actor HeadlessTarget {
         _ newPage: Page,
         loaderId: String,
         historyMode: HistoryUpdateMode
-    ) {
+    ) async {
         consoleTask?.cancel()
         if let oldContext = currentContextID {
             eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
@@ -1241,6 +1241,7 @@ private actor HeadlessTarget {
         page?.unload(session: session, replacingWith: newPage)
         page?.close()
         page = newPage
+        await newPage.didInstall(session: session)
         nodeRegistry.reset()
         childFrameIDs.removeAll()
         scrollOffset = 0

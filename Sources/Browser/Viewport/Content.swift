@@ -257,14 +257,14 @@ actor Content {
         in context: AuxiliaryContext,
         mediaCapture: any ScriptMediaCaptureProvider,
         permissions: any ScriptPermissionProvider
-    ) -> Navigation? {
+    ) async -> Navigation? {
         guard !Task.isCancelled, !context.isClosed, let initial = context.takeInitialPage() else {
             return nil
         }
         initial.clipboard = clipboard
         initial.updateProviders(mediaCapture: mediaCapture, permissions: permissions)
         initial.updateVisibility(hidden: visibility.hidden)
-        let navigation = install(initial)
+        let navigation = await install(initial)
         if let chosen = automationViewport {
             initial.automationSetViewport(size: chosen.size, scale: chosen.scale)
         }
@@ -348,18 +348,19 @@ actor Content {
                 replacing: target,
                 restoring: traversing || reload,
                 observeIcons: true,
+                replacingDocument: page != nil,
                 preview: preview,
                 automation: automationOptions
             ),
             isolation: self,
             progress: progress
         )
-        let navigation = install(loaded)
+        let navigation = await install(loaded)
         automationDocumentArrived()
         return navigation
     }
 
-    private func install(_ loaded: Page) -> Navigation {
+    private func install(_ loaded: Page) async -> Navigation {
         page?.unload(session: session, replacingWith: loaded)
         page?.close()
         page = loaded
@@ -367,11 +368,12 @@ actor Content {
         paintedLayout = nil
         textSelection = ViewportSelection()
         automationState?.resetDocumentState()
+        await loaded.didInstall(session: session)
         return Navigation(loaded)
     }
 
-    func installAutomationPage(_ loaded: Page) -> Navigation {
-        install(loaded)
+    func installAutomationPage(_ loaded: Page) async -> Navigation {
+        await install(loaded)
     }
 
     func invalidateLayout() {
