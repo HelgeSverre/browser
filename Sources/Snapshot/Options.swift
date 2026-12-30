@@ -11,6 +11,7 @@ struct Options {
     var scale: Double
     var fullPage: Bool
     var classicScrollbars: Bool
+    var reducedMotion: Bool
     var metal: Bool
     var scripts: Bool
     var jitMode: WebJITMode?
@@ -48,6 +49,7 @@ struct Options {
         "classic-scrollbars",
         help: "Reserve space for classic scrollbars in native controls."
     )
+    private static let reducedMotion = Flag("reduced-motion", help: "Request reduced motion for the page.")
     private static let metal = Flag("metal", help: "Render on the GPU.")
     private static let scripts = Flag("scripts", help: "Run the page's scripts.")
     private static let noJIT = Flag("no-jit", help: "Disable baseline JavaScript JIT compilation.")
@@ -88,7 +90,7 @@ struct Options {
         "Snapshot",
         summary: "Render a page to a PNG without opening a window.",
         parameters: [
-            scale, fullPage, classicScrollbars, metal, scripts, noJIT, jit, diagnostics, trace,
+            scale, fullPage, classicScrollbars, reducedMotion, metal, scripts, noJIT, jit, diagnostics, trace,
             traceClientRects, evaluate,
             wait, compare,
             input, output, width, height,
@@ -139,6 +141,7 @@ struct Options {
             scale: scale,
             fullPage: parsed[fullPage],
             classicScrollbars: parsed[classicScrollbars],
+            reducedMotion: parsed[reducedMotion],
             metal: parsed[metal],
             scripts: parsed[scripts] || parsed[wait] != nil || !parsed.values(for: evaluate).isEmpty,
             jitMode: parsed[noJIT] ? .off : parsed[jit],
