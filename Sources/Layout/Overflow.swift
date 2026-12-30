@@ -254,7 +254,11 @@ extension Box {
         var escaped: [EscapedOverflow] = []
         // Line advances and child frames start at the content edge. Comparing
         // with the content size preserves the trailing padding at the far edge.
-        let used = contentBox(in: frame).size
+        var used = contentBox(in: frame).size
+        if let state = scrollbarState, state.parts != nil {
+            used.width = max(0, used.width - state.layoutGutters.horizontal)
+            used.height = max(0, used.height - state.layoutGutters.vertical)
+        }
         var maxCornerX = 0.0
         var maxCornerY = 0.0
         func include(_ corner: CGPoint) {
@@ -315,28 +319,22 @@ extension Box {
         }
         let initialOverflowsX = overflowExtent.width > 0 || reachableStartOverflow > 0
         let initialOverflowsY = overflowExtent.height > 0
-        func reservation(overflowsX: Bool) -> Edges {
-            Scrollbar.reservedGutters(
-                for: self,
-                style: offsets.scrollbarStyle,
-                overflowsX: overflowsX,
-                overflowsY: initialOverflowsY
-            )
-        }
-        var gutters = reservation(overflowsX: initialOverflowsX)
-        // Custom vertical gutters were applied during child layout. A fixed
-        // child can fit the original width but overhang the narrower port.
-        if !initialOverflowsX, scrollbarState?.vertical != nil,
-            maxCornerX > max(0, used.width - gutters.horizontal)
-        {
-            overflowExtent.width = maxCornerX - max(0, used.width - gutters.horizontal)
-            gutters = reservation(overflowsX: true)
-        }
+        let gutters = Scrollbar.reservedGutters(
+            for: self,
+            style: offsets.scrollbarStyle,
+            overflowsX: initialOverflowsX,
+            overflowsY: initialOverflowsY
+        )
         setScrollbarGutters(gutters)
-        if gutters.top > 0 || gutters.right > 0 || gutters.bottom > 0 || gutters.left > 0 {
+        // Styled gutters are already excluded from the children's available
+        // space. Only account for newly reserved space after final positioning.
+        let laidOutGutters = scrollbarState?.layoutGutters ?? Edges()
+        let extraWidth = max(0, gutters.horizontal - laidOutGutters.horizontal)
+        let extraHeight = max(0, gutters.vertical - laidOutGutters.vertical)
+        if extraWidth > 0 || extraHeight > 0 {
             let innerUsed = CGSize(
-                width: max(0, used.width - gutters.left - gutters.right),
-                height: max(0, used.height - gutters.top - gutters.bottom)
+                width: max(0, used.width - extraWidth),
+                height: max(0, used.height - extraHeight)
             )
             if usesTextControl {
                 let field = TextControlGeometry(self, size: innerUsed)

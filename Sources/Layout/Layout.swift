@@ -2476,8 +2476,8 @@ final class Engine {
                 return false
             }
             let updated = resolvedFontSize(in: cascaded, parent: parent)
-            if box.overflow.allowsWheelY,
-                VerticalScrollbar(box: box, style: updated, sheet: sheet) != box.scrollbarState?.vertical
+            if box.overflow.allowsWheelX || box.overflow.allowsWheelY,
+                ScrollbarParts(box: box, style: updated, sheet: sheet) != box.scrollbarState?.parts
             {
                 return false
             }
@@ -2673,10 +2673,12 @@ final class Engine {
         {
             return
         }
-        if box.overflow.allowsWheelY, sheet.hasPseudoElementRules("-webkit-scrollbar") {
-            let vertical = VerticalScrollbar(box: box, style: box.style, sheet: sheet)
-            if vertical != nil && box.scrollbarState == nil { box.scrollbarState = ScrollbarState() }
-            box.scrollbarState?.vertical = vertical
+        if box.overflow.allowsWheelX || box.overflow.allowsWheelY,
+            sheet.hasPseudoElementRules("-webkit-scrollbar") || box.scrollbarState?.parts != nil
+        {
+            let parts = ScrollbarParts(box: box, style: box.style, sheet: sheet)
+            if parts != nil && box.scrollbarState == nil { box.scrollbarState = ScrollbarState() }
+            box.scrollbarState?.parts = parts
         }
         if overrides == nil && !box.style.hasDeclaredMargin {
             box.margin = Edges()
@@ -3004,29 +3006,40 @@ final class Engine {
         let limits =
             forcedHeight.map { max(extra.height, $0)...max(extra.height, $0) }
             ?? (isCell ? extra.height ... .infinity : box.heightLimits(in: height, overrides: overrides))
-        let minimum = limits.lowerBound - extra.height
-        let maximum = limits.upperBound - extra.height
+        let minimumHeight = limits.lowerBound - extra.height
+        let maximumHeight = limits.upperBound - extra.height
         let fixed =
             specifiedHeight
             ?? (heightKeyword == nil || heightKeyword == .stretch ? ratio?.height(forWidth: outer) : nil)
-        let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
+        let innerHeight =
+            forcedHeightIsDefinite
+            ? fixed.map { max(minimumHeight, min($0 - extra.height, maximumHeight)) } : nil
         let empty = box.containment == .both ? emptyHeight(of: box) : nil
-        // A custom automatic bar depends on the height of the contents.
-        // Narrow only this formatting context and reuse the decision when
-        // nested scrollers are measured again during the same layout pass.
+        // A scrollbar can cause overflow on the other axis. Add each newly
+        // required gutter before sizing descendants, only in this context.
         let bar = box.scrollbarState
-        var reserve = bar?.overflowGeneration == prepareGeneration
-        while true {
-            var w = inner
-            if bar?.vertical != nil {
-                let gutters = Scrollbar.reservedGutters(
+        var gutters = Edges()
+        if let bar, bar.parts != nil {
+            if let prior = bar.measurement, prior.generation == prepareGeneration,
+                prior.width == inner, prior.height == innerHeight
+            {
+                gutters = bar.layoutGutters
+            } else {
+                gutters = Scrollbar.reservedGutters(
                     for: box,
                     style: scrollbarStyle,
                     overflowsX: false,
-                    overflowsY: reserve
+                    overflowsY: false
                 )
-                w = max(0, w - gutters.horizontal)
+                bar.measurement = (prepareGeneration, inner, innerHeight)
             }
+        }
+        while true {
+            let w = max(0, inner - gutters.horizontal)
+            let barHeight = min(gutters.vertical, innerHeight ?? maximumHeight)
+            let h = innerHeight.map { $0 - barHeight }
+            let minimum = max(0, minimumHeight - barHeight)
+            let maximum = maximumHeight - barHeight
             if box.isQueryContainer {
                 let actualHeight = empty.map { h ?? max(minimum, min($0, maximum)) }
                 resizeContainer(box, to: (width: w, height: actualHeight))
@@ -3103,7 +3116,10 @@ final class Engine {
                 box.isTable
                 ? natural : max(effectiveMinimum, min(used, max(effectiveMinimum, effectiveMaximum)))
             let tableWidth = box.isTable ? (box.tableState?.layout?.width ?? w) : inner
-            box.frame.size = CGSize(width: tableWidth + extra.width, height: used + extra.height)
+            box.frame.size = CGSize(
+                width: tableWidth + extra.width,
+                height: used + extra.height + barHeight
+            )
             if isCell {
                 // A cell reports its free space here until the table aligns its content.
                 box.flowOffsetY = max(0, used - natural)
@@ -3117,11 +3133,20 @@ final class Engine {
             // A block that clamps its lines has reported where the rest of them end.
             let bottom = max(natural, box.overflowExtent.height)
             box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
-            guard let bar, let vertical = bar.vertical, vertical.width > 0,
-                box.overflow.y == .auto, box.overflowExtent.height > 0, w == inner, !reserve
-            else { break }
-            bar.overflowGeneration = prepareGeneration
-            reserve = true
+            guard let bar, bar.parts != nil else { break }
+            bar.layoutGutters = gutters
+            let overflowX =
+                gutters.vertical > 0 || box.overflowExtent.width > 0 || box.reachableStartOverflow > 0
+                || box.children.contains { !$0.outOfFlow && $0.frame.maxX > w }
+            let overflowY = gutters.horizontal > 0 || box.overflowExtent.height > 0
+            let needed = Scrollbar.reservedGutters(
+                for: box,
+                style: scrollbarStyle,
+                overflowsX: overflowX,
+                overflowsY: overflowY
+            )
+            guard needed != gutters else { break }
+            gutters = needed
             clearFragments()
         }
         if box.overflow.scrollable { hasScrollContainers = true }

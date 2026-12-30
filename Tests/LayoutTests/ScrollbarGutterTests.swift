@@ -211,6 +211,56 @@ struct ScrollbarGutterTests {
         }
     }
 
+    @Test(
+        "Custom tracks share a corner and can trigger overflow on the other axis",
+        arguments: [40, 64, 120]
+    )
+    func styledHorizontalScrollbar(contentHeight: Int) throws {
+        let (_, layout) = makeLayout(
+            "<section id='port'><div></div></section>",
+            css: """
+                body { margin:0 }
+                section { width:136px; height:70px; overflow:auto }
+                div { width:240px; height:\(contentHeight)px }
+                section::-webkit-scrollbar { width:16px; height:10px }
+                section::-webkit-scrollbar-thumb { background:red }
+                section::-webkit-scrollbar-track { background:blue }
+                """
+        )
+        let port = try box(id: "port", in: layout)
+        let id = ObjectIdentifier(port.node)
+        let client = try #require(layout.clientBoxes(scroll: 0)[id])
+        let width: Double = contentHeight > 60 ? 120 : 136
+        #expect(client.size == CGSize(width: width, height: 60))
+        #expect(client.scrollSize == CGSize(width: 240, height: max(60, contentHeight)))
+        let track = CGRect(x: 0, y: 60, width: width, height: 10)
+        let start = fills(in: layout.paint(scroll: 0).displayList.commands)
+        #expect(start.contains { $0.color == Color(0, 0, 1, 1) && $0.rect == track })
+        let thumb = try #require(start.first { $0.color == Color(1, 0, 0, 1) && $0.rect.minY == 60 })
+        #expect(thumb.rect == CGRect(x: 0, y: 60, width: (width * width / 240).rounded(), height: 10))
+        #expect(layout.scroll(client, to: CGPoint(x: 240, y: 120)))
+        let end = fills(in: layout.paint(scroll: 0).displayList.commands)
+        let moved = thumb.rect.offsetBy(dx: width - thumb.rect.width, dy: 0)
+        #expect(end.contains { $0.color == thumb.color && $0.rect == moved })
+    }
+
+    @Test("A scrollbar thicker than a fixed box leaves an empty port without growing the box")
+    func horizontalScrollbarFitsAvailableHeight() throws {
+        let (_, layout) = makeLayout(
+            "<section id='port'><div></div></section>",
+            css: """
+                section { width: 80px; height: 6px; overflow: auto }
+                section::-webkit-scrollbar { height: 10px }
+                div { width: 100px; height: 30px }
+                """
+        )
+        let port = try box(id: "port", in: layout)
+        let client = try #require(layout.clientBoxes(scroll: 0)[ObjectIdentifier(port.node)])
+        #expect(port.frame.height == 6)
+        #expect(client.size == CGSize(width: 65, height: 0))
+        #expect(client.scrollSize == CGSize(width: 100, height: 30))
+    }
+
     @Test("An automatic vertical gutter can leave a fixed child extending past the scrollport")
     func automaticGutterChangesReachableWidth() throws {
         let (_, layout) = makeLayout(

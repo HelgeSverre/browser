@@ -110,13 +110,15 @@ enum Scrollbar {
         overflowsY: Bool,
         direction: String,
         writingMode: String,
-        verticalWidth: Double? = nil
+        customSize: CGSize? = nil
     ) -> Edges {
         guard width != .none else { return Edges() }
         let thickness = reservedThickness(for: width)
         guard thickness > 0 else { return Edges() }
 
-        let verticalThickness = verticalWidth ?? thickness
+        let verticalThickness = customSize?.width ?? thickness
+        let horizontalThickness = customSize?.height ?? thickness
+        let reservesSpace = style == .classic || customSize != nil
         let mode = WritingMode(writingMode)
         let verticalMode = mode.isVertical
         let rtl = TextDirection(direction).isRTL
@@ -130,11 +132,11 @@ enum Scrollbar {
         let reserveStable = gutter.stable && blockAxisIsGutter
 
         let reservesVertical =
-            ((style == .classic || verticalWidth != nil)
+            (reservesSpace
                 && (overflow.y == .scroll || (overflow.allowsWheelY && overflowsY)))
             || (!verticalMode && reserveStable)
         let reservesHorizontal =
-            (style == .classic && (overflow.x == .scroll || (overflow.allowsWheelX && overflowsX)))
+            (reservesSpace && (overflow.x == .scroll || (overflow.allowsWheelX && overflowsX)))
             || (verticalMode && reserveStable)
 
         var edges = Edges()
@@ -143,15 +145,15 @@ enum Scrollbar {
             let inlineEndOnTop = mode.isSidewaysLR != rtl
             if reservesHorizontal {
                 if inlineEndOnTop {
-                    edges.top = thickness
+                    edges.top = horizontalThickness
                 } else {
-                    edges.bottom = thickness
+                    edges.bottom = horizontalThickness
                 }
                 if gutter.bothEdges && reserveStable {
                     if inlineEndOnTop {
-                        edges.bottom = thickness
+                        edges.bottom = horizontalThickness
                     } else {
-                        edges.top = thickness
+                        edges.top = horizontalThickness
                     }
                 }
             }
@@ -180,7 +182,7 @@ enum Scrollbar {
                 }
             }
             if reservesHorizontal {
-                edges.bottom = thickness
+                edges.bottom = horizontalThickness
             }
         }
         return edges
@@ -203,7 +205,7 @@ enum Scrollbar {
             overflowsY: overflowsY,
             direction: box["direction"],
             writingMode: box["writing-mode"],
-            verticalWidth: box.scrollbarState?.vertical?.width
+            customSize: box.scrollbarState?.parts?.size
         )
     }
 
@@ -231,9 +233,9 @@ enum Scrollbar {
         let overflowsX = overflow.allowsWheelX && extent.width > 0
         let overflowsY = overflow.allowsWheelY && extent.height > 0
 
-        let custom = box.scrollbarState?.vertical
-        let hasVerticalBar = (overflow.y == .scroll || overflowsY) && custom?.width != 0
-        let hasHorizontalBar = overflow.x == .scroll || overflowsX
+        let custom = box.scrollbarState?.parts
+        let hasVerticalBar = (overflow.y == .scroll || overflowsY) && custom?.size.width != 0
+        let hasHorizontalBar = (overflow.x == .scroll || overflowsX) && custom?.size.height != 0
         guard hasVerticalBar || hasHorizontalBar else {
             return ScrollbarGeometry(
                 gutters: gutters,
@@ -303,20 +305,14 @@ enum Scrollbar {
                 } else {
                     progress = 0
                 }
-                verticalThumb =
-                    custom?.thumbRect(
-                        in: track,
-                        viewport: innerHeight,
-                        extent: extent.height,
-                        progress: progress
-                    )
-                    ?? thumbRect(
-                        in: track,
-                        vertical: true,
-                        viewportSize: innerHeight,
-                        contentSize: innerHeight + extent.height,
-                        progress: progress
-                    )
+                verticalThumb = thumbRect(
+                    in: track,
+                    vertical: true,
+                    viewportSize: innerHeight,
+                    contentSize: innerHeight + extent.height,
+                    progress: progress,
+                    custom: custom != nil
+                )
             } else {
                 verticalThumb = nil
             }
@@ -348,7 +344,8 @@ enum Scrollbar {
                     vertical: false,
                     viewportSize: innerWidth,
                     contentSize: innerWidth + extent.width,
-                    progress: progress
+                    progress: progress,
+                    custom: custom != nil
                 )
             } else {
                 horizontalThumb = nil
@@ -384,16 +381,25 @@ enum Scrollbar {
         vertical: Bool,
         viewportSize: Double,
         contentSize: Double,
-        progress: Double
+        progress: Double,
+        custom: Bool
     ) -> CGRect? {
-        let inset = min(visualInset, max(0, min(track.width, track.height) / 4))
+        let inset = custom ? 0 : min(visualInset, max(0, min(track.width, track.height) / 4))
         let crossSize = max(1, (vertical ? track.width : track.height) - inset * 2)
         let available = max(0, (vertical ? track.height : track.width) - inset * 2)
         guard available > 0, contentSize > 0 else { return nil }
         let ratio = min(1, max(0, viewportSize / contentSize))
-        let thumbLength = min(available, max(minThumbLength, available * ratio))
+        // Styled thumbs fill the track cross-section. Round their length
+        // to whole pixels and preserve the first pixel of nonzero travel.
+        let thumbLength = min(
+            available,
+            custom
+                ? max(20, (available * ratio).rounded())
+                : max(minThumbLength, available * ratio)
+        )
         let travel = max(0, available - thumbLength)
-        let offset = inset + min(1, max(0, progress)) * travel
+        var offset = inset + min(1, max(0, progress)) * travel
+        if custom, offset > 0 { offset = min(travel, max(1, floor(offset))) }
         if vertical {
             return CGRect(
                 x: track.minX + inset,
@@ -425,13 +431,14 @@ enum Scrollbar {
         else { return [] }
 
         guard overlayVisible || geom.verticalReservesSpace || geom.horizontalReservesSpace else { return [] }
+        let custom = box.scrollbarState?.parts
         let customColors = parseScrollbarColor(box["scrollbar-color"], currentColor: box.color)
         let isDark = box.usesDarkControlScheme
         let trackColor =
-            customColors?.track
+            custom?.track ?? customColors?.track
             ?? (isDark ? Color(0.16, 0.16, 0.16, 0.85) : Color(0.95, 0.95, 0.95, 0.85))
         let reservedThumbColor =
-            customColors?.thumb
+            custom?.thumb ?? customColors?.thumb
             ?? (isDark ? Color(0.65, 0.65, 0.65, 0.65) : Color(0.45, 0.45, 0.45, 0.65))
         let overlayThumbColor =
             customColors?.thumb
@@ -440,40 +447,28 @@ enum Scrollbar {
         func shouldPaintTrack(_ reservesSpace: Bool) -> Bool {
             (reservesSpace || (overlayVisible && customColors != nil)) && trackColor.w > 0
         }
-        func shouldPaintThumb(_ reservesSpace: Bool) -> Bool {
-            reservesSpace || overlayVisible
-        }
 
         var commands: [DrawCommand] = []
-        let custom = box.scrollbarState?.vertical
-        let verticalTrackColor = custom?.track ?? trackColor
-        if shouldPaintTrack(geom.verticalReservesSpace), verticalTrackColor.w > 0,
-            let track = geom.verticalTrack
-        {
-            commands.append(.fill(track.snapped(to: scale), verticalTrackColor, radius: 0))
+        if shouldPaintTrack(geom.verticalReservesSpace), let track = geom.verticalTrack {
+            commands.append(.fill(track.snapped(to: scale), trackColor, radius: 0))
         }
         if shouldPaintTrack(geom.horizontalReservesSpace), let track = geom.horizontalTrack {
             commands.append(.fill(track.snapped(to: scale), trackColor, radius: 0))
         }
-        if let corner = geom.corner, trackColor.w > 0 {
-            commands.append(.fill(corner.snapped(to: scale), trackColor, radius: 0))
+        if let corner = geom.corner {
+            let color = custom == nil ? trackColor : Color(1, 1, 1, 1)
+            if color.w > 0 { commands.append(.fill(corner.snapped(to: scale), color, radius: 0)) }
         }
-        if shouldPaintThumb(geom.verticalReservesSpace), let thumb = geom.verticalThumb {
+        func paintThumb(_ thumb: CGRect?, reserved: Bool) {
+            guard let thumb, reserved || overlayVisible else { return }
+            let color = reserved ? reservedThumbColor : overlayThumbColor
+            guard color.w > 0 else { return }
             let snapped = thumb.snapped(to: scale)
             let radius = custom == nil ? min(snapped.width, snapped.height) / 2 : 0
-            let color = custom?.thumb ?? (geom.verticalReservesSpace ? reservedThumbColor : overlayThumbColor)
-            if color.w > 0 {
-                commands.append(.fill(snapped, color, radius: radius))
-            }
+            commands.append(.fill(snapped, color, radius: radius))
         }
-        if shouldPaintThumb(geom.horizontalReservesSpace), let thumb = geom.horizontalThumb {
-            let snapped = thumb.snapped(to: scale)
-            let radius = min(snapped.width, snapped.height) / 2
-            let color = geom.horizontalReservesSpace ? reservedThumbColor : overlayThumbColor
-            if color.w > 0 {
-                commands.append(.fill(snapped, color, radius: radius))
-            }
-        }
+        paintThumb(geom.verticalThumb, reserved: geom.verticalReservesSpace)
+        paintThumb(geom.horizontalThumb, reserved: geom.horizontalReservesSpace)
         return commands
     }
 }
@@ -481,19 +476,28 @@ enum Scrollbar {
 /// Allocate only for boxes that actually reserve a gutter or style a part.
 final class ScrollbarState {
     var gutters = Edges()
-    var vertical: VerticalScrollbar?
-    var overflowGeneration: UInt64?
+    var parts: ScrollbarParts? {
+        didSet {
+            if parts != oldValue {
+                layoutGutters = Edges()
+                measurement = nil
+            }
+        }
+    }
+    var layoutGutters = Edges()
+    var measurement: (generation: UInt64, width: Double, height: Double?)?
 }
 
-/// An explicit legacy width makes the vertical bar a regular part of layout,
-/// even when the platform normally overlays scrollbars on top of content.
-struct VerticalScrollbar: Equatable {
-    let width: Double
+/// An explicit width or height gives both scrollbars their own layout space,
+/// even when the platform would otherwise overlay them on the content.
+struct ScrollbarParts: Equatable {
+    let size: CGSize
     let track: Color
     let thumb: Color
 
     init?(box: Box, style: ComputedStyle, sheet: StyleSheet) {
-        guard box.overflow.allowsWheelY, sheet.hasPseudoElementRules("-webkit-scrollbar"),
+        guard box.overflow.allowsWheelX || box.overflow.allowsWheelY,
+            sheet.hasPseudoElementRules("-webkit-scrollbar"),
             box.isScrollContainer, !box.usesTextControl,
             ScrollbarWidth(style["scrollbar-width"] ?? "") == .auto,
             (style["scrollbar-color"] ?? "auto") == "auto"
@@ -511,11 +515,20 @@ struct VerticalScrollbar: Equatable {
 
         let bar = part("-webkit-scrollbar")
         if bar.displayKind == .none {
-            width = 0
+            size = .zero
         } else {
-            guard let value = bar.resolveDimension("width", using: box.lengths, basis: 0), value.isFinite
-            else { return nil }
-            width = max(0, value.rounded())
+            func dimension(_ name: String) -> Double? {
+                guard let value = bar.resolveDimension(name, using: box.lengths, basis: 0), value.isFinite
+                else { return nil }
+                return max(0, value.rounded())
+            }
+            let width = dimension("width")
+            let height = dimension("height")
+            guard width != nil || height != nil else { return nil }
+            size = CGSize(
+                width: width ?? Scrollbar.classicThickness,
+                height: height ?? Scrollbar.classicThickness
+            )
         }
         func background(_ name: String) -> Color {
             let pseudo = part(name)
@@ -526,14 +539,6 @@ struct VerticalScrollbar: Equatable {
         thumb = background("-webkit-scrollbar-thumb")
     }
 
-    func thumbRect(in track: CGRect, viewport: Double, extent: Double, progress: Double) -> CGRect {
-        // Custom parts fill the track cross-section. Keep a usable minimum
-        // grip, round its length and truncate travel to whole CSS pixels.
-        let length = min(track.height, max(20, (track.height * viewport / (viewport + extent)).rounded()))
-        let travel = track.height - length
-        let offset = progress > 0 ? min(travel, max(1, floor(progress * travel))) : 0
-        return CGRect(x: track.minX, y: track.minY + offset, width: track.width, height: length)
-    }
 }
 
 extension Box {
