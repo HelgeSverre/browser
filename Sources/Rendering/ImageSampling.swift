@@ -114,13 +114,13 @@ enum ImageSampling {
         let levelWidth = (sourceWidth + divisor - 1) / divisor
         let levelHeight = (sourceHeight + divisor - 1) / divisor
         var bitmap: Bitmap
-        if crop != nil, sourceWidth / 2 >= levelWidth, sourceHeight / 2 >= levelHeight {
-            // Seed the first mip in bands instead of allocating a full crop per size.
+        if sourceWidth / 2 >= levelWidth, sourceHeight / 2 >= levelHeight {
+            // Seed the first mip in bands instead of allocating a full intermediate bitmap.
             let mip = BitmapMip(width: sourceWidth, height: sourceHeight)
-            bitmap = Bitmap(width: mip.width, height: mip.height)
+            bitmap = Bitmap(uninitializedWidth: mip.width, height: mip.height)
             guard
-                bitmap.pixels.withUnsafeMutableBufferPointer({
-                    mip.seed(from: source, origin: subset.origin, into: $0)
+                bitmap.data.withUnsafeMutableBytes({
+                    mip.seed(from: source, origin: subset.origin, into: $0.bindMemory(to: Pixel.self))
                 })
             else { return nil }
         } else {
@@ -152,22 +152,46 @@ enum ImageSampling {
     private struct Bitmap {
         let width: Int
         let height: Int
-        var pixels: [Pixel]
+        var data: Data
 
         var raster: Raster {
-            Raster(width: width, height: height, pixels: pixels.withUnsafeBytes { Data($0) })
+            Raster(width: width, height: height, pixels: data)
         }
 
-        init(width: Int, height: Int) {
+        init(uninitializedWidth width: Int, height: Int) {
             self.width = width
             self.height = height
-            pixels = Array(repeating: .zero, count: width * height)
+            data = BitmapMip.uninitializedData(byteCount: width * height * RenderLimits.bytesPerPixel)
         }
 
         init?(_ source: CGImage, subset: CGRect? = nil, curve: ImageToneCurve? = nil) {
             let curve = curve ?? ImageToneCurve(source)
             let portion = subset ?? CGRect(x: 0, y: 0, width: source.width, height: source.height)
-            self.init(width: Int(portion.width), height: Int(portion.height))
+            let width = Int(portion.width)
+            let height = Int(portion.height)
+            guard width > 0, height > 0 else { return nil }
+            self.width = width
+            self.height = height
+            let coversDestination =
+                portion.minX >= 0 && portion.minY >= 0 && portion.maxX <= CGFloat(source.width)
+                && portion.maxY <= CGFloat(source.height)
+            data =
+                coversDestination
+                ? BitmapMip.uninitializedData(byteCount: width * height * RenderLimits.bytesPerPixel)
+                : Data(count: width * height * RenderLimits.bytesPerPixel)
+            if curve == nil,
+                data.withUnsafeMutableBytes({ storage in
+                    BitmapMip.copyRGBA8(
+                        from: source,
+                        origin: portion.origin,
+                        width: width,
+                        height: height,
+                        into: storage.bindMemory(to: Pixel.self)
+                    )
+                })
+            {
+                return
+            }
             // Quartz draws bottom-up. The subset is measured from the top.
             let bounds = CGRect(
                 x: -portion.minX,
@@ -175,7 +199,7 @@ enum ImageSampling {
                 width: CGFloat(source.width),
                 height: CGFloat(source.height)
             )
-            let success = pixels.withUnsafeMutableBytes { storage in
+            let success = data.withUnsafeMutableBytes { storage in
                 guard
                     let context = CGContext(
                         data: storage.baseAddress,
@@ -187,6 +211,9 @@ enum ImageSampling {
                         bitmapInfo: RenderLimits.bitmapInfo.rawValue
                     )
                 else { return false }
+                if coversDestination {
+                    context.setBlendMode(.copy)
+                }
                 context.interpolationQuality = .none
                 context.draw(source, in: bounds)
                 curve?.apply(to: storage.bindMemory(to: Pixel.self))
@@ -197,20 +224,34 @@ enum ImageSampling {
 
         func halfSize() -> Bitmap {
             let mip = BitmapMip(width: width, height: height)
-            var result = Bitmap(width: mip.width, height: mip.height)
-            mip.reduced(pixels, into: &result.pixels)
+            var result = Bitmap(uninitializedWidth: mip.width, height: mip.height)
+            data.withUnsafeBytes { input in
+                result.data.withUnsafeMutableBytes { output in
+                    mip.reduced(
+                        input.bindMemory(to: Pixel.self),
+                        into: output.bindMemory(to: Pixel.self)
+                    )
+                }
+            }
             return result
         }
 
         func replicated(width: Int, height: Int) -> Bitmap {
-            var result = Bitmap(width: width, height: height)
+            var result = Bitmap(uninitializedWidth: width, height: height)
             let scaleX = width / self.width
             let scaleY = height / self.height
-            for y in 0..<height {
-                let sourceRow = y / scaleY * self.width
-                let targetRow = y * width
-                for x in 0..<width {
-                    result.pixels[targetRow + x] = pixels[sourceRow + x / scaleX]
+            let sourceWidth = self.width
+            data.withUnsafeBytes { srcRaw in
+                let src = srcRaw.bindMemory(to: Pixel.self)
+                result.data.withUnsafeMutableBytes { dstRaw in
+                    let dst = dstRaw.bindMemory(to: Pixel.self)
+                    for y in 0..<height {
+                        let sourceRow = y / scaleY * sourceWidth
+                        let targetRow = y * width
+                        for x in 0..<width {
+                            dst[targetRow + x] = src[sourceRow + x / scaleX]
+                        }
+                    }
                 }
             }
             return result
@@ -230,7 +271,7 @@ enum ImageSampling {
             let one: UInt32 = 1 << bits
             let shift = 2 * bits
             let half: UInt32 = 1 << (shift - 1)
-            var result = Bitmap(width: width, height: height)
+            var result = Bitmap(uninitializedWidth: width, height: height)
 
             func sample(_ center: Double, limit: Int) -> (lower: Int, upper: Int, fraction: UInt32) {
                 let position = min(Double(limit - 1), max(0, center - 0.5))
@@ -245,27 +286,35 @@ enum ImageSampling {
             let horizontal = (0..<width).map {
                 sample((Double($0) + 0.5 - rect.minX) * dx, limit: self.width)
             }
-            for y in 0..<height {
-                let center =
-                    preparing
-                    ? (Double(y) + 0.5) * Double(self.height) / Double(height)
-                    : Double((Float(y) + 0.5 - Float(rect.minY)) / scaleY)
-                let v = sample(center, limit: self.height)
-                let top = v.lower * self.width
-                let bottom = v.upper * self.width
-                for (x, u) in horizontal.enumerated() {
-                    let a = Sum(truncatingIfNeeded: pixels[top + u.lower])
-                    let b = Sum(truncatingIfNeeded: pixels[top + u.upper])
-                    let c = Sum(truncatingIfNeeded: pixels[bottom + u.lower])
-                    let d = Sum(truncatingIfNeeded: pixels[bottom + u.upper])
-                    let upper = a &* (one - u.fraction) &+ b &* u.fraction
-                    let lower = c &* (one - u.fraction) &+ d &* u.fraction
-                    var color = upper &* (one - v.fraction) &+ lower &* v.fraction
-                    if preparing {
-                        // Round half to even when converting the intermediate back to bytes.
-                        color &+= (half - 1) &+ ((color &>> shift) & 1)
+            let sourceWidth = self.width
+            let sourceHeight = self.height
+            data.withUnsafeBytes { srcRaw in
+                let pixels = srcRaw.bindMemory(to: Pixel.self)
+                result.data.withUnsafeMutableBytes { dstRaw in
+                    let dst = dstRaw.bindMemory(to: Pixel.self)
+                    for y in 0..<height {
+                        let center =
+                            preparing
+                            ? (Double(y) + 0.5) * Double(sourceHeight) / Double(height)
+                            : Double((Float(y) + 0.5 - Float(rect.minY)) / scaleY)
+                        let v = sample(center, limit: sourceHeight)
+                        let top = v.lower * sourceWidth
+                        let bottom = v.upper * sourceWidth
+                        for (x, u) in horizontal.enumerated() {
+                            let a = Sum(truncatingIfNeeded: pixels[top + u.lower])
+                            let b = Sum(truncatingIfNeeded: pixels[top + u.upper])
+                            let c = Sum(truncatingIfNeeded: pixels[bottom + u.lower])
+                            let d = Sum(truncatingIfNeeded: pixels[bottom + u.upper])
+                            let upper = a &* (one - u.fraction) &+ b &* u.fraction
+                            let lower = c &* (one - u.fraction) &+ d &* u.fraction
+                            var color = upper &* (one - v.fraction) &+ lower &* v.fraction
+                            if preparing {
+                                // Round half to even when converting the intermediate back to bytes.
+                                color &+= (half - 1) &+ ((color &>> shift) & 1)
+                            }
+                            dst[y * width + x] = Pixel(truncatingIfNeeded: color &>> shift)
+                        }
                     }
-                    result.pixels[y * width + x] = Pixel(truncatingIfNeeded: color &>> shift)
                 }
             }
             return result

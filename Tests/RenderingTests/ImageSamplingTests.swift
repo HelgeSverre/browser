@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Graphics
 import Testing
 
@@ -149,5 +150,179 @@ struct ImageSamplingTests {
         #expect(fetch("huge", cost: 500) == 6)
         #expect(cache.existingValue(for: "huge") == nil)
         #expect(cache.count == 3)
+    }
+
+    @Test(arguments: [
+        (width: 1, height: 1, originX: 0, originY: 0, padBytes: 0),
+        (width: 1, height: 7, originX: 0, originY: 0, padBytes: 4),
+        (width: 7, height: 1, originX: 0, originY: 0, padBytes: 8),
+        (width: 6, height: 4, originX: 0, originY: 0, padBytes: 0),
+        (width: 6, height: 4, originX: 1, originY: 1, padBytes: 12),
+        (width: 5, height: 7, originX: 1, originY: 2, padBytes: 4),
+        (width: 8, height: 136, originX: 1, originY: 2, padBytes: 8),
+        (width: 5, height: 133, originX: 0, originY: 1, padBytes: 4),
+    ])
+    func mipSeedMatchesReferenceAcrossFormatsAndBoundaries(
+        width: Int,
+        height: Int,
+        originX: Int,
+        originY: Int,
+        padBytes: Int
+    ) throws {
+        let fullWidth = width + originX + 1
+        let fullHeight = height + originY + 2
+        let rowBytes = fullWidth * 4 + padBytes
+        var bytes = [UInt8](repeating: 0, count: rowBytes * fullHeight)
+        for y in 0..<fullHeight {
+            for x in 0..<fullWidth {
+                let offset = y * rowBytes + x * 4
+                let a = UInt8((x * 37 + y * 53 + 17) & 255)
+                let r = UInt8((x * 19 + y * 71 + 3) & 255)
+                let g = UInt8((x * 61 + y * 29 + 11) & 255)
+                let b = UInt8((x * 43 + y * 89 + 5) & 255)
+                bytes[offset] = r
+                bytes[offset + 1] = g
+                bytes[offset + 2] = b
+                bytes[offset + 3] = a
+            }
+        }
+        let srgb = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let alphaModes: [CGImageAlphaInfo] = [.premultipliedLast, .last, .noneSkipLast]
+        for alphaInfo in alphaModes {
+            var inputBytes = bytes
+            if alphaInfo == .premultipliedLast {
+                for y in 0..<fullHeight {
+                    for x in 0..<fullWidth {
+                        let offset = y * rowBytes + x * 4
+                        let a = UInt16(inputBytes[offset + 3])
+                        for c in 0..<3 {
+                            inputBytes[offset + c] = UInt8((UInt16(inputBytes[offset + c]) * a + 127) / 255)
+                        }
+                    }
+                }
+            }
+            let provider = try #require(CGDataProvider(data: Data(inputBytes) as CFData))
+            let info = CGBitmapInfo(rawValue: alphaInfo.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+            let image = try #require(
+                CGImage(
+                    width: fullWidth,
+                    height: fullHeight,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 32,
+                    bytesPerRow: rowBytes,
+                    space: srgb,
+                    bitmapInfo: info,
+                    provider: provider,
+                    decode: nil,
+                    shouldInterpolate: false,
+                    intent: .defaultIntent
+                )
+            )
+            // Compute the expected canonical RGBA bytes independently via Quartz.
+            let canonicalInfo = CGBitmapInfo(
+                rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            )
+            var canonical = [BitmapMip.Pixel](repeating: .zero, count: width * height)
+            let drew = canonical.withUnsafeMutableBytes { raw in
+                guard
+                    let context = CGContext(
+                        data: raw.baseAddress,
+                        width: width,
+                        height: height,
+                        bitsPerComponent: 8,
+                        bytesPerRow: width * 4,
+                        space: srgb,
+                        bitmapInfo: canonicalInfo.rawValue
+                    )
+                else { return false }
+                context.setBlendMode(.copy)
+                context.interpolationQuality = .none
+                context.draw(
+                    image,
+                    in: CGRect(
+                        x: -CGFloat(originX),
+                        y: CGFloat(originY + height - fullHeight),
+                        width: CGFloat(fullWidth),
+                        height: CGFloat(fullHeight)
+                    )
+                )
+                return true
+            }
+            #expect(drew)
+
+            // Verify copyRGBA8 matches Quartz byte-for-byte.
+            var copied = [BitmapMip.Pixel](repeating: .zero, count: width * height)
+            let didCopy = copied.withUnsafeMutableBufferPointer {
+                BitmapMip.copyRGBA8(
+                    from: image,
+                    origin: CGPoint(x: originX, y: originY),
+                    width: width,
+                    height: height,
+                    into: $0
+                )
+            }
+            #expect(didCopy)
+            #expect(copied == canonical)
+
+            // Verify seed matches reference mip reduction of the canonical rectangle.
+            let mip = BitmapMip(width: width, height: height)
+            var expected = [BitmapMip.Pixel](repeating: .zero, count: mip.width * mip.height)
+            let hStep = min(2, width)
+            let vStep = min(2, height)
+            let hWeights = width == 1 ? 1 : 2 + width % 2
+            let vWeights = height == 1 ? 1 : 2 + height % 2
+            let shift = UInt16((hWeights - 1) + (vWeights - 1))
+            for y in 0..<mip.height {
+                for x in 0..<mip.width {
+                    var sum = SIMD4<UInt16>.zero
+                    for dy in 0..<vWeights {
+                        let vy = (vWeights == 3 && dy == 1) ? UInt16(2) : 1
+                        for dx in 0..<hWeights {
+                            let hx = (hWeights == 3 && dx == 1) ? UInt16(2) : 1
+                            let p = canonical[(y * vStep + dy) * width + x * hStep + dx]
+                            sum &+= SIMD4<UInt16>(truncatingIfNeeded: p) &* (vy * hx)
+                        }
+                    }
+                    expected[y * mip.width + x] = BitmapMip.Pixel(truncatingIfNeeded: sum &>> shift)
+                }
+            }
+            var actual = [BitmapMip.Pixel](repeating: .zero, count: mip.width * mip.height)
+            let seeded = actual.withUnsafeMutableBufferPointer {
+                mip.seed(from: image, origin: CGPoint(x: originX, y: originY), into: $0)
+            }
+            #expect(seeded)
+            #expect(actual == expected)
+
+            var reduced = [BitmapMip.Pixel](repeating: .zero, count: mip.width * mip.height)
+            mip.reduced(canonical, into: &reduced)
+            #expect(reduced == expected)
+        }
+    }
+
+    @Test func resizeWithoutCropUsesBandedSeedWithExactParity() throws {
+        let width = 12
+        let height = 10
+        var pixels = [UInt8]()
+        pixels.reserveCapacity(width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                pixels.append(UInt8((x * 23 + y * 41) & 255))
+                pixels.append(UInt8((x * 31 + y * 13) & 255))
+                pixels.append(UInt8((x * 17 + y * 59) & 255))
+                pixels.append(UInt8(128 + ((x + y) & 127)))
+            }
+        }
+        let image = try rgbaImage(width: width, height: height, pixels: pixels)
+        let uncropped = try #require(ImageSampling.resize(image, width: 3, height: 2))
+        let cropped = try #require(
+            ImageSampling.resize(
+                image,
+                width: 3,
+                height: 2,
+                crop: CGRect(x: 0, y: 0, width: width, height: height)
+            )
+        )
+        #expect(uncropped.width == cropped.width && uncropped.height == cropped.height)
+        #expect(uncropped.pixels == cropped.pixels)
     }
 }
