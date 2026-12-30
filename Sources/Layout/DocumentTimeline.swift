@@ -192,23 +192,106 @@ package final class DocumentTimeline {
         elapsed >= end || (elapsed > 0 && end.isFinite && elapsed.nextUp == end)
     }
 
-    static func hasActiveTransitionDeclaration(_ style: ComputedStyle) -> Bool {
-        if let prop = style["transition-property"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased(),
-            prop == "none"
-        {
-            return false
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C
+    }
+
+    private static func isASCIINone(_ utf8: Substring.UTF8View) -> Bool {
+        guard utf8.count == 4 else { return false }
+        var i = utf8.startIndex
+        guard (utf8[i] | 0x20) == 0x6E else { return false }  // 'n'
+        utf8.formIndex(after: &i)
+        guard (utf8[i] | 0x20) == 0x6F else { return false }  // 'o'
+        utf8.formIndex(after: &i)
+        guard (utf8[i] | 0x20) == 0x6E else { return false }  // 'n'
+        utf8.formIndex(after: &i)
+        return (utf8[i] | 0x20) == 0x65  // 'e'
+    }
+
+    private static func isASCIINoneTrimmed(_ value: String) -> Bool {
+        let utf8 = value.utf8
+        var start = utf8.startIndex
+        var end = utf8.endIndex
+        while start < end, isASCIIWhitespace(utf8[start]) {
+            utf8.formIndex(after: &start)
         }
-        func hasNonZeroTime(_ value: String?) -> Bool {
-            guard let value, !value.isEmpty else { return false }
-            for token in splitTopLevel(value, separator: ",") {
-                let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if trimmed.isEmpty || trimmed == "0s" || trimmed == "0ms" || trimmed == "0" { continue }
-                return true
+        while start < end {
+            let prev = utf8.index(before: end)
+            if isASCIIWhitespace(utf8[prev]) {
+                end = prev
+            } else {
+                break
             }
+        }
+        return isASCIINone(value[start..<end].utf8)
+    }
+
+    private static func hasNonZeroTime(_ value: String?) -> Bool {
+        guard let value, !value.isEmpty else { return false }
+        let utf8 = value.utf8
+        var tokenStart = utf8.startIndex
+        var i = tokenStart
+        var depth = 0
+
+        func tokenIsNonZero(
+            _ rangeStart: String.UTF8View.Index,
+            _ rangeEnd: String.UTF8View.Index
+        ) -> Bool {
+            var s = rangeStart
+            var e = rangeEnd
+            while s < e, isASCIIWhitespace(utf8[s]) { utf8.formIndex(after: &s) }
+            while s < e {
+                let prev = utf8.index(before: e)
+                if isASCIIWhitespace(utf8[prev]) { e = prev } else { break }
+            }
+            if s == e { return false }
+            let count = utf8.distance(from: s, to: e)
+            if count == 1 {
+                return utf8[s] != 0x30  // '0'
+            } else if count == 2 {
+                let b0 = utf8[s]
+                let b1 = utf8[utf8.index(after: s)]
+                return !(b0 == 0x30 && (b1 | 0x20) == 0x73)  // "0s"
+            } else if count == 3 {
+                let b0 = utf8[s]
+                let i1 = utf8.index(after: s)
+                let b1 = utf8[i1]
+                let b2 = utf8[utf8.index(after: i1)]
+                return !(b0 == 0x30 && (b1 | 0x20) == 0x6D && (b2 | 0x20) == 0x73)  // "0ms"
+            }
+            return true
+        }
+
+        while i < utf8.endIndex {
+            let b = utf8[i]
+            if b == 0x28 {  // '('
+                depth += 1
+            } else if b == 0x29 {  // ')'
+                if depth > 0 { depth -= 1 }
+            } else if b == 0x2C, depth == 0 {  // ','
+                if tokenIsNonZero(tokenStart, i) { return true }
+                tokenStart = utf8.index(after: i)
+            }
+            utf8.formIndex(after: &i)
+        }
+        return tokenIsNonZero(tokenStart, utf8.endIndex)
+    }
+
+    static func hasAnimationName(_ style: ComputedStyle) -> Bool {
+        guard style.hasNonInheritedExtras, let name = style["animation-name"], !name.isEmpty else {
             return false
         }
-        return hasNonZeroTime(style["transition-duration"]) || hasNonZeroTime(style["transition-delay"])
+        return !isASCIINone(name[...].utf8)
+    }
+
+    static func hasActiveTransitionDeclaration(_ style: ComputedStyle) -> Bool {
+        guard style.hasNonInheritedExtras else { return false }
+        guard hasNonZeroTime(style["transition-duration"]) || hasNonZeroTime(style["transition-delay"])
+        else { return false }
+        if let prop = style["transition-property"], isASCIINoneTrimmed(prop) {
+            return false
+        }
+        return true
     }
 
     private func isActiveDisplayExit(_ state: State, at time: Instant) -> Bool {
@@ -711,6 +794,7 @@ package final class DocumentTimeline {
         var context: CSSInterpolationContext
         var isInlineContainer: Bool = false
         var hasResolvedBaseStyle: Bool
+        var hasSheetRegistrations: Bool
 
         init(
             node: Node,
@@ -721,7 +805,8 @@ package final class DocumentTimeline {
             webAnimations: [AnimationInstance] = [],
             transitions: [String: TransitionInstance] = [:],
             context: CSSInterpolationContext = .init(),
-            hasResolvedBaseStyle: Bool = true
+            hasResolvedBaseStyle: Bool = true,
+            hasSheetRegistrations: Bool = false
         ) {
             self.node = node
             self.pseudo = pseudo
@@ -732,6 +817,7 @@ package final class DocumentTimeline {
             self.transitions = transitions
             self.context = context
             self.hasResolvedBaseStyle = hasResolvedBaseStyle
+            self.hasSheetRegistrations = hasSheetRegistrations
         }
 
         var hasAnyEffects: Bool {
@@ -740,6 +826,7 @@ package final class DocumentTimeline {
 
         /// All properties touched by any active animation or transition on this state at `time`.
         func activeAnimatedProperties(at time: Instant, includeSuppressed: Bool = false) -> Set<String> {
+            guard hasAnyEffects else { return [] }
             var props = Set<String>()
             for anim in cssAnimations where !anim.isCanceled {
                 if includeSuppressed {
@@ -758,6 +845,7 @@ package final class DocumentTimeline {
         }
 
         func opacitySampler(at time: Instant) -> OpacityEffectSampler? {
+            guard hasAnyEffects else { return nil }
             let cssOp = cssAnimations.filter { !$0.isCanceled && $0.rule.properties["opacity"] != nil }
                 .map { $0.timedSnapshot() }
             let webOp = webAnimations.filter {
@@ -779,6 +867,7 @@ package final class DocumentTimeline {
         }
 
         func transformSampler(at time: Instant) -> TransformEffectSampler? {
+            guard hasAnyEffects else { return nil }
             let tProps = DocumentTimeline.compositedTransformProperties
             let cssTr = cssAnimations.filter {
                 !$0.isCanceled && !$0.rule.animatedProperties.isDisjoint(with: tProps)
@@ -818,6 +907,7 @@ package final class DocumentTimeline {
             context: CSSInterpolationContext,
             includeTransitions: Bool = true
         ) -> (value: String?, needsFrame: Bool, wake: Instant?) {
+            guard hasAnyEffects else { return (nil, false, nil) }
             var current = base
             var produced: String?
             var needsFrame = false
@@ -907,6 +997,7 @@ package final class DocumentTimeline {
             earliestFiniteEnd: Instant?,
             affectsLayout: Bool
         ) {
+            guard hasAnyEffects else { return ([:], false, nil, nil, false) }
             // Placeholder text has no layer of its own. Even opacity must be
             // sampled when the control repaints, and cannot resize the field.
             let placeholder = pseudo == "placeholder"
@@ -1020,6 +1111,12 @@ package final class DocumentTimeline {
     private var nextRelease: Instant?
     /// When the box tree last received its animated values.
     private var sampledAt: Instant?
+    /// Most recent stylesheet seen during layout/style updates, so late Web Animations
+    /// attached to static states receive registered `@property` definitions lazily.
+    private var lastSheet: StyleSheet?
+    /// Tracks whether any box has ever received a composited opacity/transform effect on
+    /// this timeline, avoiding copying optional closure tuples on static initial-load boxes.
+    private var hasAttachedCompositedEffects: Bool = false
     private var pendingStyleTickImpact: StyleTickImpact = .none
     var needsBoxSync: Bool = false
 
@@ -1034,10 +1131,11 @@ package final class DocumentTimeline {
     /// Avoid a box-tree walk on ordinary scrolling. The small set of animated
     /// targets is the only state inspected before sampling scroll timelines.
     var hasScrollDrivenAnimations: Bool {
-        states.values.contains(where: { state in
-            state.cssAnimations.contains(where: \.isScrollDriven)
+        animatedTargets.contains { key in
+            guard let state = states[key] else { return false }
+            return state.cssAnimations.contains(where: \.isScrollDriven)
                 || state.webAnimations.contains(where: \.isScrollDriven)
-        })
+        }
     }
 
     func now() -> Instant { scriptInstant ?? clock() }
@@ -1069,8 +1167,12 @@ package final class DocumentTimeline {
 
     func updateAnimatedIndex(for key: Target, state: State) {
         guard state.hasAnyEffects else {
-            removeAnimatedTarget(key)
+            if !animatedTargets.isEmpty { removeAnimatedTarget(key) }
             return
+        }
+        if !state.hasSheetRegistrations, let sheet = lastSheet {
+            state.context = sheet.interpolationContext(state.context)
+            state.hasSheetRegistrations = true
         }
         animatedTargets.insert(key)
         if state.transitions.keys.contains(where: { $0.hasPrefix("--") })
@@ -1114,6 +1216,8 @@ package final class DocumentTimeline {
         pendingEvents.removeAll()
         terminatedHandles.removeAll()
         nextRelease = nil
+        lastSheet = nil
+        hasAttachedCompositedEffects = false
         pendingStyleTickImpact = .none
         needsBoxSync = false
         nextPaintDeadline = nil
@@ -1601,30 +1705,48 @@ package final class DocumentTimeline {
 
     // MARK: - Box Tree Integration
 
-    private func updateBox(
+    private func existingState(for key: Target, node: Node) -> State? {
+        guard !states.isEmpty, let existing = states[key] else { return nil }
+        if existing.node === node { return existing }
+        unregisterHandles(of: existing)
+        removeAnimatedTarget(key)
+        return nil
+    }
+
+    private func updateElementBox(
         _ box: Box,
+        node: Node,
+        key: Target,
+        previous: State?,
         parent: Box?,
         sheet: StyleSheet,
         viewport: CGSize,
         fonts: FontBook?,
         at time: Instant,
-        refresh: inout LayoutEngine.AttributeStyleUpdate,
-        record: (Target, State?) -> Void
-    ) {
-        let node = box.isGenerated ? box.node.parent : box.node
-        guard let node, node.isElement, box.displayKind != .none else { return }
-        let key = Target(node, pseudo: box.pseudoElement)
-        let previous = states[key].flatMap { $0.node === node ? $0 : nil }
-        let parentStyle = parent?.cascadedStyle ?? [:]
+        refresh: inout LayoutEngine.AttributeStyleUpdate
+    ) -> State {
+        let style = box.cascadedStyle
         let referenceBox =
             box.frame.size == .zero ? (previous?.context.referenceBox ?? .zero) : box.frame.size
+        let boxHasAnimatedBase = !box.animatedBaseStyle.isEmpty
+        let boxHasInheritedAnimatedBase = !box.inheritedAnimatedBaseStyle.isEmpty
         let currentColor: Color?
-        if box.animatedBaseStyle["color"] == nil && box.inheritedAnimatedBaseStyle["color"] == nil
-            && box.style.hasSameColor(as: box.cascadedStyle)
+        if (!boxHasAnimatedBase || box.animatedBaseStyle["color"] == nil)
+            && (!boxHasInheritedAnimatedBase || box.inheritedAnimatedBaseStyle["color"] == nil)
+            && box.style.hasSameColor(as: style)
         {
             currentColor = box.color
         } else {
-            currentColor = parseColor(box.cascadedStyle["color"] ?? "") ?? parent?.color
+            currentColor = parseColor(style["color"] ?? "") ?? parent?.color
+        }
+        let parentFontSize: Double
+        if let parent {
+            parentFontSize =
+                (parent.animatedBaseStyle.isEmpty && parent.inheritedAnimatedBaseStyle.isEmpty)
+                ? parent.fontSize
+                : parent.unanimatedFontSize
+        } else {
+            parentFontSize = 16
         }
         let context = CSSInterpolationContext(
             fontSize: box.fontSize,
@@ -1633,55 +1755,177 @@ package final class DocumentTimeline {
             referenceBox: referenceBox,
             currentColor: currentColor,
             zeroAdvance: box.zeroAdvance,
-            parentFontSize: parent?.unanimatedFontSize ?? 16,
-            fontFamily: box.cascadedStyle["font-family"]
-        )
-        let next = resolve(
-            key,
-            node: node,
-            style: box.cascadedStyle,
-            parentStyle: parentStyle,
-            sheet: sheet,
-            context: context,
-            isInlineContainer: box.isInlineContainer,
-            at: time
+            parentFontSize: parentFontSize,
+            fontFamily: style.fontFamilyValue
         )
 
-        let hadOpacity = box.opacityEffect != nil
-        let hadTransform = box.transformEffect != nil
-        attachComposited(next, to: box, at: time)
-        let opacityChanged = hadOpacity != (box.opacityEffect != nil)
-        let transformChanged = hadTransform != (box.transformEffect != nil)
-        if opacityChanged || transformChanged, refresh != .rebuild {
-            if (box.isInlineContainer && opacityChanged)
-                || (transformChanged && !box.styleChildren.isEmpty)
-            {
-                refresh = .rebuild
-            } else {
-                refresh = .paint
+        let hasExtras = style.hasNonInheritedExtras
+        let hasAnimationName = hasExtras && Self.hasAnimationName(style)
+        let hasTransitionRule = hasExtras && Self.hasActiveTransitionDeclaration(style)
+        let hadEffects = previous?.hasAnyEffects ?? false
+        let needsTransitionCheck =
+            hasTransitionRule
+            && ((previous?.hasResolvedBaseStyle ?? false) || sheet.hasStartingStyle)
+
+        let next: State
+        if hasAnimationName || needsTransitionCheck || hadEffects {
+            next = resolveChecked(
+                key,
+                node: node,
+                previous: previous,
+                style: style,
+                parentStyle: parent?.cascadedStyle ?? [:],
+                sheet: sheet,
+                context: context,
+                isInlineContainer: box.isInlineContainer,
+                hasAnimationName: hasAnimationName,
+                hasTransitionRule: hasTransitionRule,
+                at: time
+            )
+        } else if let previous {
+            if !previous.importantProperties.isEmpty { previous.importantProperties.removeAll() }
+            previous.baseStyle = style
+            previous.context = context
+            previous.isInlineContainer = box.isInlineContainer
+            previous.hasResolvedBaseStyle = true
+            previous.hasSheetRegistrations = false
+            next = previous
+        } else {
+            let state = State(node: node, pseudo: key.pseudo, baseStyle: style, context: context)
+            state.isInlineContainer = box.isInlineContainer
+            next = state
+        }
+
+        let parentHasAnimatedBase = parent.map { !$0.animatedBaseStyle.isEmpty } ?? false
+        if next.hasAnyEffects || hasAttachedCompositedEffects || parentHasAnimatedBase
+            || boxHasAnimatedBase || boxHasInheritedAnimatedBase
+        {
+            applyBoxEffects(
+                next,
+                to: box,
+                parent: parent,
+                parentHasAnimatedBase: parentHasAnimatedBase,
+                boxHasAnimatedBase: boxHasAnimatedBase,
+                boxHasInheritedAnimatedBase: boxHasInheritedAnimatedBase,
+                sheet: sheet,
+                fonts: fonts,
+                at: time,
+                refresh: &refresh
+            )
+        }
+        return next
+    }
+
+    @inline(never)
+    private func applyBoxEffects(
+        _ next: State,
+        to box: Box,
+        parent: Box?,
+        parentHasAnimatedBase: Bool,
+        boxHasAnimatedBase: Bool,
+        boxHasInheritedAnimatedBase: Bool,
+        sheet: StyleSheet,
+        fonts: FontBook?,
+        at time: Instant,
+        refresh: inout LayoutEngine.AttributeStyleUpdate
+    ) {
+        if next.hasAnyEffects {
+            let hadOpacity = box.opacityEffect != nil
+            let hadTransform = box.transformEffect != nil
+            attachComposited(next, to: box, at: time)
+            let opacityChanged = hadOpacity != (box.opacityEffect != nil)
+            let transformChanged = hadTransform != (box.transformEffect != nil)
+            if opacityChanged || transformChanged, refresh != .rebuild {
+                if (box.isInlineContainer && opacityChanged)
+                    || (transformChanged && !box.styleChildren.isEmpty)
+                {
+                    refresh = .rebuild
+                } else {
+                    refresh = .paint
+                }
+            }
+
+            let applied = box.applyAnimatedStyle(
+                boxOverrides(for: next, at: time, box: box, parent: parent, sheet: sheet),
+                parent: parent,
+                fonts: fonts,
+                sheet: sheet
+            )
+            if applied.changed {
+                if applied.needsLayout || applied.needsRebuild {
+                    refresh = .rebuild
+                } else if refresh == .unchanged {
+                    refresh = .paint
+                }
+            }
+            return
+        }
+
+        if hasAttachedCompositedEffects, box.opacityEffect != nil || box.transformEffect != nil {
+            let hadOpacity = box.opacityEffect != nil
+            let hadTransform = box.transformEffect != nil
+            box.opacityEffect = nil
+            box.transformEffect = nil
+            if refresh != .rebuild {
+                if (box.isInlineContainer && hadOpacity)
+                    || (hadTransform && !box.styleChildren.isEmpty)
+                {
+                    refresh = .rebuild
+                } else {
+                    refresh = .paint
+                }
             }
         }
 
-        let applied = box.applyAnimatedStyle(
-            boxOverrides(for: next, at: time, box: box, parent: parent, sheet: sheet),
-            parent: parent,
-            fonts: fonts,
-            sheet: sheet
-        )
-        if applied.changed {
-            if applied.needsLayout || applied.needsRebuild {
-                refresh = .rebuild
-            } else if refresh == .unchanged {
-                refresh = .paint
+        if parentHasAnimatedBase {
+            let overrides = boxOverrides(for: next, at: time, box: box, parent: parent, sheet: sheet)
+            if !overrides.isEmpty || boxHasAnimatedBase {
+                let applied = box.applyAnimatedStyle(
+                    overrides,
+                    parent: parent,
+                    fonts: fonts,
+                    sheet: sheet
+                )
+                if applied.changed {
+                    if applied.needsLayout || applied.needsRebuild {
+                        refresh = .rebuild
+                    } else if refresh == .unchanged {
+                        refresh = .paint
+                    }
+                }
+            }
+        } else if boxHasAnimatedBase || boxHasInheritedAnimatedBase {
+            let applied = box.applyAnimatedStyle(
+                [:],
+                parent: parent,
+                fonts: fonts,
+                sheet: sheet
+            )
+            if applied.changed {
+                if applied.needsLayout || applied.needsRebuild {
+                    refresh = .rebuild
+                } else if refresh == .unchanged {
+                    refresh = .paint
+                }
             }
         }
-        record(key, next)
+    }
 
+    @inline(never)
+    private func updatePlaceholder(
+        _ box: Box,
+        node: Node,
+        parentContext: CSSInterpolationContext,
+        sheet: StyleSheet,
+        at time: Instant,
+        hasExistingStates: Bool,
+        refresh: inout LayoutEngine.AttributeStyleUpdate,
+        record: (Target, State?) -> Void
+    ) {
         // Placeholder text paints inside its control, so it has no child box
         // to visit. Give it an independent style history on the same clock.
-        guard box.pseudoElement == nil, box.usesTextControl else { return }
         let hint = Target(node, pseudo: "placeholder")
-        let old = states[hint]
+        let old = hasExistingStates ? existingState(for: hint, node: node) : nil
         guard node.showsTextPlaceholder else {
             if let old {
                 record(hint, stateAfterRemoval(old, key: hint, sheet: sheet, at: time))
@@ -1689,22 +1933,28 @@ package final class DocumentTimeline {
             }
             return
         }
-        let style = box.placeholderStyle(in: sheet, inheriting: box.cascadedStyle)
-        var hintContext = context
-        hintContext.parentFontSize = box.unanimatedFontSize
-        hintContext.currentColor = parseColor(style["color"] ?? "") ?? box.color
+        let style = box.cascadedStyle
+        let placeholderStyle = box.placeholderStyle(in: sheet, inheriting: style)
+        var hintContext = parentContext
+        hintContext.parentFontSize =
+            (box.animatedBaseStyle.isEmpty && box.inheritedAnimatedBaseStyle.isEmpty)
+            ? box.fontSize
+            : box.unanimatedFontSize
+        hintContext.currentColor = parseColor(placeholderStyle["color"] ?? "") ?? box.color
+        let placeholderChanged =
+            refresh == .unchanged && (old?.baseStyle != placeholderStyle || old?.hasAnyEffects == true)
         let state = resolve(
             hint,
             node: node,
-            style: style,
-            parentStyle: box.cascadedStyle,
+            previous: old,
+            style: placeholderStyle,
+            parentStyle: style,
             sheet: sheet,
             context: hintContext,
             isInlineContainer: true,
             at: time
         )
-        if refresh == .unchanged, old?.baseStyle != style || state.hasAnyEffects || old?.hasAnyEffects == true
-        {
+        if refresh == .unchanged, placeholderChanged || state.hasAnyEffects {
             refresh = .paint
         }
         record(hint, state)
@@ -1740,18 +1990,38 @@ package final class DocumentTimeline {
         }
         guard !changedBoxes.isEmpty else { return .unchanged }
         let time = instant ?? now()
+        lastSheet = sheet
         var refresh = LayoutEngine.AttributeStyleUpdate.unchanged
         for (box, parent) in changedBoxes {
-            updateBox(
+            let node = box.isGenerated ? box.node.parent : box.node
+            guard let node, node.isElement, box.displayKind != .none else { continue }
+            let key = Target(node, pseudo: box.pseudoElement)
+            let previous = existingState(for: key, node: node)
+            let next = updateElementBox(
                 box,
+                node: node,
+                key: key,
+                previous: previous,
                 parent: parent,
                 sheet: sheet,
                 viewport: viewport,
                 fonts: fonts,
                 at: time,
                 refresh: &refresh
-            ) { key, next in
-                states[key] = next
+            )
+            states[key] = next
+            if box.pseudoElement == nil, box.usesTextControl {
+                updatePlaceholder(
+                    box,
+                    node: node,
+                    parentContext: next.context,
+                    sheet: sheet,
+                    at: time,
+                    hasExistingStates: true,
+                    refresh: &refresh
+                ) { hint, state in
+                    states[hint] = state
+                }
             }
         }
         refreshDeadlinesAfterChanges(at: time)
@@ -1828,6 +2098,7 @@ package final class DocumentTimeline {
                     let next = resolve(
                         key,
                         node: node,
+                        previous: oldState,
                         style: afterStyle,
                         parentStyle: [:],
                         sheet: sheet,
@@ -1858,22 +2129,49 @@ package final class DocumentTimeline {
         nextRelease = nil
         needsBoxSync = false
         sampledAt = time
+        lastSheet = sheet
 
-        var current = [Target: State](minimumCapacity: states.count)
+        let hadStates = !states.isEmpty
+        var current = [Target: State](minimumCapacity: hadStates ? states.count : 64)
 
         func visit(_ box: Box, parent: Box?) {
-            updateBox(
-                box,
-                parent: parent,
-                sheet: sheet,
-                viewport: viewport,
-                fonts: fonts,
-                at: time,
-                refresh: &refresh
-            ) { key, next in
-                current[key] = next
+            if box.displayKind != .none {
+                let node = box.isGenerated ? box.node.parent : box.node
+                if let node, node.isElement {
+                    let key = Target(node, pseudo: box.pseudoElement)
+                    let previous = hadStates ? existingState(for: key, node: node) : nil
+                    let next = updateElementBox(
+                        box,
+                        node: node,
+                        key: key,
+                        previous: previous,
+                        parent: parent,
+                        sheet: sheet,
+                        viewport: viewport,
+                        fonts: fonts,
+                        at: time,
+                        refresh: &refresh
+                    )
+                    current[key] = next
+                    if box.pseudoElement == nil, box.usesTextControl {
+                        updatePlaceholder(
+                            box,
+                            node: node,
+                            parentContext: next.context,
+                            sheet: sheet,
+                            at: time,
+                            hasExistingStates: hadStates,
+                            refresh: &refresh
+                        ) { hint, state in
+                            current[hint] = state
+                        }
+                    }
+                }
             }
             for child in box.styleChildren {
+                if !child.isGenerated && !child.node.isElement && child.styleChildren.isEmpty {
+                    continue
+                }
                 visit(child, parent: box)
             }
         }
@@ -1881,8 +2179,10 @@ package final class DocumentTimeline {
         visit(root, parent: nil)
 
         // Any previously tracked element absent from `current` became `display: none` or was detached.
-        for (key, oldState) in states where current[key] == nil {
-            current[key] = stateAfterRemoval(oldState, key: key, sheet: sheet, at: time)
+        if hadStates {
+            for (key, oldState) in states where current[key] == nil {
+                current[key] = stateAfterRemoval(oldState, key: key, sheet: sheet, at: time)
+            }
         }
 
         states = current
@@ -1894,6 +2194,7 @@ package final class DocumentTimeline {
     /// Record laid-out border box sizes so subsequent `computedStyle` calls resolve
     /// percentage transforms against the element's current reference box.
     func updateReferenceBoxes(_ root: Box) {
+        guard !states.isEmpty else { return }
         root.visitStyleTree { box in
             let node = box.isGenerated ? box.node.parent : box.node
             guard let node, node.isElement, box.displayKind != .none else { return }
@@ -1956,7 +2257,12 @@ package final class DocumentTimeline {
     }
 
     private func attachComposited(_ state: State, to box: Box, at time: Instant) {
-        defer { if box.opacityEffect != nil || box.transformEffect != nil { changesStacking = true } }
+        defer {
+            if box.opacityEffect != nil || box.transformEffect != nil {
+                changesStacking = true
+                hasAttachedCompositedEffects = true
+            }
+        }
         box.opacityEffect = nil
         box.transformEffect = nil
 
@@ -2053,12 +2359,15 @@ package final class DocumentTimeline {
         let node = box.isGenerated ? box.node.parent : box.node
         if let node, node.isElement, box.displayKind != .none {
             let key = Target(node, pseudo: box.pseudoElement)
-            if outcome.update == .unchanged, node.showsTextPlaceholder,
+            if outcome.update == .unchanged, !animatedTargets.isEmpty, node.showsTextPlaceholder,
                 animatedTargets.contains(Target(node, pseudo: "placeholder"))
             {
                 outcome.update = .paint
             }
-            if let state = states[key], state.node === node {
+            let parentHasAnimatedBase = parent.map { !$0.animatedBaseStyle.isEmpty } ?? false
+            if !animatedTargets.isEmpty && animatedTargets.contains(key),
+                let state = states[key], state.node === node
+            {
                 let hadOpacity = box.opacityEffect != nil
                 let hadTransform = box.transformEffect != nil
                 attachComposited(state, to: box, at: time)
@@ -2069,6 +2378,22 @@ package final class DocumentTimeline {
                 )
                 let overrides = boxOverrides(for: state, at: time, box: box, parent: parent, sheet: sheet)
                 applyMainThread(overrides, to: box, parent: parent)
+            } else if parentHasAnimatedBase, let state = states[key], state.node === node {
+                if box.opacityEffect != nil || box.transformEffect != nil {
+                    let hadOpacity = box.opacityEffect != nil
+                    let hadTransform = box.transformEffect != nil
+                    box.opacityEffect = nil
+                    box.transformEffect = nil
+                    recordEffectChange(
+                        opacityChanged: hadOpacity,
+                        transformChanged: hadTransform,
+                        on: box
+                    )
+                }
+                let overrides = boxOverrides(for: state, at: time, box: box, parent: parent, sheet: sheet)
+                if !overrides.isEmpty || !box.animatedBaseStyle.isEmpty {
+                    applyMainThread(overrides, to: box, parent: parent)
+                }
             } else if box.opacityEffect != nil || box.transformEffect != nil
                 || !box.animatedBaseStyle.isEmpty
             {
@@ -2085,6 +2410,9 @@ package final class DocumentTimeline {
             }
         }
         for child in box.styleChildren {
+            if !child.isGenerated && !child.node.isElement && child.styleChildren.isEmpty {
+                continue
+            }
             syncEffects(child, parent: box, fonts: fonts, sheet: sheet, at: time, outcome: &outcome)
         }
     }
@@ -2196,6 +2524,7 @@ package final class DocumentTimeline {
         viewport: CGSize = .zero
     ) {
         let time = now()
+        lastSheet = sheet
         let key = Target(node, pseudo: pseudo)
         let hidesByContent =
             pseudo == "placeholder"
@@ -2215,11 +2544,12 @@ package final class DocumentTimeline {
                         currentColor: parseColor(style["color"] ?? "") ?? old.context.currentColor,
                         zeroAdvance: old.context.zeroAdvance,
                         parentFontSize: old.context.parentFontSize,
-                        fontFamily: style["font-family"] ?? old.context.fontFamily
+                        fontFamily: style.fontFamilyValue ?? old.context.fontFamily
                     )
                     let next = resolve(
                         key,
                         node: node,
+                        previous: old,
                         style: style,
                         parentStyle: parentStyle ?? [:],
                         sheet: sheet,
@@ -2243,7 +2573,7 @@ package final class DocumentTimeline {
             return
         }
 
-        let previous = states[key].flatMap { $0.node === node ? $0 : nil }
+        let previous = existingState(for: key, node: node)
         let effectiveViewport =
             viewport == .zero
             ? (previous?.context.viewport ?? CGSize(width: 800, height: 600))
@@ -2261,11 +2591,12 @@ package final class DocumentTimeline {
             currentColor: parseColor(style["color"] ?? ""),
             zeroAdvance: previous?.context.zeroAdvance,
             parentFontSize: fontSize(of: parentStyle) ?? 16,
-            fontFamily: style["font-family"]
+            fontFamily: style.fontFamilyValue
         )
         states[key] = resolve(
             key,
             node: node,
+            previous: previous,
             style: style,
             parentStyle: parentStyle ?? [:],
             sheet: sheet,
@@ -2428,6 +2759,7 @@ package final class DocumentTimeline {
     private func resolve(
         _ key: Target,
         node: Node,
+        previous: State?,
         style: ComputedStyle,
         parentStyle: ComputedStyle,
         sheet: StyleSheet,
@@ -2435,23 +2767,87 @@ package final class DocumentTimeline {
         isInlineContainer: Bool,
         at time: Instant
     ) -> State {
-        let context = sheet.interpolationContext(context)
-        if let stale = states[key], stale.node !== node {
-            unregisterHandles(of: stale)
-            removeAnimatedTarget(key)
-        }
-        let previous = states[key].flatMap { $0.node === node ? $0 : nil }
-        let hasAnimationName =
-            style["animation-name"].map { !$0.isEmpty && $0.lowercased() != "none" } ?? false
-        let hasTransitionRule = Self.hasActiveTransitionDeclaration(style)
+        let hasExtras = style.hasNonInheritedExtras
+        let hasAnimationName = hasExtras && Self.hasAnimationName(style)
+        let hasTransitionRule = hasExtras && Self.hasActiveTransitionDeclaration(style)
         let hadEffects = previous?.hasAnyEffects ?? false
+        let needsTransitionCheck =
+            hasTransitionRule
+            && ((previous?.hasResolvedBaseStyle ?? false) || sheet.hasStartingStyle)
 
-        // Fast path: static element with no animations, no transitions, and no prior effects.
-        guard hasAnimationName || hasTransitionRule || hadEffects else {
+        // Fast path: static element with no animations, no active transition check, and no prior effects.
+        guard hasAnimationName || needsTransitionCheck || hadEffects else {
+            if let previous {
+                if !previous.importantProperties.isEmpty { previous.importantProperties.removeAll() }
+                previous.baseStyle = style
+                previous.context = context
+                previous.isInlineContainer = isInlineContainer
+                previous.hasResolvedBaseStyle = true
+                previous.hasSheetRegistrations = false
+                return previous
+            }
             let state = State(node: node, pseudo: key.pseudo, baseStyle: style, context: context)
             state.isInlineContainer = isInlineContainer
             return state
         }
+
+        return resolveChecked(
+            key,
+            node: node,
+            previous: previous,
+            style: style,
+            parentStyle: parentStyle,
+            sheet: sheet,
+            context: context,
+            isInlineContainer: isInlineContainer,
+            hasAnimationName: hasAnimationName,
+            hasTransitionRule: hasTransitionRule,
+            at: time
+        )
+    }
+
+    private func resolveChecked(
+        _ key: Target,
+        node: Node,
+        previous: State?,
+        style: ComputedStyle,
+        parentStyle: ComputedStyle,
+        sheet: StyleSheet,
+        context: CSSInterpolationContext,
+        isInlineContainer: Bool,
+        hasAnimationName: Bool,
+        hasTransitionRule: Bool,
+        at time: Instant
+    ) -> State {
+        var precomputedStarting: ComputedStyle?
+        if !hasAnimationName && !(previous?.hasAnyEffects ?? false)
+            && !(previous?.hasResolvedBaseStyle ?? false)
+        {
+            guard hasTransitionRule,
+                let starting = sheet.startingStyleIfMatched(
+                    for: node,
+                    pseudoElement: key.pseudo,
+                    inheriting: parentStyle,
+                    rootFontSize: context.rootFontSize
+                )
+            else {
+                if let previous {
+                    if !previous.importantProperties.isEmpty { previous.importantProperties.removeAll() }
+                    previous.baseStyle = style
+                    previous.context = context
+                    previous.isInlineContainer = isInlineContainer
+                    previous.hasResolvedBaseStyle = true
+                    previous.hasSheetRegistrations = false
+                    return previous
+                }
+                let state = State(node: node, pseudo: key.pseudo, baseStyle: style, context: context)
+                state.isInlineContainer = isInlineContainer
+                return state
+            }
+            precomputedStarting = starting
+        }
+
+        let context = sheet.interpolationContext(context)
 
         let (rules, importantProperties): ([CSSAnimationEffect], Set<String>) =
             hasAnimationName
@@ -2476,9 +2872,15 @@ package final class DocumentTimeline {
             for prop in previous.transitions.keys { candidates.insert(prop) }
             if hasTransitionRule {
                 candidates.formUnion(style.changedNames(from: previous.baseStyle))
-                candidates.formUnion(previous.importantProperties.symmetricDifference(importantProperties))
-                candidates = candidates.filter {
-                    CSSInterpolation.kind(for: $0) != .notAnimatable
+                if previous.importantProperties != importantProperties {
+                    candidates.formUnion(
+                        previous.importantProperties.symmetricDifference(importantProperties)
+                    )
+                }
+                if !candidates.isEmpty {
+                    candidates = candidates.filter {
+                        CSSInterpolation.kind(for: $0) != .notAnimatable
+                    }
                 }
             }
 
@@ -2557,15 +2959,20 @@ package final class DocumentTimeline {
 
                 // CSS Transitions §3 uses the previous animations at the same time
                 // on both sides of a style change. A transition overrides that stack.
-                let targetSample = previous.samplePropertyValue(
-                    prop,
-                    at: time,
-                    base: afterBase,
-                    suppressed: importantProperties.contains(prop),
-                    context: context,
-                    includeTransitions: false
-                )
-                let target = targetSample.value ?? afterBase
+                let target: String
+                if previous.hasAnyEffects {
+                    let targetSample = previous.samplePropertyValue(
+                        prop,
+                        at: time,
+                        base: afterBase,
+                        suppressed: importantProperties.contains(prop),
+                        context: context,
+                        includeTransitions: false
+                    )
+                    target = targetSample.value ?? afterBase
+                } else {
+                    target = afterBase
+                }
 
                 if let active {
                     if CSSInterpolation.valuesEqual(
@@ -2613,15 +3020,20 @@ package final class DocumentTimeline {
                         transitions[prop] = inst
                     }
                 } else {
-                    let fromSample = previous.samplePropertyValue(
-                        prop,
-                        at: time,
-                        base: beforeBase,
-                        suppressed: previous.importantProperties.contains(prop),
-                        context: previous.context,
-                        includeTransitions: true
-                    )
-                    let from = fromSample.value ?? beforeBase
+                    let from: String
+                    if previous.hasAnyEffects {
+                        let fromSample = previous.samplePropertyValue(
+                            prop,
+                            at: time,
+                            base: beforeBase,
+                            suppressed: previous.importantProperties.contains(prop),
+                            context: previous.context,
+                            includeTransitions: true
+                        )
+                        from = fromSample.value ?? beforeBase
+                    } else {
+                        from = beforeBase
+                    }
                     if let started = rule.start(from: from, to: target, context: context) {
                         let inst = TransitionInstance(
                             handle: allocateHandle(),
@@ -2645,52 +3057,55 @@ package final class DocumentTimeline {
                     }
                 }
             }
-        } else if hasTransitionRule && sheet.hasStartingStyle {
-            let starting = sheet.startingStyle(
-                for: node,
-                pseudoElement: key.pseudo,
-                inheriting: parentStyle,
-                rootFontSize: context.rootFontSize
-            )
-            let candidates = Set(
-                style.changedNames(from: starting).filter {
+        } else if hasTransitionRule && sheet.hasStartingStyle,
+            let starting = precomputedStarting
+                ?? sheet.startingStyleIfMatched(
+                    for: node,
+                    pseudoElement: key.pseudo,
+                    inheriting: parentStyle,
+                    rootFontSize: context.rootFontSize
+                )
+        {
+            let changed = style.changedNames(from: starting)
+            if !changed.isEmpty {
+                let candidates = changed.filter {
                     CSSInterpolation.kind(for: $0) != .notAnimatable
                 }
-            )
-            if !candidates.isEmpty {
-                let transitionRules = sheet.cssTransitions(style: style, properties: candidates)
-                for prop in candidates {
-                    guard let rule = transitionRules[prop] else { continue }
-                    let beforeBase = starting[prop] ?? CSSInterpolation.initialValue(for: prop)
-                    let afterBase = style[prop] ?? CSSInterpolation.initialValue(for: prop)
-                    guard
-                        !CSSInterpolation.valuesEqual(
-                            property: prop,
-                            beforeBase,
-                            afterBase,
-                            context: context
-                        )
-                    else { continue }
-                    if let started = rule.start(from: beforeBase, to: afterBase, context: context) {
-                        let inst = TransitionInstance(
-                            handle: allocateHandle(),
-                            creationOrder: allocateCreationOrder(),
-                            rule: started,
-                            at: time
-                        )
-                        inst.hasDispatchedRun = true
-                        pendingEvents.append(
-                            .transition(
-                                TransitionLifecycleEvent(
-                                    kind: .run,
-                                    target: node,
-                                    propertyName: started.property,
-                                    elapsedTime: started.startEventElapsedTime(),
-                                    pseudoElement: Self.formatPseudo(key.pseudo)
+                if !candidates.isEmpty {
+                    let transitionRules = sheet.cssTransitions(style: style, properties: candidates)
+                    for prop in candidates {
+                        guard let rule = transitionRules[prop] else { continue }
+                        let beforeBase = starting[prop] ?? CSSInterpolation.initialValue(for: prop)
+                        let afterBase = style[prop] ?? CSSInterpolation.initialValue(for: prop)
+                        guard
+                            !CSSInterpolation.valuesEqual(
+                                property: prop,
+                                beforeBase,
+                                afterBase,
+                                context: context
+                            )
+                        else { continue }
+                        if let started = rule.start(from: beforeBase, to: afterBase, context: context) {
+                            let inst = TransitionInstance(
+                                handle: allocateHandle(),
+                                creationOrder: allocateCreationOrder(),
+                                rule: started,
+                                at: time
+                            )
+                            inst.hasDispatchedRun = true
+                            pendingEvents.append(
+                                .transition(
+                                    TransitionLifecycleEvent(
+                                        kind: .run,
+                                        target: node,
+                                        propertyName: started.property,
+                                        elapsedTime: started.startEventElapsedTime(),
+                                        pseudoElement: Self.formatPseudo(key.pseudo)
+                                    )
                                 )
                             )
-                        )
-                        transitions[prop] = inst
+                            transitions[prop] = inst
+                        }
                     }
                 }
             }
@@ -2789,7 +3204,8 @@ package final class DocumentTimeline {
             webAnimations: webAnimations,
             transitions: transitions,
             context: context,
-            hasResolvedBaseStyle: true
+            hasResolvedBaseStyle: true,
+            hasSheetRegistrations: true
         )
         state.isInlineContainer = isInlineContainer
         updateAnimatedIndex(for: key, state: state)

@@ -1377,4 +1377,258 @@ struct DocumentTimelinePipelineTests {
         #expect(abs(try opacity(of: "asym-child") - 1.0) < 0.01)
         #expect(timeline.nextStyleTick == nil)
     }
+
+    @Test func staticInitialLoadPreservesTransitionBaselinesAndDeclarationParsing() throws {
+        // Zero-allocation declaration predicates handle case variants, lists, and zero times.
+        var style = ComputedStyle()
+        #expect(!DocumentTimeline.hasAnimationName(style))
+        #expect(!DocumentTimeline.hasActiveTransitionDeclaration(style))
+
+        style["animation-name"] = "none"
+        #expect(!DocumentTimeline.hasAnimationName(style))
+        style["animation-name"] = "NONE"
+        #expect(!DocumentTimeline.hasAnimationName(style))
+        style["animation-name"] = "None"
+        #expect(!DocumentTimeline.hasAnimationName(style))
+        style["animation-name"] = "slide"
+        #expect(DocumentTimeline.hasAnimationName(style))
+        style["animation-name"] = "none, slide"
+        #expect(DocumentTimeline.hasAnimationName(style))
+
+        var trStyle = ComputedStyle()
+        trStyle["transition-duration"] = "0s, 0MS, 0"
+        trStyle["transition-delay"] = " 0S , 0ms "
+        #expect(!DocumentTimeline.hasActiveTransitionDeclaration(trStyle))
+        trStyle["transition-duration"] = "0s, 200ms"
+        #expect(DocumentTimeline.hasActiveTransitionDeclaration(trStyle))
+        trStyle["transition-property"] = " None "
+        #expect(!DocumentTimeline.hasActiveTransitionDeclaration(trStyle))
+        trStyle["transition-property"] = "opacity"
+        #expect(DocumentTimeline.hasActiveTransitionDeclaration(trStyle))
+        trStyle["transition-duration"] = "0s"
+        trStyle["transition-delay"] = "100ms"
+        #expect(DocumentTimeline.hasActiveTransitionDeclaration(trStyle))
+        trStyle["transition-delay"] = "calc(0s + 100ms)"
+        #expect(DocumentTimeline.hasActiveTransitionDeclaration(trStyle))
+
+        // Static elements on initial load (no rules, animation: NONE, zero transitions,
+        // and transition rule without @starting-style) still record full baselines so
+        // subsequent transitions interpolate from their initial computed values and reference box.
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, sheet, initialLayout) = makeLayout(
+            html: "<div id='plain'></div><div id='idle-tr'></div><div id='none-anim'></div>",
+            css: """
+                body { margin: 0 }
+                #plain { width: 100px; height: 20px; opacity: 1; transform: translateX(0px); }
+                #plain.moved {
+                  width: 200px; opacity: 0; transform: translateX(50%);
+                  transition: width 1s linear, opacity 1s linear, transform 1s linear;
+                }
+                #idle-tr { width: 40px; height: 20px; opacity: 1; transition: opacity 1s linear; }
+                #idle-tr.dim { opacity: 0.2; }
+                #none-anim {
+                  width: 60px; height: 20px;
+                  animation-name: NONE;
+                  transition-duration: 0s, 0ms;
+                }
+                #none-anim.grown { width: 120px; transition: width 1s linear; }
+                """,
+            timeline: timeline
+        )
+
+        #expect(timeline.activeAnimations().isEmpty)
+        #expect(timeline.nextStyleTick == nil)
+        #expect(timeline.nextDeadline == nil)
+
+        let plain = try #require(document.descendants.first { $0["id"] == "plain" })
+        let idleTr = try #require(document.descendants.first { $0["id"] == "idle-tr" })
+        let noneAnim = try #require(document.descendants.first { $0["id"] == "none-anim" })
+
+        plain.attributes["class"] = "moved"
+        idleTr.attributes["class"] = "dim"
+        noneAnim.attributes["class"] = "grown"
+        let updated = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        #expect(timeline.activeAnimations(for: plain).count == 3)
+        #expect(timeline.activeAnimations(for: idleTr).count == 1)
+        #expect(timeline.activeAnimations(for: noneAnim).count == 1)
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        // Before refreshAnimatedStyles relays out width to 150px, referenceBox is still the 100px
+        // box captured after static initial load -> 50% is 50px, midpoint 25px.
+        let preReflowTransform = timeline.computedStyle(for: plain, pseudo: nil, base: [:])["transform"]
+        #expect(preReflowTransform == "matrix(1, 0, 0, 1, 25, 0)")
+
+        #expect(updated.refreshAnimatedStyles() == .rebuild)
+        let plainStyle = timeline.computedStyle(for: plain, pseudo: nil, base: [:])
+        #expect(plainStyle["width"] == "150px")
+        let plainOpacity = try #require(plainStyle["opacity"].flatMap(Double.init))
+        #expect(abs(plainOpacity - 0.5) < 0.01)
+        // After refreshAnimatedStyles, referenceBox width is 150px -> 50% is 75px, midpoint 37.5px.
+        #expect(plainStyle["transform"] == "matrix(1, 0, 0, 1, 37.5, 0)")
+
+        let idleOpacity = try #require(
+            timeline.computedStyle(for: idleTr, pseudo: nil, base: ["opacity": "0.2"])["opacity"]
+                .flatMap(Double.init)
+        )
+        #expect(abs(idleOpacity - 0.6) < 0.01)
+        #expect(timeline.computedStyle(for: noneAnim, pseudo: nil, base: [:])["width"] == "90px")
+        _ = initialLayout
+    }
+
+    @Test func staticInitialLoadSupportsInheritedAnimatedCustomPropertiesAndLateWebAnimations() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: """
+                <section id='host'><div id='child'></div></section>
+                <article id='css-host'><div id='css-child'></div></article>
+                """,
+            css: """
+                body { margin: 0 }
+                @property --shift { syntax: "<length>"; inherits: true; initial-value: 10px; }
+                @property --own { syntax: "<length>"; inherits: false; initial-value: 4px; }
+                @keyframes slideVar { from { --shift: 20px; --own: 20px } to { --shift: 100px; --own: 100px } }
+                div { margin-left: var(--shift); padding-left: var(--own); width: 20px; height: 10px; }
+                #css-host { animation: slideVar 1s linear forwards; }
+                """,
+            timeline: timeline
+        )
+
+        let host = try #require(document.descendants.first { $0["id"] == "host" })
+        let child = try #require(document.descendants.first { $0["id"] == "child" })
+        let cssChild = try #require(document.descendants.first { $0["id"] == "css-child" })
+
+        // #host and #child started completely static on initial load, while #css-child inherited
+        // --shift from its animated parent.
+        #expect(timeline.activeAnimations(for: host).isEmpty)
+        let initialFrames = layout.paint(scroll: 0).frames
+        #expect(initialFrames[ObjectIdentifier(child)]?.minX == 10)
+        #expect(initialFrames[ObjectIdentifier(cssChild)]?.minX == 20)
+
+        // Attach a late Web Animation on a registered @property to the previously static #host;
+        // lazy sheet registration attachment must interpolate <length> and propagate --shift to #child.
+        let effect = CSSAnimationEffect(
+            name: "",
+            properties: [
+                "--shift": [
+                    CSSKeyframeStop(offset: 0, value: "10px"),
+                    CSSKeyframeStop(offset: 1, value: "90px"),
+                ],
+                "--own": [
+                    CSSKeyframeStop(offset: 0, value: "10px"),
+                    CSSKeyframeStop(offset: 1, value: "90px"),
+                ],
+            ],
+            duration: 1.0,
+            timing: .linear,
+            fill: .forwards
+        )
+        let web = timeline.addWebAnimation(on: host, effect: effect, id: "late-var")
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        let midFrames = layout.paint(scroll: 0).frames
+        // #child inherits animated --shift (50px) while non-inherited --own stays at initial 4px.
+        #expect(abs((midFrames[ObjectIdentifier(child)]?.minX ?? -1) - 50) < 0.5)
+        #expect(abs((midFrames[ObjectIdentifier(child)]?.width ?? -1) - 24) < 0.5)
+        #expect(abs((midFrames[ObjectIdentifier(cssChild)]?.minX ?? -1) - 60) < 0.5)
+
+        // Canceling restores static #child back to 10px cleanly.
+        #expect(timeline.cancel(web.handle))
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        let restoredFrames = layout.paint(scroll: 0).frames
+        #expect(abs((restoredFrames[ObjectIdentifier(child)]?.minX ?? -1) - 10) < 0.5)
+    }
+
+    @Test func staticInitialLoadPreservesStartingStyleDisplayExitAndPlaceholderTransitions() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, sheet, initialLayout) = makeLayout(
+            html: """
+                <div id='static'></div>
+                <div id='entry'></div>
+                <div id='non-matching-tr'></div>
+                <div id='exit'></div>
+                <input id='field' placeholder='hint'>
+                """,
+            css: """
+                body { margin: 0 }
+                #static { width: 20px; height: 20px; }
+                #entry {
+                  width: 20px; height: 20px; opacity: 1;
+                  transition: opacity 1s linear;
+                  @starting-style { opacity: 0; }
+                }
+                #non-matching-tr {
+                  width: 20px; height: 20px; opacity: 1;
+                  transition: opacity 1s linear;
+                }
+                #non-matching-tr.faded { opacity: 0.2; }
+                #exit {
+                  display: block; width: 20px; height: 20px; opacity: 1;
+                  transition: display 1s linear allow-discrete, opacity 1s linear;
+                }
+                #exit.hidden { display: none; opacity: 0; }
+                #field::placeholder { color: rgb(255, 0, 0); transition: color 1s linear; }
+                #field.alt::placeholder { color: rgb(0, 0, 255); }
+                """,
+            timeline: timeline
+        )
+
+        let staticNode = try #require(document.descendants.first { $0["id"] == "static" })
+        let entryNode = try #require(document.descendants.first { $0["id"] == "entry" })
+        let nonMatchingTr = try #require(document.descendants.first { $0["id"] == "non-matching-tr" })
+        let exitNode = try #require(document.descendants.first { $0["id"] == "exit" })
+        let fieldNode = try #require(document.descendants.first { $0["id"] == "field" })
+
+        #expect(timeline.activeAnimations(for: staticNode).isEmpty)
+        #expect(timeline.activeAnimations(for: entryNode).count == 1)
+        #expect(timeline.activeAnimations(for: nonMatchingTr).isEmpty)
+        #expect(timeline.activeAnimations(for: exitNode).isEmpty)
+
+        // Trigger transition on non-matching @starting-style sibling, display: none exit, and placeholder transition.
+        nonMatchingTr.attributes["class"] = "faded"
+        exitNode.attributes["class"] = "hidden"
+        fieldNode.attributes["class"] = "alt"
+        let updated = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        #expect(timeline.activeAnimations(for: nonMatchingTr).count == 1)
+        #expect(timeline.activeAnimations(for: exitNode).count == 2)
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        _ = updated.refreshAnimatedStyles()
+        let entryOpacity = try #require(
+            timeline.computedStyle(for: entryNode, pseudo: nil, base: ["opacity": "1"])["opacity"]
+                .flatMap(Double.init)
+        )
+        #expect(abs(entryOpacity - 0.5) < 0.05)
+
+        let nonMatchingOpacity = try #require(
+            timeline.computedStyle(for: nonMatchingTr, pseudo: nil, base: ["opacity": "0.2"])["opacity"]
+                .flatMap(Double.init)
+        )
+        #expect(abs(nonMatchingOpacity - 0.6) < 0.05)
+
+        let exitStyle = timeline.computedStyle(
+            for: exitNode,
+            pseudo: nil,
+            base: ["display": "none", "opacity": "0"]
+        )
+        #expect(exitStyle["display"] == "block")
+        let exitOpacity = try #require(exitStyle["opacity"].flatMap(Double.init))
+        #expect(abs(exitOpacity - 0.5) < 0.05)
+
+        let placeholderColor = timeline.computedStyle(
+            for: fieldNode,
+            pseudo: "placeholder",
+            base: ["color": "rgb(0, 0, 255)"]
+        )["color"]
+        #expect(placeholderColor == "rgb(128, 0, 128)")
+        _ = initialLayout
+    }
 }
