@@ -43,6 +43,18 @@ agent/qa/try 8 "move reload" "sleep 1500" "ax tooltip.text"                     
 agent/qa/try 8 "click tab-3 middle" "sleep 300" "ax tab-3"                       # a middle click closes it
 ```
 
+### Check focus restoration
+
+On an idle desktop, leave the test window behind another application. Run these together from the foreground terminal.
+
+```sh
+agent/qa/qa front
+agent/qa/qa burst "move page-container@0.5,0.5" "ax page-container"
+agent/qa/qa front
+```
+
+The burst should print the page element and return the pointer to its starting point. Both `front` calls should name the same application. To check interruption, run `agent/qa/qa burst "sleep 3000" "ax page-container"` and switch away from the test window during the sleep. The driver should abort before printing the element and leave the newly selected app in front.
+
 ## What cannot be read from the tree
 
 The address of a hovered link, the picture of a dragged tab and the start page's dot grids are not in the accessibility tree by design: judge them from a capture taken inside the burst (`win path`). What VoiceOver says cannot be captured; the `audit` command checks what it would be given to say.
