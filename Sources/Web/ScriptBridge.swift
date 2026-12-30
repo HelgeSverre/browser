@@ -236,6 +236,8 @@ final class ScriptBridge {
             if documentHidden && !oldValue {
                 wakeLock?.documentDidBecomeHidden()
                 viewTransitions.documentDidBecomeHidden()
+            } else if oldValue && !documentHidden {
+                schedulePageReveal()
             }
         }
     }
@@ -245,6 +247,7 @@ final class ScriptBridge {
     var titleChanged = false
     /// HTML §7.4.6.1, a document's "page showing".
     var isPageShowing = false
+    var hasRevealedPage = false
     let navigatorChanges = DocumentInbox<NavigatorChange>()
     let navigatorOverrides: NavigatorOverrides?
     var networkObservation: UUID?
@@ -1046,6 +1049,7 @@ final class ScriptBridge {
                     && (next.map { frame < $0 || (frame == $0 && frame == resizeObservers.deadline) } ?? true)
             } ?? false
         if frameFirst || (scrollDeadline != nil && scrollDeadline == next) {
+            try revealPageIfNeeded()
             let targets = pendingScrolls
             pendingScrolls.removeAll()
             scrollDeadline = nil

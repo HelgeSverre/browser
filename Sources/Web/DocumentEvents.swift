@@ -6,6 +6,9 @@ import JavaScript
 /// Each event keeps its values in slots, which also identify its interface.
 struct DocumentEventFields {
     let persisted = EventAttribute("persisted")
+    let activation = EventAttribute("activation")
+    let swapTransition = EventAttribute("viewTransition")
+    let revealTransition = EventAttribute("viewTransition")
     let returnValue = JSHostSlot("returnValue")
     let violation = CSPViolation.fields.map { (field: $0, value: EventAttribute($0.name)) }
 }
@@ -87,6 +90,53 @@ extension EventInterfaces {
             )
         documentFields.persisted.install(on: interface)
         return interface.prototype
+    }
+
+    func installPageEvent(swap: Bool) -> JSObject {
+        let transition = swap ? documentFields.swapTransition : documentFields.revealTransition
+        let interface = context.makeLazyHostInterface(
+            swap ? "PageSwapEvent" : "PageRevealEvent",
+            length: 1,
+            inheriting: eventPrototype
+        ) { [weak self] object, arguments in
+            guard let self else { throw JSError.host("Context closed") }
+            let options = try initializeConstructedEvent(object, arguments: arguments)
+            func nullable(_ name: String, matches: (JSObject) -> Bool) throws -> JSValue {
+                switch try optionalMember(name, of: options) {
+                case .undefined, .null: return .null
+                case .object(let value) where matches(value): return .object(value)
+                default: throw JSError.type("Invalid \(name) in event options")
+                }
+            }
+            if swap {
+                documentFields.activation.slot[object] = try nullable(
+                    "activation",
+                    matches: ScriptNavigation.isActivation
+                )
+            }
+            transition.slot[object] = try nullable(
+                "viewTransition",
+                matches: ScriptViewTransitions.isViewTransition
+            )
+        }
+        if swap { documentFields.activation.install(on: interface) }
+        transition.install(on: interface)
+        return interface.prototype
+    }
+
+    func dispatchPageSwap(on window: DOMEventTarget, activation: JSValue) throws {
+        let event = DOMEvent(type: "pageswap")
+        let object = wrap(event, prototype: pageSwapPrototype)
+        documentFields.activation.slot[object] = activation
+        documentFields.swapTransition.slot[object] = .null
+        try withExtendedLifetime(object) { _ = try window.dispatchEvent(event) }
+    }
+
+    func dispatchPageReveal(on window: DOMEventTarget) throws {
+        let event = DOMEvent(type: "pagereveal")
+        let object = wrap(event, prototype: pageRevealPrototype)
+        documentFields.revealTransition.slot[object] = .null
+        try withExtendedLifetime(object) { _ = try window.dispatchEvent(event) }
     }
 
     /// Scripts can only create this event with `document.createEvent()`.

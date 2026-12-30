@@ -4,7 +4,7 @@ import JavaScript
 import Networking
 
 extension ScriptBridge {
-    /// HTML §7.4.6.1. The end of the load reveals the page. No document comes from a page cache.
+    /// HTML §7.4.6.1. The end of the load fires pageshow. No document comes from a page cache.
     func showPage() throws {
         isPageShowing = true
         try events.dispatchPageTransition(
@@ -15,8 +15,31 @@ extension ScriptBridge {
         )
     }
 
+    /// A hidden document waits for its first visible rendering opportunity.
+    func schedulePageReveal() {
+        guard !hasRevealedPage, !documentHidden else { return }
+        if eventListeners.observes("pagereveal") {
+            animationFrames.requestPageReveal()
+        } else if animationFrames.nextDeadline == nil {
+            // No script work to run at the initial paint.
+            hasRevealedPage = true
+        }
+    }
+
+    func revealPageIfNeeded() throws {
+        guard !hasRevealedPage, !documentHidden else { return }
+        hasRevealedPage = true
+        if eventListeners.observes("pagereveal") {
+            try events.dispatchPageReveal(on: windowTarget)
+        }
+    }
+
     /// HTML §7.4.2.4, unload a document. It cannot come back, so it is not salvageable.
-    fileprivate func unload() throws {
+    fileprivate func unload(replacingWith destination: Page?) throws {
+        if let destination, eventListeners.observes("pageswap") {
+            let activation = try navigation.swapActivation(for: destination)
+            try events.dispatchPageSwap(on: windowTarget, activation: activation)
+        }
         if isPageShowing {
             isPageShowing = false
             try events.dispatchPageTransition(
@@ -43,14 +66,18 @@ extension Page {
     /// Fires the last events of this document and of those nested in it. The caller closes the
     /// page right after. Everything runs in this turn, so no other work can come in between.
     /// Scripts still running after `limit` are interrupted. All documents share that time.
-    package func unload(session: BrowserSession, within limit: Duration = Page.unloadTimeLimit) {
-        UnloadBudget.run(limit) { _ in unloadTree(session: session) }
+    package func unload(
+        session: BrowserSession,
+        replacingWith destination: Page? = nil,
+        within limit: Duration = Page.unloadTimeLimit
+    ) {
+        UnloadBudget.run(limit) { _ in unloadTree(session: session, replacingWith: destination) }
     }
 
-    private func unloadTree(session: BrowserSession) {
+    private func unloadTree(session: BrowserSession, replacingWith destination: Page? = nil) {
         for child in framesInTreeOrder { child.unloadTree(session: session) }
         guard let bridge = scripts else { return }
-        runFinalTask(using: bridge, session: session) { try bridge.unload() }
+        runFinalTask(using: bridge, session: session) { try bridge.unload(replacingWith: destination) }
     }
 
     /// HTML §7.4.2.4, checking if unloading is canceled. Returns false when the user keeps the page.

@@ -360,7 +360,7 @@ actor Content {
     }
 
     private func install(_ loaded: Page) -> Navigation {
-        page?.unload(session: session)
+        page?.unload(session: session, replacingWith: loaded)
         page?.close()
         page = loaded
         layout = nil

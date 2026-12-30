@@ -3,6 +3,8 @@ import JavaScript
 
 /// Same-Document View Transitions API (CSS View Transitions Level 1 & Level 2).
 final class ScriptViewTransitions {
+    static func isViewTransition(_ object: JSObject) -> Bool { object.hostState is ViewTransitionState }
+
     private static let activeTransitionSlot = JSHostSlot("activeViewTransition")
 
     private weak var bridge: ScriptBridge?

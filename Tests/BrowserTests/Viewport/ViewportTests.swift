@@ -557,6 +557,25 @@ struct ViewportTests {
         try #require(await condition())
     }
 
+    @Test func onlyDocumentReplacementsSwapAndRevealPages() async throws {
+        let content = Content(session: TabPages.session())
+        let start = try #require(URL(string: "https://example.test/leaving"))
+        _ = try await content.navigate(to: start)
+        _ = try await content.navigate(to: try #require(URL(string: "#part", relativeTo: start)?.absoluteURL))
+        while try await content.nextTask() != nil {}
+        _ = try await content.navigate(to: start.deletingLastPathComponent().appending(path: "arriving"))
+        let (_, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        let timeout = ContinuousClock.now + .seconds(3)
+        var title: String?
+        while let deadline = await content.observeTasks(wake).deadline, ContinuousClock.now < timeout {
+            try await Task.sleep(until: min(timeout, deadline), clock: .continuous)
+            if let update = try await content.nextTask()?.title { title = update }
+        }
+        await content.close()
+        #expect(title == "hash swap verified hide | show reveal verified frame end")
+    }
+
     @Test(arguments: ["classic", "module"])
     func busyWorkerRepliesSurviveOnlySameDocumentNavigation(_ type: String) async throws {
         let session = TabPages.session()
