@@ -1829,7 +1829,7 @@ private final class FrameStore: @unchecked Sendable {
     func append(_ frame: RTCTrackRawFrame) { lock.withLock { values.append(frame) } }
 }
 
-private final class TestWebAudioOutput: @unchecked Sendable, DocumentWebAudioOutput {
+final class TestWebAudioOutput: @unchecked Sendable, DocumentWebAudioOutput {
     struct Frame: Sendable {
         let samples: [Float]
         let sampleRate: Double

@@ -185,7 +185,11 @@ final class DocumentVideo {
     }
 
     func forget(_ node: Node, in bridge: ScriptBridge) {
-        guard node.tag == "video", node.root(composed: true) !== bridge.document else { return }
+        guard node.root(composed: true) !== bridge.document else { return }
+        discard(node)
+    }
+
+    func discard(_ node: Node) {
         tracks.removeValue(forKey: ObjectIdentifier(node))?.stop()
     }
 
@@ -221,7 +225,9 @@ final class DocumentVideo {
     }
 
     func applyVolume(_ element: VideoElement, in bridge: ScriptBridge) throws {
-        if !element.paused, !allowsPlayback(of: element, in: bridge) {
+        if bridge.mediaPresentation.isBound(to: element.node) {
+            try bridge.mediaPresentation.applyVolume(element, in: bridge)
+        } else if !element.paused, !allowsPlayback(of: element, in: bridge) {
             try pause(element, in: bridge)
         }
         element.player?.muted = bridge.audio.muted || element.muted

@@ -180,11 +180,17 @@ final class DocumentAudio {
         liveOutputs[ObjectIdentifier(output)] = output
     }
 
-    func makeLiveOutput() -> RemoteAudioOutput {
-        let inbox = liveInbox
-        let output = RemoteAudioOutput { inbox.post((), at: .now) }
-        attachLiveOutput(output)
-        return output
+    func resetForStream(_ element: AudioElement, in context: JSContext) throws {
+        if let track = track(for: element) {
+            tracks.removeValue(forKey: track.id)
+            track.stop()
+            try reject(track, in: context)
+        }
+        element.paused = true
+        element.ended = false
+        element.buffering = false
+        element.errorCode = nil
+        updatePlaying()
     }
 
     func makeWebAudioLiveOutput() -> any DocumentWebAudioOutput {

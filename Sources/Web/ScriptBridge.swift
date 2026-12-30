@@ -513,7 +513,7 @@ final class ScriptBridge {
         self.windowTarget = windowTarget
         self.navigatorOverrides = navigatorOverrides
         timers = ScriptTimers(now: now)
-        mediaPresentation = ScriptMediaPresentation(now: now)
+        mediaPresentation = ScriptMediaPresentation(now: now, audio: audio)
         let origin = timeOrigin ?? now()
         let clock = PerformanceClock(now: now, origin: origin)
         animationFrames = ScriptAnimationFrames(clock: clock)
@@ -1845,7 +1845,7 @@ extension ScriptBridge: JSHostObjectCache {
         if !attributeInterfaces.isEmpty { attributeInterfaces.forget(node) }
         loadedCanvases?.forget(node)
         if node.isElement {
-            if node.tag == "video" { video.forget(node, in: self) }
+            if node.tag == "video" || node.tag == "audio" { video.forget(node, in: self) }
             if hasCustomElementDefinitions { customElements.forget(node) }
             if node.tag == "img" || node.tag == "object" || node.tag == "video" || node.tag == "image" {
                 imageRequests.forget(node)

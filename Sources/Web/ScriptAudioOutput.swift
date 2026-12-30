@@ -147,13 +147,13 @@ enum ScriptAudioOutput {
                         )
                     }
                     if deviceID.isEmpty {
-                        try apply(route: nil, to: node, object: element, in: bridge)
+                        try apply(route: nil, to: node, in: bridge)
                         sinkIDSlot[element] = .string("")
                         try context.resolve(promise, with: .undefined)
                         return
                     }
                     let route = try resolveAudioOutputRoute(deviceID: deviceID, in: bridge)
-                    try apply(route: route, to: node, object: element, in: bridge)
+                    try apply(route: route, to: node, in: bridge)
                     sinkIDSlot[element] = .string(deviceID)
                     try context.resolve(promise, with: .undefined)
                 } catch {
@@ -200,24 +200,14 @@ enum ScriptAudioOutput {
         return node
     }
 
-    private static func apply(route: String?, to node: Node, object: JSObject, in bridge: ScriptBridge) throws
-    {
+    private static func apply(route: String?, to node: Node, in bridge: ScriptBridge) throws {
         if node.htmlInterface == .webHTMLAudioElement {
             try bridge.audio.setOutputRoutingID(route, for: bridge.audio.element(for: node))
         } else {
             try bridge.video.setOutputRoutingID(route, for: bridge.video.element(for: node))
         }
 
-        let source = bridge.mediaPresentation.sourceObject(for: object)
-        guard case .object(let streamObject) = source,
-            let stream = streamObject.hostState as? ScriptMediaStream
-        else { return }
-        for trackObject in stream.tracks {
-            guard let track = trackObject.hostState as? ScriptMediaTrack, track.kind == .audio else {
-                continue
-            }
-            try track.setAudioOutputRoute(route)
-        }
+        try bridge.mediaPresentation.setAudioRoute(route, for: node)
     }
 
     private static func requestedDeviceID(from value: JSValue, in context: JSContext) throws -> String? {
