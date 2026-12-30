@@ -728,9 +728,17 @@ struct AutomationLaunchTests {
 
             _ = try await adapter.navigate(
                 targetId: targetId,
-                url: "data:text/html,<title>Page%20One</title><p>One</p>",
+                url: "https://example.test/start",
                 frameId: nil,
                 waitUntil: .complete
+            )
+            _ = try await adapter.evaluate(
+                targetId: targetId,
+                frameId: nil,
+                expression: "sessionStorage.note = 'first'",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
             )
             _ = try await adapter.navigate(
                 targetId: targetId,
@@ -746,7 +754,16 @@ struct AutomationLaunchTests {
             try await adapter.traverseHistory(targetId: targetId, delta: -1)
             let afterBack = try await adapter.navigationHistory(targetId: targetId)
             #expect(afterBack.currentIndex == 0)
-            #expect(tab.committedTitle == "Page One")
+            #expect(tab.committedTitle == "First")
+            let stored = try await adapter.evaluate(
+                targetId: targetId,
+                frameId: nil,
+                expression: "sessionStorage.note",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            #expect(stored.result.value == .string("first"))
         }
     }
 }

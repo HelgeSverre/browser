@@ -1682,6 +1682,7 @@ extension Page {
         source: NavigationSource = .direct,
         session: BrowserSession,
         viewport: LayoutViewport,
+        previousHistory: NavigationHistory? = nil,
         preferences: ClientHintPreferences? = nil,
         visibility: Visibility = Visibility(),
         downloadFolder: URL? = nil,
@@ -1692,6 +1693,7 @@ extension Page {
         automation: PageAutomationOptions = PageAutomationOptions(),
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> sending Page {
+        var history = NavigationHistory(sharingStorageWith: previousHistory)
         let scheme = url.scheme?.lowercased()
         if scheme == "about" || scheme == "data" {
             let response: Response
@@ -1709,6 +1711,8 @@ extension Page {
                 inlineFrameContext: .root,
                 visibility: visibility
             )
+            history.commit(response.url)
+            page.location.history = history
             page.mediaCapture = mediaCapture
             page.permissions = permissions
             page.applyAutomationOptions(automation)
@@ -1744,7 +1748,7 @@ extension Page {
             options: Page.LoadOptions(
                 scripting: true,
                 networkLog: networkLog,
-                history: NavigationHistory(),
+                history: history,
                 completion: completion,
                 automation: automation
             ),
