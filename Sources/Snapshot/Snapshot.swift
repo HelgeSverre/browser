@@ -55,6 +55,8 @@ enum Snapshot {
             options.input,
             scripting: options.scripts,
             viewport: .init(size: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle),
+            preferences: options.reducedMotion
+                ? .init(dark: false, reducedMotion: true, reducedTransparency: false) : nil,
             waitingFor: options.scripts ? .windowLoad() : .interactive
         )
         if options.wait != nil || !options.scriptsToEvaluate.isEmpty {

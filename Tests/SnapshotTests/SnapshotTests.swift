@@ -234,26 +234,32 @@ struct SnapshotTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         func file(_ name: String) -> String { folder.appending(path: name).path }
-        func page(_ name: String, color: String) throws -> String {
-            let html = "<body style='margin:0'><div style='width:4px;height:4px;background:\(color)'></div>"
-            try Data(html.utf8).write(to: folder.appending(path: name))
-            return file(name)
-        }
-        let red = try page("red.html", color: "red")
-        let blue = try page("blue.html", color: "blue")
+        let red = file("red.html")
+        let control = "<body style='margin:0'><div style='width:4px;height:4px;background:red'></div>"
+        try Data(control.utf8).write(to: URL(fileURLWithPath: red))
+        let motion = file("motion.html")
+        let motionHTML = """
+            <style>
+            body { margin:0 }
+            div { width:4px; height:4px; background:blue }
+            @media (prefers-reduced-motion: reduce) { div { background:red } }
+            </style><div></div>
+            """
+        try Data(motionHTML.utf8).write(to: URL(fileURLWithPath: motion))
 
         let reference = await run([red, file("red.png"), "8", "8"])
         #expect(reference.status == 0)
         #expect(reference.errors.isEmpty)
 
         let same = await run([
-            red, file("same.png"), "8", "8", "--compare", file("red.png"), file("same-diff.png"),
+            motion, file("same.png"), "8", "8", "--reduced-motion", "--compare", file("red.png"),
+            file("same-diff.png"),
         ])
         #expect(same.status == 0)
         #expect(same.output.hasSuffix("0 of 64 pixels differ\n"))
 
         let changed = await run([
-            blue, file("blue.png"), "8", "8", "--compare", file("red.png"), file("blue-diff.png"),
+            motion, file("blue.png"), "8", "8", "--compare", file("red.png"), file("blue-diff.png"),
         ])
         #expect(changed.status == 3)
         #expect(changed.output.hasSuffix("16 of 64 pixels differ\n"))

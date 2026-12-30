@@ -21,6 +21,7 @@ private struct Asset: Decodable {
 }
 
 private struct Rendering: Decodable {
+    let reducedMotion: Bool?
     let viewportCSSPixels: [Int]?
     let viewportsCSSPixels: [String: [Int]]?
 }
@@ -247,7 +248,8 @@ private func run() throws {
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         for asset in manifest.assets + [manifest.sourceDocument] { validateAsset(asset, in: fixture) }
         let input = validateAsset(manifest.fixtureDocument, in: fixture)
-        let flags = plan.classicScrollbars == true ? ["--classic-scrollbars"] : []
+        var flags = plan.classicScrollbars == true ? ["--classic-scrollbars"] : []
+        if manifest.rendering.reducedMotion == true { flags.append("--reduced-motion") }
         for viewport in viewports(for: plan, manifest: manifest, fixture: fixture) {
             let name = "\(plan.directory)-\(viewport.name)"
             let cpu = render(viewport, input: input, name: "\(name)-cpu", flags: flags)
