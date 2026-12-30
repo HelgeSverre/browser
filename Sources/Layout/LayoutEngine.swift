@@ -46,7 +46,7 @@ public final class LayoutEngine {
     private(set) var root: Box
     private var textIndex: RenderedText?
     /// The scroll position of the page for the sticky boxes in the index.
-    private var textIndexScroll = 0.0
+    private var textIndexScroll = CGPoint.zero
     private var hasUnpaintedStyleUpdates = false
     private var needsRebuildForPaint = false
     /// Set only while servicing an isolated fixed-leaf transform write.
@@ -69,10 +69,20 @@ public final class LayoutEngine {
     package var customHighlightsProvider: (() -> [HighlightLayer])?
     package var didPresent: ((LayoutEngine, LayoutViewport, LayoutResult) -> Void)?
 
+    package var viewportScrollLeft: Double {
+        get { engine.scrollOffsets.viewportLeft }
+        set { engine.scrollOffsets.viewportLeft = clampedViewportLeft(newValue) }
+    }
+
+    package func clampedViewportLeft(_ value: Double) -> Double {
+        root.clampedViewportLeft(value, viewport: engine.viewport)
+    }
+
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
-        engine.sticky?.update(scroll: scroll)
+        let offset = CGPoint(x: viewportScrollLeft, y: scroll)
+        engine.sticky?.update(scroll: offset)
         return root.clientBoxes(
-            scroll: scroll,
+            scroll: offset,
             scale: engine.scale,
             viewport: engine.viewport,
             transforms: engine.positionedOrder != nil,
@@ -105,7 +115,7 @@ public final class LayoutEngine {
         }
         guard parent.node === change.node else { return nil }
         let boxes = root.clientBoxes(
-            scroll: scroll,
+            scroll: CGPoint(x: viewportScrollLeft, y: scroll),
             scale: engine.scale,
             viewport: engine.viewport,
             transforms: engine.positionedOrder != nil,
@@ -614,6 +624,7 @@ public final class LayoutEngine {
                 LayoutViewport(
                     size: engine.viewport,
                     scroll: scroll,
+                    scrollLeft: viewportScrollLeft,
                     scale: engine.scale,
                     scrollbarStyle: engine.scrollbarStyle
                 ),
@@ -1197,8 +1208,8 @@ public final class LayoutEngine {
     /// Sticky boxes that follow the page have another place in it at every scroll position.
     private func renderedText(scroll: Double? = nil) -> RenderedText {
         expireEffects()
-        let moves = engine.sticky?.followsPage == true && scroll != nil && scroll != textIndexScroll
-        if let textIndex, !moves { return textIndex }
+        let moves = engine.sticky?.followsPage == true && scroll != nil && scroll != textIndexScroll.y
+        if let textIndex, !moves, textIndexScroll.x == viewportScrollLeft { return textIndex }
         let scroll = scroll ?? 0
         let index = RenderedText(
             root: root,
@@ -1207,7 +1218,7 @@ public final class LayoutEngine {
             sticky: engine.sticky
         )
         textIndex = index
-        textIndexScroll = scroll
+        textIndexScroll = CGPoint(x: viewportScrollLeft, y: scroll)
         return index
     }
 

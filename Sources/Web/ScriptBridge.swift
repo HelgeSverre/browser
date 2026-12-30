@@ -627,7 +627,7 @@ final class ScriptBridge {
         }
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.scrollOffset = { [weak self] in
-            CGPoint(x: 0, y: self?.clientGeometry?.viewport?.scroll ?? 0)
+            self?.clientGeometry?.viewport?.scrollOffset ?? .zero
         }
         events.targetOffset = { [weak self] node, point in
             guard let box = self?.clientGeometry?.box(for: node), let origin = box.layoutRects.first?.origin

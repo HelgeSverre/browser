@@ -477,6 +477,78 @@ import Web
         #expect(page.title == "-15,20,-40,60,0,0/s")
     }
 
+    @Test(arguments: [100, 132])
+    func horizontalViewportScrollMovesContentAndHitTargets(width: Int) async throws {
+        let size = CGSize(width: width, height: 100)
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin:0 }
+                  main { width:280px; height:200px }
+                  article { position:absolute; left:145px; top:30px; width:35px; height:35px }
+                  aside { position:fixed; left:70px; top:8px; width:20px; height:10px }
+                  header { position:sticky; left:4px; width:8px; height:20px }
+                </style>
+                <main><header></header><article></article></main><aside></aside>
+                <script>
+                  const root = document.documentElement, item = document.querySelector('article');
+                  const read = () => [scrollX, pageXOffset, root.scrollLeft, visualViewport.pageLeft, scrollY,
+                    item.getBoundingClientRect().left, item.offsetLeft, document.elementFromPoint(30, 30) === item,
+                    document.querySelector('aside').getBoundingClientRect().left,
+                    document.querySelector('header').getBoundingClientRect().left].join();
+                  scrollTo(30, 8);
+                  scrollBy({left: 90, behavior: 'instant'});
+                  const first = read();
+                  scrollTo({left: 1000});
+                  const right = scrollX;
+                  scrollBy(-1000, 6);
+                  const left = scrollX;
+                  root.scrollLeft = 120;
+                  document.title = [first, right, left, read()].join('/');
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: size))
+        #expect(page.diagnostics.isEmpty)
+        let last = "120,120,120,120,14,25,145,true,70,4"
+        #expect(page.title == "120,120,120,120,8,25,145,true,70,4/\(280 - width)/0/\(last)")
+        let result = page.layout(viewport: size)
+        let node = try #require(page.document.descendants.first { $0.tag == "article" })
+        #expect(result.frames[ObjectIdentifier(node)]?.origin == CGPoint(x: 25, y: 16))
+        _ = try await page.evaluateConsole("document.title = read()", in: page.console, session: session)
+        #expect(page.title == last)
+
+        // A synchronous read and a relative move both use the new reachable edge.
+        _ = try await page.evaluateConsole(
+            """
+            document.querySelector("main").style.width = "200px";
+            const clamped = [visualViewport.pageLeft, scrollX, root.scrollLeft];
+            scrollBy({ left: -12 });
+            document.title = [...clamped, scrollX, scrollY].join();
+            """,
+            in: page.console,
+            session: session
+        )
+        let edge = 200 - width
+        #expect(page.title == "\(edge),\(edge),\(edge),\(edge - 12),14")
+
+        // Overflow to the left must not create a positive range on the right.
+        _ = try await page.evaluateConsole(
+            """
+            root.style.direction = 'rtl';
+            scrollTo(30, 0);
+            const start = scrollX;
+            root.scrollLeft = -500;
+            document.title = [start, scrollX, document.querySelector("main").getBoundingClientRect().left].join();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "0,\(-edge),0")
+    }
+
     @Test func windowScrollByCoordinatesAndOptions() async throws {
         let page = Page(
             html: """
