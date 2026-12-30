@@ -131,7 +131,8 @@ final class Test262Runner {
         }
         let module = metadata.flags.contains("module")
         if let feature = metadata.features.first(where: {
-            !Test262Runner.supportedFeatures.contains($0) && !(module && $0 == "dynamic-import")
+            !Test262Runner.supportedFeatures.contains($0)
+                && !(module && ["dynamic-import", "import-attributes", "json-modules"].contains($0))
         }) {
             return .skip("feature: \(feature)")
         }
@@ -264,7 +265,7 @@ final class Test262Runner {
             return failure(for: error, interpreter: interpreter)
         }
 
-        var records: [String: JSModuleRecord] = [:]
+        var records: [JSModuleKey: JSModuleRecord] = [:]
         func parse(_ text: String, identity: String) throws -> JSModuleRecord {
             let importMeta = JSObject()
             importMeta["url"] = .string(identity)
@@ -276,17 +277,26 @@ final class Test262Runner {
             }
             return text
         }
-        func resolve(_ request: String, from importer: String) throws -> String {
-            try moduleIdentity(request, from: importer, root: root)
+        func resolve(_ request: JSModuleRequest, from importer: String) throws -> JSModuleKey {
+            let type = try request.moduleType()
+            let path = try moduleIdentity(request.specifier.text, from: importer, root: root)
+            // Local fixtures use the extension in place of a response MIME type.
+            guard path.lowercased().hasSuffix(".json") == (type == .json) else {
+                throw JSError.type("module type does not match fixture")
+            }
+            return JSModuleKey(path, type: type)
         }
-        func load(_ identity: String) throws {
+        func load(_ identity: JSModuleKey) throws {
             var pending = [identity]
             while let next = pending.popLast() {
                 guard records[next] == nil else { continue }
-                let record = try parse(readSource(for: next), identity: next)
+                let text = try readSource(for: next.identity)
+                let record =
+                    try next.type == .json
+                    ? context.parseJSONModule(text) : parse(text, identity: next.identity)
                 records[next] = record
-                for request in record.requestedSpecifiers.reversed() {
-                    pending.append(try resolve(request, from: next))
+                for request in record.requestedModules.reversed() {
+                    pending.append(try resolve(request, from: next.identity))
                 }
             }
         }
@@ -300,7 +310,7 @@ final class Test262Runner {
             let promise = try context.makePromise()
             try context.enqueueMicrotask {
                 do {
-                    let target = try resolve(request.specifier, from: importer)
+                    let target = try resolve(request.request, from: importer)
                     try load(target)
                     let graph = try context.makeModuleGraph(records: records) { importer, request in
                         try resolve(request, from: importer)
@@ -349,11 +359,11 @@ final class Test262Runner {
         if let negative = metadata.negative, negative.phase == "parse" {
             return .fail(category: "missing-early-error", detail: "expected \(negative.type) while parsing")
         }
-        records[entry] = entryRecord
+        records[JSModuleKey(entry)] = entryRecord
 
         let graph: JSModuleGraph
         do {
-            for request in entryRecord.requestedSpecifiers {
+            for request in entryRecord.requestedModules {
                 try load(resolve(request, from: entry))
             }
             graph = try context.makeModuleGraph(records: records) { importer, request in

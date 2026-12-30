@@ -826,6 +826,42 @@ struct LanguageSemanticsTests {
         #expect(throws: (any Error).self) { try ambiguousGraph.evaluate("entry") }
     }
 
+    @Test("Import options read own enumerable entries before validating their values")
+    func dynamicImportOptions() throws {
+        let context = JSContext()
+        var requests: [String] = []
+        context.setDynamicImportHandler { request in
+            requests.append(request.specifier)
+            return .string(request.specifier)
+        }
+        try context.evaluate(
+            """
+            let result, order = '';
+            let attrs = {
+                __proto__: {ignored: 0},
+                get type() { order += 't'; delete this.removed; return 'json'; },
+                removed: 0, [Symbol()]: 0
+            };
+            Object.defineProperty(attrs, 'hidden', {value: 0});
+            const bad = [null, 0, {with: null}, {with: false}, {with: {type: 1}},
+                         {with: {type: 'js'}}, {with: {unknown: 'json'}}];
+            Promise.all([
+                import('plain', {}), import('other', undefined), import('empty', {with: undefined}),
+                import({toString() { order += 's'; return 'data'; }}, {get with() { order += 'w'; return attrs; }}),
+                import('x', {with: {first: 0, get last() { throw 7; }}}).catch(e => e),
+                ...bad.map(options => import('x', options).catch(e => e instanceof TypeError))
+            ]).then(values => result = values.join());
+            """
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(requests == ["plain", "other", "empty", "data"])
+        #expect(try context.evaluate("order").description == "swt")
+        #expect(
+            try context.evaluate("result").description
+                == "plain,other,empty,data,7,true,true,true,true,true,true,true"
+        )
+    }
+
     @Test("Dynamic imports return promises and report their active referrer")
     func dynamicImports() throws {
         let noHost = JSContext()
@@ -859,7 +895,7 @@ struct LanguageSemanticsTests {
         #expect(try context.evaluate("converted").description == "7")
 
         try context.evaluate(
-            "var unsupported; import('with-options', {}).catch(error => unsupported = error instanceof TypeError)",
+            "var unsupported; import('with-options', {with: {other: ''}}).catch(error => unsupported = error instanceof TypeError)",
             sourceName: "script.js"
         )
         _ = try context.performMicrotaskCheckpoint()

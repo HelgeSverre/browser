@@ -73,7 +73,7 @@ final class DocumentLoader {
 
     private weak var map: ModuleMap?
     private var graphs: [GraphJob] = []
-    private var fetchingModules: Set<URL> = []
+    private var fetchingModules: Set<JSModuleKey> = []
     private var inbox = DocumentInbox<Reply>()
     private var cssImageInbox = DocumentInbox<CSSImageReply>()
     private var active: [RequestKey: Task<Void, Never>] = [:]
@@ -246,7 +246,7 @@ final class DocumentLoader {
         guard let map, job.ready == nil, active[.node(ObjectIdentifier(job.graph))] == nil else {
             return false
         }
-        return map.pendingFetch(in: job.graph).map { !fetchingModules.contains($0.url) } ?? true
+        return map.pendingFetch(in: job.graph).map { !fetchingModules.contains($0.key) } ?? true
     }
 
     func startPending(policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
@@ -264,11 +264,11 @@ final class DocumentLoader {
             var requestPolicy = policy
             if case .script(_, let integrity, let policy) = job.owner {
                 requestPolicy = policy
-                if !integrity.isEmpty, request.url.absoluteString == job.graph.entry {
+                if !integrity.isEmpty, request.key == job.graph.entry {
                     request.integrity = integrity
                 }
             }
-            fetchingModules.insert(request.url)
+            fetchingModules.insert(request.key)
             start(ObjectIdentifier(job.graph), module: request, now: now) { [request, requestPolicy] in
                 try await resources.module(request, policy: requestPolicy)
             }
@@ -379,7 +379,7 @@ final class DocumentLoader {
         let delivery: Delivery
         switch reply.content {
         case .module(let module):
-            fetchingModules.remove(module.request.url)
+            fetchingModules.remove(module.request.key)
             if let job = graphs.first(where: { ObjectIdentifier($0.graph) == reply.id }) {
                 try advance(job, with: module, now: now)
             }
@@ -417,7 +417,7 @@ final class DocumentLoader {
                 completed = false
             } else {
                 inbox.post(
-                    Reply(id: id, content: .moduleScript(result.map { _ in job.graph.entry })),
+                    Reply(id: id, content: .moduleScript(result.map { _ in job.graph.entry.identity })),
                     at: now
                 )
             }
@@ -517,9 +517,10 @@ final class DocumentModules {
                 try Task.checkCancellation()
                 while available > 0, var request = try map.takeRequest(in: graph) {
                     request.integrity =
-                        request.url.absoluteString == graph.entry && !integrity.isEmpty
+                        request.key == graph.entry && !integrity.isEmpty
                         ? integrity : map.resolver.integrityMetadata(for: request.url)
-                    let preloadedTask = preloaded(request.url)
+                    // The preload scanner fetches JavaScript modules only.
+                    let preloadedTask = request.type == .javaScript ? preloaded(request.url) : nil
                     group.addTask { [resources, request, preloadedTask] in
                         let result: Result<Response, Error>
                         do {

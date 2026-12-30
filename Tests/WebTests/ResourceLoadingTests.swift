@@ -1329,12 +1329,73 @@ struct ResourceLoadingTests {
         #expect(paths.dropFirst(2).sorted() == ["/rewritten/child.js", "/shared.js"])
     }
 
+    @Test("JSON imports share their default export and isolate failed loads by module type")
+    func jsonModuleImports() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script>JSON.parse = () => { throw 1; };</script>
+                <script type=module>
+                    import data from './data' with { type: 'json' };
+                    import * as ns from './data' with { type: 'json' };
+                    data.count++;
+                    const json = { with: { type: 'json' } };
+                    const reason = e => e.name;
+                    Promise.all([
+                        import('./data', json).then(m => m === ns && m.default === data && Object.keys(m).join()),
+                        import('./data').catch(reason),
+                        import('./active.js', json).catch(reason),
+                        import('./invalid', json).catch(reason),
+                        import('./empty').catch(reason).then(name =>
+                            import('./empty', json).then(m => name === 'TypeError' && m.default === null))
+                    ]).then(values => document.title += data.count + '/' + values.join('/'));
+                </script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "3/default/TypeError/TypeError/SyntaxError/true")
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            ModuleLoadingProtocol.paths.sorted() == [
+                "/active.js", "/data", "/data", "/empty", "/empty", "/invalid",
+            ]
+        )
+    }
+
+    @Test("Local modules distinguish JavaScript and JSON by file type")
+    func localModuleTypes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "export default 2".write(
+            to: directory.appending(path: "number.js"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "[3]".write(to: directory.appending(path: "list.json"), atomically: true, encoding: .utf8)
+        let page = Page(
+            html: """
+                <script type=module>
+                    import n from './number.js';
+                    import list from './list.json' with { type: 'json' };
+                    document.title = String(n + list[0]);
+                </script>
+                """,
+            url: directory.appending(path: "index.html")
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "5")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test("Unsupported static attributes fail before fetching a dependency")
     func unsupportedModuleAttributes() async throws {
         let session = moduleSession()
         let page = Page(
             html: """
-                <script type=module>import './active.js' with { type: 'json' };</script>
+                <script type=module>import './active.js' with { type: 'javascript' };</script>
                 <script type=module>export * from './shared.js' with { extra: 'value' };</script>
                 """,
             url: URL(string: "https://modules.example.test/document")!
@@ -3115,6 +3176,9 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                     ["Content-Type": "text/javascript"],
                     "import '../entry.js'; import '../shared.js'; export const child = 'child'"
                 )
+            case "/data": (200, ["Content-Type": "Application/Example+JSON; charset=utf-8"], #"{"count":2}"#)
+            case "/empty": (200, ["Content-Type": "text/json"], "null")
+            case "/invalid": (200, ["Content-Type": "application/json"], "document.title = 'executed'")
             case "/shared.js": (200, ["Content-Type": "text/javascript"], "export const shared = 'shared'")
             case "/redirect.js": (302, ["Location": "/dir/script.js"], "")
             case "/dir/script.js":

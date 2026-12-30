@@ -286,6 +286,34 @@ struct Test262ConformanceTests {
         )
     }
 
+    @Test("Module fixtures share JSON exports and require a matching import type")
+    func jsonModuleFixtures() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "[4]".write(to: directory.appending(path: "value.json"), atomically: true, encoding: .utf8)
+        let runner = Test262Runner(harnessDirectory: corpus.harnessDirectory, testDirectory: directory)
+        let source = """
+            /*---
+            flags: [module]
+            features: [import-attributes, json-modules, dynamic-import]
+            ---*/
+            import value from './value.json' with { type: 'json' };
+            const ns = await import('./value.json', { with: { type: 'json' } });
+            assert.sameValue(ns.default, value);
+            assert.sameValue(value[0], 4);
+            assert.sameValue(await import('./value.json').catch(e => e.name), 'TypeError');
+            """
+        #expect(
+            runner.run(
+                source: source,
+                metadata: Test262Metadata(source: source),
+                mode: .strict,
+                path: "entry.js"
+            ) == .pass
+        )
+    }
+
     @Test("async scenarios require one successful completion after draining Promise jobs")
     func asyncCompletion() {
         let runner = Test262Runner(harnessDirectory: corpus.harnessDirectory)

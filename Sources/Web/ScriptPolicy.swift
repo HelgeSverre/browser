@@ -2,7 +2,20 @@ import ContentBlocking
 import CryptoKit
 import DOM
 import Foundation
+import JavaScript
 import Networking
+
+extension JSModuleType {
+    func accepts(_ response: Response) -> Bool {
+        guard let essence = response.mimeType else { return false }
+        switch self {
+        case .javaScript:
+            return ScriptPolicy.javaScriptTypes.contains(essence)
+        case .json:
+            return essence == "application/json" || essence == "text/json" || essence.hasSuffix("+json")
+        }
+    }
+}
 
 /// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
 ///
@@ -281,10 +294,14 @@ struct ScriptPolicy: Sendable {
         )
     }
 
-    func allowsResolvedBlobScript(_ response: Response, options: ScriptFetchOptions) -> Bool {
+    func allowsResolvedBlobScript(
+        _ response: Response,
+        options: ScriptFetchOptions,
+        moduleType: JSModuleType = .javaScript
+    ) -> Bool {
         sourceLists.allSatisfy {
             $0.allowsScript(response.url, documentURL: documentURL, options: options, resolvedBlob: true)
-        } && Self.javaScriptTypes.contains(response.mimeType ?? "")
+        } && moduleType.accepts(response)
     }
 
     func allowsResolvedBlobWorker(_ response: Response, options: WorkerOptions) -> Bool {
@@ -390,7 +407,11 @@ struct ScriptPolicy: Sendable {
 
     /// CORS requests are checked at every hop by the session. Opaque classic
     /// scripts additionally depend on the embedding and MIME restrictions.
-    func externalScriptRequestPolicy(for kind: ScriptKind, options: ScriptFetchOptions)
+    func externalScriptRequestPolicy(
+        for kind: ScriptKind,
+        options: ScriptFetchOptions,
+        moduleType: JSModuleType = .javaScript
+    )
         -> ResourceRequestPolicy
     {
         ResourceRequestPolicy(
@@ -419,8 +440,7 @@ struct ScriptPolicy: Sendable {
             },
             checkResponse: { response in
                 if case .module = kind {
-                    return !(200..<300).contains(response.status)
-                        || Self.javaScriptTypes.contains(response.mimeType ?? "")
+                    return !(200..<300).contains(response.status) || moduleType.accepts(response)
                 }
                 let opaque =
                     kind.corsCredentials(for: response.url) == nil

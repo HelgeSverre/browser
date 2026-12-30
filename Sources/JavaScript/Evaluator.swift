@@ -1436,23 +1436,48 @@ extension JSInterpreter {
         return try call(function, this: receiver, [.object(strings)] + values)
     }
 
+    private func importAttributes(_ options: JSValue) throws -> [JSModuleRequest.Attribute] {
+        if case .undefined = options { return [] }
+        guard case .object(let object) = options else { throw JSError.type("expected import options object") }
+        let attributes = try get(object, "with")
+        if case .undefined = attributes { return [] }
+        guard case .object(let source) = attributes else {
+            throw JSError.type("expected import attributes object")
+        }
+
+        // EnumerableOwnProperties reads the values before checking their types.
+        var entries: [(JSString, JSValue)] = []
+        for key in try ownStringKeys(source) {
+            try step()
+            guard try getOwnProperty(source, .string(key))?.enumerable == true else { continue }
+            entries.append((key, try get(source, .string(key))))
+        }
+        return try entries.map { key, value -> JSModuleRequest.Attribute in
+            guard case .string(let text) = value else {
+                throw JSError.type("expected string import attribute")
+            }
+            return .init(key: key, value: text)
+        }.sorted { $0.key.precedes($1.key) }
+    }
+
     func dynamicImport(
         _ specifier: JSValue,
         options: JSValue?
     ) throws -> JSValue {
         let capability = newPromiseCapability()
         do {
-            let requested = try toString(specifier)
-            if options != nil {
-                throw JSError.type("dynamic import options are not supported")
-            }
+            let request = JSModuleRequest(
+                specifier: try toJSString(specifier),
+                attributes: try importAttributes(options ?? .undefined)
+            )
+            _ = try request.moduleType(dynamic: true)
             guard let handler = dynamicImportHandler else {
                 throw JSError.type("dynamic import is not supported by this host")
             }
             try resolvePromise(
                 capability.promise,
                 with: handler(
-                    JSDynamicImportRequest(specifier: requested, referrer: activeReferrer ?? .script(nil))
+                    JSDynamicImportRequest(request: request, referrer: activeReferrer ?? .script(nil))
                 )
             )
         } catch {

@@ -1129,7 +1129,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/literals/string` | 73 | 128 | 0 | 0 |
 | `language/module-code` | 284 | 250 | 27 | 7 |
 | `language/module-code/ambiguous-export-bindings` | 10 | 4 | 1 | 5 |
-| `language/module-code/import-attributes` | 13 | 0 | 13 | 0 |
+| `language/module-code/import-attributes` | 13 | 13 | 0 | 0 |
 | `language/module-code/namespace` | 2 | 1 | 0 | 1 |
 | `language/module-code/namespace/internals` | 36 | 23 | 2 | 11 |
 | `language/module-code/source-phase-import` | 3 | 0 | 4 | 0 |
@@ -1260,7 +1260,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 79423 | 734 | 1041 |
+| **Total** | 41997 | 79436 | 721 | 1041 |
 
 ## Skipped
 
@@ -1275,7 +1275,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: caller | 23 |
 | feature: arbitrary-module-namespace-names | 16 |
 | feature: export-star-as-namespace-from-module | 13 |
-| feature: import-attributes | 13 |
 | feature: source-phase-imports | 7 |
 | feature: dynamic-import | 2 |
 | feature: import-defer | 2 |

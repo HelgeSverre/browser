@@ -1,4 +1,5 @@
 import Foundation
+import JavaScript
 import Networking
 import Synchronization
 
@@ -344,6 +345,7 @@ struct Resources: Sendable {
         let response = try await loadScript(
             request.url,
             kind: .module(parent.credentials),
+            moduleType: request.type,
             policy: policy,
             options: parent.options.descendant(integrity: request.integrity),
             initiator: parent.base,
@@ -356,12 +358,13 @@ struct Resources: Sendable {
     private func loadScript(
         _ url: URL,
         kind: ScriptKind,
+        moduleType: JSModuleType = .javaScript,
         policy: ScriptPolicy,
         options: ScriptFetchOptions,
         initiator: URL? = nil,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil
     ) async throws -> Response {
-        let rules = policy.externalScriptRequestPolicy(for: kind, options: options)
+        let rules = policy.externalScriptRequestPolicy(for: kind, options: options, moduleType: moduleType)
         let inspector = network?.source(.script, from: initiator ?? base, policy: "Script policy")
         guard rules.allows(url) else {
             inspector?.begin(url).fail(BrowserSessionError.policyRejected)
@@ -431,6 +434,7 @@ struct Resources: Sendable {
             do {
                 response = try localResponse(
                     url,
+                    destination: destination,
                     policy: policy,
                     audio: audio,
                     video: video,
@@ -462,6 +466,7 @@ struct Resources: Sendable {
 
     private func localResponse(
         _ url: URL,
+        destination: RequestDestination,
         policy: ResourceRequestPolicy?,
         audio: Bool,
         video: Bool,
@@ -477,6 +482,8 @@ struct Resources: Sendable {
         guard url.isFileURL, url.host == base.host, file.path.hasPrefix(root.path + "/"),
             try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
         else { throw URLError(.noPermissionsToReadFile) }
+        // Modules require a MIME type even when there are no HTTP headers.
+        if destination == .script { return try LocalFileListing.loadResponse(at: file) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let bytes = try handle.readToEnd() ?? Data()
