@@ -10,46 +10,275 @@ public struct StyleSheet: Sendable {
     // Bounded cache for static user-agent sheets; prevents unbounded growth if callers pass dynamic UA text.
     private static let userAgentCache = Mutex<[String: ParsedStyleSheet]>([:])
 
-    private var rules: RuleBuckets
-    private var pseudoElementRules: [String: RuleBuckets]
-    private var pseudoElementContentRules: [String: RuleBuckets]
-    private var slottedRules: RuleBuckets
-    private var slottedPseudoElementRules: [String: RuleBuckets]
-    private var slottedPseudoElementContentRules: [String: RuleBuckets]
-    private var partRulesByName: [String: [SelectorRule]]
-    private var partPseudoElementRules: [String: [String: [SelectorRule]]]
-    private var partPseudoElementContentRules: [String: [String: [SelectorRule]]]
+    private struct KnownPseudoElements: OptionSet {
+        let rawValue: UInt8
+        static let firstLetter = KnownPseudoElements(rawValue: 1 << 0)
+        static let firstLine = KnownPseudoElements(rawValue: 1 << 1)
+        static let selection = KnownPseudoElements(rawValue: 1 << 2)
+        static let before = KnownPseudoElements(rawValue: 1 << 3)
+        static let after = KnownPseudoElements(rawValue: 1 << 4)
+        static let marker = KnownPseudoElements(rawValue: 1 << 5)
+        static let placeholder = KnownPseudoElements(rawValue: 1 << 6)
+        static let backdrop = KnownPseudoElements(rawValue: 1 << 7)
+
+        init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        static func bit(for name: String) -> KnownPseudoElements? {
+            switch name {
+            case "first-letter": return .firstLetter
+            case "first-line": return .firstLine
+            case "selection": return .selection
+            case "before": return .before
+            case "after": return .after
+            case "marker": return .marker
+            case "placeholder": return .placeholder
+            case "backdrop": return .backdrop
+            default: return nil
+            }
+        }
+
+        static func mask(for names: Set<String>) -> KnownPseudoElements {
+            var mask: KnownPseudoElements = []
+            for name in names {
+                if let bit = bit(for: name) { mask.insert(bit) }
+            }
+            return mask
+        }
+    }
+
+    /// Reference-counted CoW storage so copying `StyleSheet` is a single retain/release.
+    /// Every mutation must call `ensureUniqueStorage()` first to preserve value and `Sendable` safety.
+    private final class Storage: @unchecked Sendable {
+        var rules: RuleBuckets
+        var pseudoElementRules: [String: RuleBuckets]
+        var pseudoElementContentRules: [String: RuleBuckets]
+        var slottedRules: RuleBuckets
+        var slottedPseudoElementRules: [String: RuleBuckets]
+        var slottedPseudoElementContentRules: [String: RuleBuckets]
+        var partRulesByName: [String: [SelectorRule]]
+        var partPseudoElementRules: [String: [String: [SelectorRule]]]
+        var partPseudoElementContentRules: [String: [String: [SelectorRule]]]
+        var pseudoElementsWithContent: Set<String>
+        var ownPseudoElements: Set<String>
+        var allPseudoElements: Set<String>
+        var knownPseudoElements: KnownPseudoElements
+        var nextSourceOrder: Int
+        var nextStyleRule: Int
+        var hasContainerQueries: Bool
+        var hasStartingStyle: Bool
+        var hasTreeCountingFunctions: Bool
+        let fontFaces: [FontFaceRule]
+        let fontFeatureValuesRules: [FontFeatureValuesRule]
+        var fontFeatureValues: CSSFontFeatureValues
+        let counterStyleRules: [CounterStyleRule]
+        var counterStyles: [String: CounterStyle]
+        let positionTryRuleList: [PositionTryRule]
+        var positionTryRules: [String: PositionTryRule]
+        var layerDeclarations: [LayerRegistry.Declaration]
+        var layerCount: Int
+        var layerRanks: [Int]
+        let registrationRules: [RegisteredPropertyRule]
+        var scriptRegistrations: [String: PropertyRegistration]
+        let keyframeRules: [KeyframesRule]
+        var keyframes: [String: KeyframesRule]
+        var registeredProperties: [String: PropertyRegistration]
+        var userActions: UserActionState
+        var viewportWidth: Double
+        var viewportHeight: Double?
+        var prefersDark: Bool
+        var shadowSheets: [ObjectIdentifier: StyleSheet]
+        let userStyles: UserStyles?
+
+        init(
+            rules: RuleBuckets,
+            pseudoElementRules: [String: RuleBuckets],
+            pseudoElementContentRules: [String: RuleBuckets],
+            slottedRules: RuleBuckets,
+            slottedPseudoElementRules: [String: RuleBuckets],
+            slottedPseudoElementContentRules: [String: RuleBuckets],
+            partRulesByName: [String: [SelectorRule]],
+            partPseudoElementRules: [String: [String: [SelectorRule]]],
+            partPseudoElementContentRules: [String: [String: [SelectorRule]]],
+            pseudoElementsWithContent: Set<String>,
+            ownPseudoElements: Set<String>,
+            allPseudoElements: Set<String>,
+            knownPseudoElements: KnownPseudoElements,
+            nextSourceOrder: Int,
+            nextStyleRule: Int,
+            hasContainerQueries: Bool,
+            hasStartingStyle: Bool,
+            hasTreeCountingFunctions: Bool,
+            fontFaces: [FontFaceRule],
+            fontFeatureValuesRules: [FontFeatureValuesRule],
+            fontFeatureValues: CSSFontFeatureValues,
+            counterStyleRules: [CounterStyleRule],
+            counterStyles: [String: CounterStyle],
+            positionTryRuleList: [PositionTryRule],
+            positionTryRules: [String: PositionTryRule],
+            layerDeclarations: [LayerRegistry.Declaration],
+            layerCount: Int,
+            layerRanks: [Int],
+            registrationRules: [RegisteredPropertyRule],
+            scriptRegistrations: [String: PropertyRegistration],
+            keyframeRules: [KeyframesRule],
+            keyframes: [String: KeyframesRule],
+            registeredProperties: [String: PropertyRegistration],
+            userActions: UserActionState,
+            viewportWidth: Double,
+            viewportHeight: Double?,
+            prefersDark: Bool,
+            shadowSheets: [ObjectIdentifier: StyleSheet],
+            userStyles: UserStyles?
+        ) {
+            self.rules = rules
+            self.pseudoElementRules = pseudoElementRules
+            self.pseudoElementContentRules = pseudoElementContentRules
+            self.slottedRules = slottedRules
+            self.slottedPseudoElementRules = slottedPseudoElementRules
+            self.slottedPseudoElementContentRules = slottedPseudoElementContentRules
+            self.partRulesByName = partRulesByName
+            self.partPseudoElementRules = partPseudoElementRules
+            self.partPseudoElementContentRules = partPseudoElementContentRules
+            self.pseudoElementsWithContent = pseudoElementsWithContent
+            self.ownPseudoElements = ownPseudoElements
+            self.allPseudoElements = allPseudoElements
+            self.knownPseudoElements = knownPseudoElements
+            self.nextSourceOrder = nextSourceOrder
+            self.nextStyleRule = nextStyleRule
+            self.hasContainerQueries = hasContainerQueries
+            self.hasStartingStyle = hasStartingStyle
+            self.hasTreeCountingFunctions = hasTreeCountingFunctions
+            self.fontFaces = fontFaces
+            self.fontFeatureValuesRules = fontFeatureValuesRules
+            self.fontFeatureValues = fontFeatureValues
+            self.counterStyleRules = counterStyleRules
+            self.counterStyles = counterStyles
+            self.positionTryRuleList = positionTryRuleList
+            self.positionTryRules = positionTryRules
+            self.layerDeclarations = layerDeclarations
+            self.layerCount = layerCount
+            self.layerRanks = layerRanks
+            self.registrationRules = registrationRules
+            self.scriptRegistrations = scriptRegistrations
+            self.keyframeRules = keyframeRules
+            self.keyframes = keyframes
+            self.registeredProperties = registeredProperties
+            self.userActions = userActions
+            self.viewportWidth = viewportWidth
+            self.viewportHeight = viewportHeight
+            self.prefersDark = prefersDark
+            self.shadowSheets = shadowSheets
+            self.userStyles = userStyles
+        }
+
+        func copy() -> Storage {
+            Storage(
+                rules: rules,
+                pseudoElementRules: pseudoElementRules,
+                pseudoElementContentRules: pseudoElementContentRules,
+                slottedRules: slottedRules,
+                slottedPseudoElementRules: slottedPseudoElementRules,
+                slottedPseudoElementContentRules: slottedPseudoElementContentRules,
+                partRulesByName: partRulesByName,
+                partPseudoElementRules: partPseudoElementRules,
+                partPseudoElementContentRules: partPseudoElementContentRules,
+                pseudoElementsWithContent: pseudoElementsWithContent,
+                ownPseudoElements: ownPseudoElements,
+                allPseudoElements: allPseudoElements,
+                knownPseudoElements: knownPseudoElements,
+                nextSourceOrder: nextSourceOrder,
+                nextStyleRule: nextStyleRule,
+                hasContainerQueries: hasContainerQueries,
+                hasStartingStyle: hasStartingStyle,
+                hasTreeCountingFunctions: hasTreeCountingFunctions,
+                fontFaces: fontFaces,
+                fontFeatureValuesRules: fontFeatureValuesRules,
+                fontFeatureValues: fontFeatureValues,
+                counterStyleRules: counterStyleRules,
+                counterStyles: counterStyles,
+                positionTryRuleList: positionTryRuleList,
+                positionTryRules: positionTryRules,
+                layerDeclarations: layerDeclarations,
+                layerCount: layerCount,
+                layerRanks: layerRanks,
+                registrationRules: registrationRules,
+                scriptRegistrations: scriptRegistrations,
+                keyframeRules: keyframeRules,
+                keyframes: keyframes,
+                registeredProperties: registeredProperties,
+                userActions: userActions,
+                viewportWidth: viewportWidth,
+                viewportHeight: viewportHeight,
+                prefersDark: prefersDark,
+                shadowSheets: shadowSheets,
+                userStyles: userStyles
+            )
+        }
+
+        func rebuildPseudoElementCache() {
+            var combined = ownPseudoElements
+            var mask = KnownPseudoElements.mask(for: ownPseudoElements)
+            for sheet in shadowSheets.values {
+                combined.formUnion(sheet.storage.allPseudoElements)
+                mask.formUnion(sheet.storage.knownPseudoElements)
+            }
+            allPseudoElements = combined
+            knownPseudoElements = mask
+        }
+    }
+
+    private var storage: Storage
+
+    private mutating func ensureUniqueStorage() {
+        if !isKnownUniquelyReferenced(&storage) {
+            storage = storage.copy()
+        }
+    }
+
+    private var rules: RuleBuckets { storage.rules }
+    private var pseudoElementRules: [String: RuleBuckets] { storage.pseudoElementRules }
+    private var pseudoElementContentRules: [String: RuleBuckets] { storage.pseudoElementContentRules }
+    private var slottedRules: RuleBuckets { storage.slottedRules }
+    private var slottedPseudoElementRules: [String: RuleBuckets] { storage.slottedPseudoElementRules }
+    private var slottedPseudoElementContentRules: [String: RuleBuckets] {
+        storage.slottedPseudoElementContentRules
+    }
+    private var partRulesByName: [String: [SelectorRule]] { storage.partRulesByName }
+    private var partPseudoElementRules: [String: [String: [SelectorRule]]] {
+        storage.partPseudoElementRules
+    }
+    private var partPseudoElementContentRules: [String: [String: [SelectorRule]]] {
+        storage.partPseudoElementContentRules
+    }
     /// Pseudo-element names that have at least one non-`@starting-style` rule declaring `content` or `all`.
-    package private(set) var pseudoElementsWithContent: Set<String>
-    private var nextSourceOrder: Int
-    private var nextStyleRule: Int
-    package private(set) var hasContainerQueries: Bool = false
-    package private(set) var hasStartingStyle: Bool = false
-    private var hasTreeCountingFunctions: Bool = false
-    package let fontFaces: [FontFaceRule]
-    private let fontFeatureValuesRules: [FontFeatureValuesRule]
-    package private(set) var fontFeatureValues: CSSFontFeatureValues
-    private let counterStyleRules: [CounterStyleRule]
-    package private(set) var counterStyles: [String: CounterStyle]
-    private let positionTryRuleList: [PositionTryRule]
+    package var pseudoElementsWithContent: Set<String> { storage.pseudoElementsWithContent }
+    package var hasContainerQueries: Bool { storage.hasContainerQueries }
+    package var hasStartingStyle: Bool { storage.hasStartingStyle }
+    private var hasTreeCountingFunctions: Bool { storage.hasTreeCountingFunctions }
+    package var fontFaces: [FontFaceRule] { storage.fontFaces }
+    private var fontFeatureValuesRules: [FontFeatureValuesRule] { storage.fontFeatureValuesRules }
+    package var fontFeatureValues: CSSFontFeatureValues { storage.fontFeatureValues }
+    private var counterStyleRules: [CounterStyleRule] { storage.counterStyleRules }
+    package var counterStyles: [String: CounterStyle] { storage.counterStyles }
+    private var positionTryRuleList: [PositionTryRule] { storage.positionTryRuleList }
     /// The `@position-try` rules in effect for the viewport, by dashed name.
-    package private(set) var positionTryRules: [String: PositionTryRule]
-    private var layerDeclarations: [LayerRegistry.Declaration] = []
-    private var layerCount = 0
-    private var layerRanks: [Int] = []
-    private let registrationRules: [RegisteredPropertyRule]
-    private var scriptRegistrations: [String: PropertyRegistration] = [:]
-    private let keyframeRules: [KeyframesRule]
-    private var keyframes: [String: KeyframesRule]
-    private var registeredProperties: [String: PropertyRegistration]
-    package var hasRegisteredProperties: Bool { !registeredProperties.isEmpty }
-    package private(set) var userActions: UserActionState = []
-    var viewportWidth: Double
-    var viewportHeight: Double?
+    package var positionTryRules: [String: PositionTryRule] { storage.positionTryRules }
+    private var layerDeclarations: [LayerRegistry.Declaration] { storage.layerDeclarations }
+    private var layerCount: Int { storage.layerCount }
+    private var layerRanks: [Int] { storage.layerRanks }
+    private var registrationRules: [RegisteredPropertyRule] { storage.registrationRules }
+    private var scriptRegistrations: [String: PropertyRegistration] { storage.scriptRegistrations }
+    private var keyframeRules: [KeyframesRule] { storage.keyframeRules }
+    private var keyframes: [String: KeyframesRule] { storage.keyframes }
+    private var registeredProperties: [String: PropertyRegistration] { storage.registeredProperties }
+    package var hasRegisteredProperties: Bool { !storage.registeredProperties.isEmpty }
+    package var userActions: UserActionState { storage.userActions }
+    var viewportWidth: Double { storage.viewportWidth }
+    var viewportHeight: Double? { storage.viewportHeight }
     /// The preferred color scheme, for elements that support both schemes.
-    package private(set) var prefersDark = false
-    var shadowSheets: [ObjectIdentifier: StyleSheet] = [:]
-    let userStyles: UserStyles?
+    package var prefersDark: Bool { storage.prefersDark }
+    var shadowSheets: [ObjectIdentifier: StyleSheet] { storage.shadowSheets }
+    var userStyles: UserStyles? { storage.userStyles }
 
     /// Include inactive media rules and relative selectors. A later viewport
     /// or interaction change may activate them without replacing the sheet.
@@ -100,15 +329,15 @@ public struct StyleSheet: Sendable {
 
     /// Whether the sheet (or any attached shadow sheet) declares rules for `pseudoElement`.
     package func hasPseudoElementRules(_ pseudoElement: String) -> Bool {
-        pseudoElementRules[pseudoElement] != nil
-            || slottedPseudoElementRules[pseudoElement] != nil
-            || partPseudoElementRules[pseudoElement] != nil
-            || shadowSheets.values.contains { $0.hasPseudoElementRules(pseudoElement) }
+        if let bit = KnownPseudoElements.bit(for: pseudoElement) {
+            return storage.knownPseudoElements.contains(bit)
+        }
+        return storage.allPseudoElements.contains(pseudoElement)
     }
 
     /// Highlight styles are resolved during paint, outside the box cascade.
     package var hasSelectionRules: Bool {
-        hasPseudoElementRules("selection")
+        storage.knownPseudoElements.contains(.selection)
     }
 
     private func rankedLayer(_ layer: Layer, origin: Origin) -> Layer {
@@ -117,22 +346,40 @@ public struct StyleSheet: Sendable {
     }
 
     package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
-        var result = self
-        result.shadowSheets = sheets.mapValues { $0.preferring(dark: prefersDark) }
-        for sheet in sheets.values {
-            result.userActions.formUnion(sheet.userActions)
-            if sheet.hasContainerQueries { result.hasContainerQueries = true }
-            if sheet.hasStartingStyle { result.hasStartingStyle = true }
-            if sheet.hasTreeCountingFunctions { result.hasTreeCountingFunctions = true }
+        if sheets.isEmpty && storage.shadowSheets.isEmpty { return self }
+        let dark = storage.prefersDark
+        let preferred = sheets.mapValues { $0.preferring(dark: dark) }
+        if preferred.count == storage.shadowSheets.count
+            && preferred.allSatisfy({ key, sheet in storage.shadowSheets[key]?.storage === sheet.storage })
+        {
+            return self
         }
+        var result = self
+        result.ensureUniqueStorage()
+        let s = result.storage
+        s.shadowSheets = preferred
+        var combinedPseudos = s.ownPseudoElements
+        var combinedKnown = KnownPseudoElements.mask(for: combinedPseudos)
+        for sheet in preferred.values {
+            let ss = sheet.storage
+            s.userActions.formUnion(ss.userActions)
+            if ss.hasContainerQueries { s.hasContainerQueries = true }
+            if ss.hasStartingStyle { s.hasStartingStyle = true }
+            if ss.hasTreeCountingFunctions { s.hasTreeCountingFunctions = true }
+            combinedPseudos.formUnion(ss.allPseudoElements)
+            combinedKnown.formUnion(ss.knownPseudoElements)
+        }
+        s.allPseudoElements = combinedPseudos
+        s.knownPseudoElements = combinedKnown
         return result
     }
 
     package func preferring(dark: Bool) -> StyleSheet {
-        guard dark != prefersDark else { return self }
+        guard dark != storage.prefersDark else { return self }
         var result = self
-        result.prefersDark = dark
-        result.shadowSheets = shadowSheets.mapValues { $0.preferring(dark: dark) }
+        result.ensureUniqueStorage()
+        result.storage.prefersDark = dark
+        result.storage.shadowSheets = result.storage.shadowSheets.mapValues { $0.preferring(dark: dark) }
         return result
     }
 
@@ -147,35 +394,38 @@ public struct StyleSheet: Sendable {
     }
 
     private func resized(width: Double, height: Double?) -> StyleSheet {
+        guard width != storage.viewportWidth || height != storage.viewportHeight else { return self }
         var updated = self
-        updated.viewportWidth = width
-        updated.viewportHeight = height
-        updated.shadowSheets = shadowSheets.mapValues { $0.resized(width: width, height: height) }
-        updated.registeredProperties = Self.activeRegistrations(
-            updated.registrationRules,
+        updated.ensureUniqueStorage()
+        let s = updated.storage
+        s.viewportWidth = width
+        s.viewportHeight = height
+        s.shadowSheets = s.shadowSheets.mapValues { $0.resized(width: width, height: height) }
+        s.registeredProperties = Self.activeRegistrations(
+            s.registrationRules,
             at: width,
             height: height,
-            overridingWith: updated.scriptRegistrations
+            overridingWith: s.scriptRegistrations
         )
-        updated.layerRanks = LayerRegistry.activeRanks(
-            updated.layerDeclarations,
-            entryCount: updated.layerCount,
+        s.layerRanks = LayerRegistry.activeRanks(
+            s.layerDeclarations,
+            entryCount: s.layerCount,
             at: width,
             height: height
         )
-        updated.keyframes = KeyframesRule.active(
-            keyframeRules,
+        s.keyframes = KeyframesRule.active(
+            s.keyframeRules,
             at: width,
             height: height,
-            layerRanks: updated.layerRanks
+            layerRanks: s.layerRanks
         )
-        updated.fontFeatureValues = CSSFontFeatureValues.active(
-            fontFeatureValuesRules,
+        s.fontFeatureValues = CSSFontFeatureValues.active(
+            s.fontFeatureValuesRules,
             at: width,
             height: height
         )
-        updated.counterStyles = CounterStyleRule.active(counterStyleRules, at: width, height: height)
-        updated.positionTryRules = PositionTryRule.active(positionTryRuleList, at: width, height: height)
+        s.counterStyles = CounterStyleRule.active(s.counterStyleRules, at: width, height: height)
+        s.positionTryRules = PositionTryRule.active(s.positionTryRuleList, at: width, height: height)
         return updated
     }
 
@@ -184,12 +434,14 @@ public struct StyleSheet: Sendable {
     package func registering(_ registrations: [String: PropertyRegistration]) -> StyleSheet {
         guard !registrations.isEmpty else { return self }
         var updated = self
-        updated.scriptRegistrations = registrations
-        updated.shadowSheets = shadowSheets.mapValues { $0.registering(registrations) }
-        updated.registeredProperties = Self.activeRegistrations(
-            updated.registrationRules,
-            at: updated.viewportWidth,
-            height: updated.viewportHeight,
+        updated.ensureUniqueStorage()
+        let s = updated.storage
+        s.scriptRegistrations = registrations
+        s.shadowSheets = s.shadowSheets.mapValues { $0.registering(registrations) }
+        s.registeredProperties = Self.activeRegistrations(
+            s.registrationRules,
+            at: s.viewportWidth,
+            height: s.viewportHeight,
             overridingWith: registrations
         )
         return updated
@@ -265,63 +517,81 @@ public struct StyleSheet: Sendable {
     }
 
     public init(_ css: String, viewportWidth: Double, viewportHeight: Double?) {
-        self.viewportWidth = viewportWidth
-        self.viewportHeight = viewportHeight
-        userStyles = nil
         var layers = LayerRegistry()
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse(layers: &layers)
-        fontFaces = parsed.fontFaces
-        fontFeatureValuesRules = parsed.fontFeatureValues
-        fontFeatureValues = CSSFontFeatureValues.active(
-            fontFeatureValuesRules,
-            at: viewportWidth,
-            height: viewportHeight
-        )
-        counterStyleRules = parsed.counterStyles
-        counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
-        positionTryRuleList = parsed.positionTries
-        positionTryRules = PositionTryRule.active(
-            positionTryRuleList,
-            at: viewportWidth,
-            height: viewportHeight
-        )
-        layerDeclarations = layers.declarations
-        layerCount = layers.entries.count
-        layerRanks = LayerRegistry.activeRanks(
+        let layerDeclarations = layers.declarations
+        let layerCount = layers.entries.count
+        let layerRanks = LayerRegistry.activeRanks(
             layerDeclarations,
             entryCount: layerCount,
             at: viewportWidth,
             height: viewportHeight
         )
-        registrationRules = parsed.registrations
-        keyframeRules = parsed.keyframes
-        keyframes = KeyframesRule.active(
-            keyframeRules,
-            at: viewportWidth,
-            height: viewportHeight,
-            layerRanks: layerRanks
-        )
-        registeredProperties = Self.activeRegistrations(
-            parsed.registrations,
-            at: viewportWidth,
-            height: viewportHeight
-        )
+        var userActions: UserActionState = []
         let indexed = Self.index(parsed.rules, actions: &userActions)
-        rules = indexed.ordinary
-        pseudoElementRules = indexed.pseudo
-        pseudoElementContentRules = indexed.pseudoContent
-        slottedRules = indexed.slotted
-        slottedPseudoElementRules = indexed.slottedPseudo
-        slottedPseudoElementContentRules = indexed.slottedPseudoContent
-        partRulesByName = indexed.part
-        partPseudoElementRules = indexed.partPseudo
-        partPseudoElementContentRules = indexed.partPseudoContent
-        pseudoElementsWithContent = indexed.pseudoElementsWithContent
-        nextSourceOrder = indexed.nextSourceOrder
-        nextStyleRule = indexed.nextStyleRule
-        hasContainerQueries = indexed.hasContainerQueries
-        hasStartingStyle = indexed.hasStartingStyle
-        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
+        let ownPseudos = Self.collectOwnPseudoElements(from: indexed)
+        storage = Storage(
+            rules: indexed.ordinary,
+            pseudoElementRules: indexed.pseudo,
+            pseudoElementContentRules: indexed.pseudoContent,
+            slottedRules: indexed.slotted,
+            slottedPseudoElementRules: indexed.slottedPseudo,
+            slottedPseudoElementContentRules: indexed.slottedPseudoContent,
+            partRulesByName: indexed.part,
+            partPseudoElementRules: indexed.partPseudo,
+            partPseudoElementContentRules: indexed.partPseudoContent,
+            pseudoElementsWithContent: indexed.pseudoElementsWithContent,
+            ownPseudoElements: ownPseudos,
+            allPseudoElements: ownPseudos,
+            knownPseudoElements: KnownPseudoElements.mask(for: ownPseudos),
+            nextSourceOrder: indexed.nextSourceOrder,
+            nextStyleRule: indexed.nextStyleRule,
+            hasContainerQueries: indexed.hasContainerQueries,
+            hasStartingStyle: indexed.hasStartingStyle,
+            hasTreeCountingFunctions: indexed.hasTreeCountingFunctions,
+            fontFaces: parsed.fontFaces,
+            fontFeatureValuesRules: parsed.fontFeatureValues,
+            fontFeatureValues: CSSFontFeatureValues.active(
+                parsed.fontFeatureValues,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            counterStyleRules: parsed.counterStyles,
+            counterStyles: CounterStyleRule.active(
+                parsed.counterStyles,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            positionTryRuleList: parsed.positionTries,
+            positionTryRules: PositionTryRule.active(
+                parsed.positionTries,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            layerDeclarations: layerDeclarations,
+            layerCount: layerCount,
+            layerRanks: layerRanks,
+            registrationRules: parsed.registrations,
+            scriptRegistrations: [:],
+            keyframeRules: parsed.keyframes,
+            keyframes: KeyframesRule.active(
+                parsed.keyframes,
+                at: viewportWidth,
+                height: viewportHeight,
+                layerRanks: layerRanks
+            ),
+            registeredProperties: Self.activeRegistrations(
+                parsed.registrations,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            userActions: userActions,
+            viewportWidth: viewportWidth,
+            viewportHeight: viewportHeight,
+            prefersDark: false,
+            shadowSheets: [:],
+            userStyles: nil
+        )
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -390,63 +660,86 @@ public struct StyleSheet: Sendable {
         viewportWidth: Double,
         viewportHeight: Double?
     ) {
-        self.viewportWidth = viewportWidth
-        self.viewportHeight = viewportHeight
-        userStyles = user
         let ua = Self.parsedUserAgent(userAgentCSS)
-        fontFaces = ua.fontFaces + author.fontFaces
-        fontFeatureValuesRules = ua.fontFeatureValues + author.fontFeatureValues
-        fontFeatureValues = CSSFontFeatureValues.active(
-            fontFeatureValuesRules,
-            at: viewportWidth,
-            height: viewportHeight
-        )
-        counterStyleRules = ua.counterStyles + author.counterStyles
-        counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
-        positionTryRuleList = ua.positionTries + author.positionTries
-        positionTryRules = PositionTryRule.active(
-            positionTryRuleList,
-            at: viewportWidth,
-            height: viewportHeight
-        )
-        layerDeclarations = layers.declarations
-        layerCount = layers.entries.count
-        layerRanks = LayerRegistry.activeRanks(
+        let fontFeatureValuesRules = ua.fontFeatureValues + author.fontFeatureValues
+        let counterStyleRules = ua.counterStyles + author.counterStyles
+        let positionTryRuleList = ua.positionTries + author.positionTries
+        let layerDeclarations = layers.declarations
+        let layerCount = layers.entries.count
+        let layerRanks = LayerRegistry.activeRanks(
             layerDeclarations,
             entryCount: layerCount,
             at: viewportWidth,
             height: viewportHeight
         )
-        registrationRules = ua.registrations + author.registrations
-        keyframeRules = ua.keyframes + author.keyframes
-        keyframes = KeyframesRule.active(
-            keyframeRules,
-            at: viewportWidth,
-            height: viewportHeight,
-            layerRanks: layerRanks
-        )
-        registeredProperties = Self.activeRegistrations(
-            registrationRules,
-            at: viewportWidth,
-            height: viewportHeight
-        )
+        let registrationRules = ua.registrations + author.registrations
+        let keyframeRules = ua.keyframes + author.keyframes
+        var userActions: UserActionState = []
         let indexed = Self.index(ua.rules + (user?.rules ?? []) + author.rules, actions: &userActions)
         if let index = user?.index { userActions.formUnion(index.userActions) }
-        rules = indexed.ordinary
-        pseudoElementRules = indexed.pseudo
-        pseudoElementContentRules = indexed.pseudoContent
-        slottedRules = indexed.slotted
-        slottedPseudoElementRules = indexed.slottedPseudo
-        slottedPseudoElementContentRules = indexed.slottedPseudoContent
-        partRulesByName = indexed.part
-        partPseudoElementRules = indexed.partPseudo
-        partPseudoElementContentRules = indexed.partPseudoContent
-        pseudoElementsWithContent = indexed.pseudoElementsWithContent
-        nextSourceOrder = indexed.nextSourceOrder
-        nextStyleRule = indexed.nextStyleRule
-        hasContainerQueries = indexed.hasContainerQueries
-        hasStartingStyle = indexed.hasStartingStyle
-        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
+        let ownPseudos = Self.collectOwnPseudoElements(from: indexed)
+        storage = Storage(
+            rules: indexed.ordinary,
+            pseudoElementRules: indexed.pseudo,
+            pseudoElementContentRules: indexed.pseudoContent,
+            slottedRules: indexed.slotted,
+            slottedPseudoElementRules: indexed.slottedPseudo,
+            slottedPseudoElementContentRules: indexed.slottedPseudoContent,
+            partRulesByName: indexed.part,
+            partPseudoElementRules: indexed.partPseudo,
+            partPseudoElementContentRules: indexed.partPseudoContent,
+            pseudoElementsWithContent: indexed.pseudoElementsWithContent,
+            ownPseudoElements: ownPseudos,
+            allPseudoElements: ownPseudos,
+            knownPseudoElements: KnownPseudoElements.mask(for: ownPseudos),
+            nextSourceOrder: indexed.nextSourceOrder,
+            nextStyleRule: indexed.nextStyleRule,
+            hasContainerQueries: indexed.hasContainerQueries,
+            hasStartingStyle: indexed.hasStartingStyle,
+            hasTreeCountingFunctions: indexed.hasTreeCountingFunctions,
+            fontFaces: ua.fontFaces + author.fontFaces,
+            fontFeatureValuesRules: fontFeatureValuesRules,
+            fontFeatureValues: CSSFontFeatureValues.active(
+                fontFeatureValuesRules,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            counterStyleRules: counterStyleRules,
+            counterStyles: CounterStyleRule.active(
+                counterStyleRules,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            positionTryRuleList: positionTryRuleList,
+            positionTryRules: PositionTryRule.active(
+                positionTryRuleList,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            layerDeclarations: layerDeclarations,
+            layerCount: layerCount,
+            layerRanks: layerRanks,
+            registrationRules: registrationRules,
+            scriptRegistrations: [:],
+            keyframeRules: keyframeRules,
+            keyframes: KeyframesRule.active(
+                keyframeRules,
+                at: viewportWidth,
+                height: viewportHeight,
+                layerRanks: layerRanks
+            ),
+            registeredProperties: Self.activeRegistrations(
+                registrationRules,
+                at: viewportWidth,
+                height: viewportHeight
+            ),
+            userActions: userActions,
+            viewportWidth: viewportWidth,
+            viewportHeight: viewportHeight,
+            prefersDark: false,
+            shadowSheets: [:],
+            userStyles: user
+        )
     }
 
     /// `imports` supplies the sheets that `ImportGraph` numbers for the owner.
@@ -913,40 +1206,59 @@ public struct StyleSheet: Sendable {
         guard rule.layer == .unlayered, rule.media == nil, rule.containers.isEmpty,
             rule.scopes.isEmpty, !rule.isStartingStyle
         else { return nil }
-        let ruleID = nextStyleRule
-        nextStyleRule += 1
+        ensureUniqueStorage()
+        let s = storage
+        let ruleID = s.nextStyleRule
+        s.nextStyleRule += 1
         var indexed = IndexedRules(
-            ordinary: rules,
-            pseudo: pseudoElementRules,
-            pseudoContent: pseudoElementContentRules,
-            slotted: slottedRules,
-            slottedPseudo: slottedPseudoElementRules,
-            slottedPseudoContent: slottedPseudoElementContentRules,
-            part: partRulesByName,
-            partPseudo: partPseudoElementRules,
-            partPseudoContent: partPseudoElementContentRules,
-            pseudoElementsWithContent: pseudoElementsWithContent,
-            nextSourceOrder: nextSourceOrder,
-            nextStyleRule: nextStyleRule,
-            hasContainerQueries: hasContainerQueries,
-            hasStartingStyle: hasStartingStyle,
-            hasTreeCountingFunctions: hasTreeCountingFunctions
+            ordinary: s.rules,
+            pseudo: s.pseudoElementRules,
+            pseudoContent: s.pseudoElementContentRules,
+            slotted: s.slottedRules,
+            slottedPseudo: s.slottedPseudoElementRules,
+            slottedPseudoContent: s.slottedPseudoElementContentRules,
+            part: s.partRulesByName,
+            partPseudo: s.partPseudoElementRules,
+            partPseudoContent: s.partPseudoElementContentRules,
+            pseudoElementsWithContent: s.pseudoElementsWithContent,
+            nextSourceOrder: s.nextSourceOrder,
+            nextStyleRule: s.nextStyleRule,
+            hasContainerQueries: s.hasContainerQueries,
+            hasStartingStyle: s.hasStartingStyle,
+            hasTreeCountingFunctions: s.hasTreeCountingFunctions
         )
-        Self.indexRule(rule, styleRule: ruleID, into: &indexed, actions: &userActions)
-        rules = indexed.ordinary
-        pseudoElementRules = indexed.pseudo
-        pseudoElementContentRules = indexed.pseudoContent
-        slottedRules = indexed.slotted
-        slottedPseudoElementRules = indexed.slottedPseudo
-        slottedPseudoElementContentRules = indexed.slottedPseudoContent
-        partRulesByName = indexed.part
-        partPseudoElementRules = indexed.partPseudo
-        partPseudoElementContentRules = indexed.partPseudoContent
-        pseudoElementsWithContent = indexed.pseudoElementsWithContent
-        nextSourceOrder = indexed.nextSourceOrder
-        hasContainerQueries = indexed.hasContainerQueries
-        hasStartingStyle = indexed.hasStartingStyle
-        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
+        // Release extra references on `s` so mutations inside `indexRule` stay in place.
+        s.rules = RuleBuckets()
+        s.pseudoElementRules = [:]
+        s.pseudoElementContentRules = [:]
+        s.slottedRules = RuleBuckets()
+        s.slottedPseudoElementRules = [:]
+        s.slottedPseudoElementContentRules = [:]
+        s.partRulesByName = [:]
+        s.partPseudoElementRules = [:]
+        s.partPseudoElementContentRules = [:]
+        s.pseudoElementsWithContent = []
+        Self.indexRule(rule, styleRule: ruleID, into: &indexed, actions: &s.userActions)
+        s.rules = indexed.ordinary
+        s.pseudoElementRules = indexed.pseudo
+        s.pseudoElementContentRules = indexed.pseudoContent
+        s.slottedRules = indexed.slotted
+        s.slottedPseudoElementRules = indexed.slottedPseudo
+        s.slottedPseudoElementContentRules = indexed.slottedPseudoContent
+        s.partRulesByName = indexed.part
+        s.partPseudoElementRules = indexed.partPseudo
+        s.partPseudoElementContentRules = indexed.partPseudoContent
+        s.pseudoElementsWithContent = indexed.pseudoElementsWithContent
+        s.nextSourceOrder = indexed.nextSourceOrder
+        s.hasContainerQueries = indexed.hasContainerQueries
+        s.hasStartingStyle = indexed.hasStartingStyle
+        s.hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
+        for selector in rule.selectors where !selector.isUnsupported {
+            if let pseudo = selector.pseudoElement, s.ownPseudoElements.insert(pseudo).inserted {
+                s.allPseudoElements.insert(pseudo)
+                if let bit = KnownPseudoElements.bit(for: pseudo) { s.knownPseudoElements.insert(bit) }
+            }
+        }
         return ruleID
     }
 
@@ -954,49 +1266,57 @@ public struct StyleSheet: Sendable {
     /// altering relative source order or re-indexing remaining rules.
     @discardableResult
     package mutating func deleteAuthorRule(id styleRule: Int) -> Bool {
-        var removed = rules.removeAll(styleRule: styleRule)
-        removed += slottedRules.removeAll(styleRule: styleRule)
+        ensureUniqueStorage()
+        let s = storage
+        var removed = s.rules.removeAll(styleRule: styleRule)
+        removed += s.slottedRules.removeAll(styleRule: styleRule)
         var touchedPseudos = Set<String>()
-        for pseudo in Array(pseudoElementRules.keys) {
-            var buckets = pseudoElementRules[pseudo]!
+        var touchedRulePseudos = Set<String>()
+        for pseudo in Array(s.pseudoElementRules.keys) {
+            var buckets = s.pseudoElementRules[pseudo]!
             let count = buckets.removeAll(styleRule: styleRule)
             if count > 0 {
                 removed += count
-                pseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
+                touchedRulePseudos.insert(pseudo)
+                s.pseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
             }
         }
-        for pseudo in Array(pseudoElementContentRules.keys) {
-            var buckets = pseudoElementContentRules[pseudo]!
+        for pseudo in Array(s.pseudoElementContentRules.keys) {
+            var buckets = s.pseudoElementContentRules[pseudo]!
             let count = buckets.removeAll(styleRule: styleRule)
             if count > 0 {
                 touchedPseudos.insert(pseudo)
-                pseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
+                s.pseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
             }
         }
-        for pseudo in Array(slottedPseudoElementRules.keys) {
-            var buckets = slottedPseudoElementRules[pseudo]!
+        for pseudo in Array(s.slottedPseudoElementRules.keys) {
+            var buckets = s.slottedPseudoElementRules[pseudo]!
             let count = buckets.removeAll(styleRule: styleRule)
             if count > 0 {
                 removed += count
-                slottedPseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
+                touchedRulePseudos.insert(pseudo)
+                s.slottedPseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
             }
         }
-        for pseudo in Array(slottedPseudoElementContentRules.keys) {
-            var buckets = slottedPseudoElementContentRules[pseudo]!
+        for pseudo in Array(s.slottedPseudoElementContentRules.keys) {
+            var buckets = s.slottedPseudoElementContentRules[pseudo]!
             let count = buckets.removeAll(styleRule: styleRule)
             if count > 0 {
                 touchedPseudos.insert(pseudo)
-                slottedPseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
+                s.slottedPseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
             }
         }
-        for name in Array(partRulesByName.keys) {
-            var list = partRulesByName[name]!
+        for name in Array(s.partRulesByName.keys) {
+            var list = s.partRulesByName[name]!
             let before = list.count
             list.removeAll { $0.styleRule == styleRule }
             removed += before - list.count
-            partRulesByName[name] = list.isEmpty ? nil : list
+            s.partRulesByName[name] = list.isEmpty ? nil : list
         }
-        func prunePartPseudo(_ map: inout [String: [String: [SelectorRule]]], track: Bool) {
+        func prunePartPseudo(
+            _ map: inout [String: [String: [SelectorRule]]],
+            trackContent: Bool
+        ) {
             for pseudo in Array(map.keys) {
                 var byName = map[pseudo]!
                 var pseudoRemoved = 0
@@ -1008,20 +1328,38 @@ public struct StyleSheet: Sendable {
                     byName[name] = list.isEmpty ? nil : list
                 }
                 if pseudoRemoved > 0 {
-                    if track { touchedPseudos.insert(pseudo) } else { removed += pseudoRemoved }
+                    if trackContent {
+                        touchedPseudos.insert(pseudo)
+                    } else {
+                        removed += pseudoRemoved
+                        touchedRulePseudos.insert(pseudo)
+                    }
                     map[pseudo] = byName.isEmpty ? nil : byName
                 }
             }
         }
-        prunePartPseudo(&partPseudoElementRules, track: false)
-        prunePartPseudo(&partPseudoElementContentRules, track: true)
+        prunePartPseudo(&s.partPseudoElementRules, trackContent: false)
+        prunePartPseudo(&s.partPseudoElementContentRules, trackContent: true)
         for pseudo in touchedPseudos {
-            if pseudoElementContentRules[pseudo] == nil,
-                slottedPseudoElementContentRules[pseudo] == nil,
-                partPseudoElementContentRules[pseudo] == nil
+            if s.pseudoElementContentRules[pseudo] == nil,
+                s.slottedPseudoElementContentRules[pseudo] == nil,
+                s.partPseudoElementContentRules[pseudo] == nil
             {
-                pseudoElementsWithContent.remove(pseudo)
+                s.pseudoElementsWithContent.remove(pseudo)
             }
+        }
+        var pseudoPresenceChanged = false
+        for pseudo in touchedRulePseudos {
+            if s.pseudoElementRules[pseudo] == nil,
+                s.slottedPseudoElementRules[pseudo] == nil,
+                s.partPseudoElementRules[pseudo] == nil
+            {
+                s.ownPseudoElements.remove(pseudo)
+                pseudoPresenceChanged = true
+            }
+        }
+        if pseudoPresenceChanged {
+            s.rebuildPseudoElementCache()
         }
         return removed > 0
     }
@@ -2356,6 +2694,17 @@ public struct StyleSheet: Sendable {
         var hasContainerQueries = false
         var hasStartingStyle = false
         var hasTreeCountingFunctions = false
+    }
+
+    private static func collectOwnPseudoElements(from indexed: IndexedRules) -> Set<String> {
+        var names = Set<String>()
+        names.reserveCapacity(
+            indexed.pseudo.count + indexed.slottedPseudo.count + indexed.partPseudo.count
+        )
+        names.formUnion(indexed.pseudo.keys)
+        names.formUnion(indexed.slottedPseudo.keys)
+        names.formUnion(indexed.partPseudo.keys)
+        return names
     }
 
     private static func index(

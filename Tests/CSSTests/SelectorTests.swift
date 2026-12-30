@@ -1499,4 +1499,32 @@ import Testing
         #expect(!ElementSelector(":paused").matches(video))
         #expect(sheet.style(for: video)["color"] == "rgb(1, 2, 3)")
     }
+
+    @Test func cssIdentifierHandlesASCIIEscapesAndNonASCII() {
+        #expect(cssIdentifier("alpha") == "alpha")
+        #expect(cssIdentifier("Font_Name-2") == "Font_Name-2")
+        #expect(cssIdentifier("-webkit-box") == "-webkit-box")
+        #expect(cssIdentifier("--custom-1") == "--custom-1")
+        #expect(cssIdentifier("_private") == "_private")
+
+        #expect(cssIdentifier("") == nil)
+        #expect(cssIdentifier("-") == nil)
+        #expect(cssIdentifier("-0") == nil)
+        #expect(cssIdentifier("1abc") == nil)
+        #expect(cssIdentifier("a b") == nil)
+        #expect(cssIdentifier("a:b") == nil)
+
+        #expect(cssIdentifier("a\\3a b") == "a:b")
+        #expect(cssIdentifier("\\31 23") == "123")
+        #expect(cssIdentifier("-\\30 x") == "-0x")
+        #expect(cssIdentifier("a\\") == "a\u{FFFD}")
+        #expect(cssIdentifier("café") == "café")
+        #expect(cssIdentifier("-é") == "-é")
+        #expect(cssIdentifier("ae\u{0301}") == "ae\u{0301}")
+
+        let el = Node(tag: "div", attributes: ["class": "a:b café"])
+        #expect(ElementSelector(".a\\3a b").matches(el))
+        #expect(ElementSelector(".café").matches(el))
+        #expect(ElementSelector(".a\\3a b.café").matches(el))
+    }
 }
