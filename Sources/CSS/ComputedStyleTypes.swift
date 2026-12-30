@@ -742,6 +742,7 @@ package enum CSSDisplay: UInt8, Equatable, Hashable, Sendable {
     case tableCaption
     case listItem
     case ruby
+    case blockRuby
     case rubyBase
     case rubyText
     case rubyBaseContainer
@@ -774,6 +775,7 @@ package enum CSSDisplay: UInt8, Equatable, Hashable, Sendable {
         case "table-caption": self = .tableCaption
         case "list-item": self = .listItem
         case "ruby": self = .ruby
+        case "block ruby": self = .blockRuby
         case "ruby-base": self = .rubyBase
         case "ruby-text": self = .rubyText
         case "ruby-base-container": self = .rubyBaseContainer
@@ -820,6 +822,7 @@ package enum CSSDisplay: UInt8, Equatable, Hashable, Sendable {
         case .tableCaption: "table-caption"
         case .listItem: "list-item"
         case .ruby: "ruby"
+        case .blockRuby: "block ruby"
         case .rubyBase: "ruby-base"
         case .rubyText: "ruby-text"
         case .rubyBaseContainer: "ruby-base-container"
@@ -866,7 +869,7 @@ package enum CSSDisplay: UInt8, Equatable, Hashable, Sendable {
 
     package var isBlockAlignableContainer: Bool {
         switch self {
-        case .block, .flowRoot, .inlineBlock, .listItem:
+        case .block, .flowRoot, .inlineBlock, .listItem, .blockRuby:
             true
         default:
             false
@@ -875,7 +878,7 @@ package enum CSSDisplay: UInt8, Equatable, Hashable, Sendable {
 
     package var isRuby: Bool {
         switch self {
-        case .ruby, .rubyBase, .rubyText, .rubyBaseContainer, .rubyTextContainer:
+        case .ruby, .blockRuby, .rubyBase, .rubyText, .rubyBaseContainer, .rubyTextContainer:
             true
         default:
             false
@@ -888,6 +891,7 @@ package enum CSSDisplay: UInt8, Equatable, Hashable, Sendable {
         case .inlineTable: .table
         case .inlineFlex: .flex
         case .inlineGrid: .grid
+        case .ruby: .blockRuby
         default: self
         }
     }

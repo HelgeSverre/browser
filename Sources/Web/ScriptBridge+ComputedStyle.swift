@@ -128,7 +128,7 @@ extension ScriptBridge {
     /// CSS Display 3 §2.7: floats, absolutely positioned boxes, the root element and the items of a
     /// flex or grid container are block-level.
     private func blockified(_ display: String, of node: Node, style: ComputedStyle) -> String {
-        guard display.hasPrefix("inline") else { return display }
+        guard display.hasPrefix("inline") || display == "ruby" else { return display }
         let position = style["position"] ?? "static"
         let isBlockLevel =
             position == "absolute" || position == "fixed" || style["float"].map { $0 != "none" } == true
@@ -140,6 +140,7 @@ extension ScriptBridge {
         guard isBlockLevel else { return display }
         return switch display {
         case "inline", "inline-block": "block"
+        case "ruby": "block ruby"
         default: String(display.dropFirst("inline-".count))
         }
     }

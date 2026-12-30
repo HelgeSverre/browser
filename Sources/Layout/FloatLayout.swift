@@ -166,9 +166,7 @@ extension Engine {
         )
         let ownClamp = inherited == nil ? LegacyFlexbox(box.style)?.lineClamp.map(LineClamp.init) : nil
         let context = inherited ?? FloatContext(width: width, clamp: ownClamp)
-        // Padding belongs to its block. An annotation in a descendant
-        // must not borrow it across the start of that block's content.
-        if hasRuby, box.padding.top > 0 || box.border.top > 0 { context.clearLastLine() }
+        if hasRuby, box.border.top > 0 { context.clearLastLine() }
         let outerFloats = context.count
         let clamp = context.clamp
         /// Where the last line that shows ends, and where the lines after it do.
@@ -341,6 +339,9 @@ extension Engine {
                 return
             }
             flushInlineRun()
+            // The block's own first line can use the padding and the spare
+            // descent before it. A nested block cannot borrow that padding.
+            if hasRuby, !hasInFlowBox, box.padding.top > 0 { context.clearLastLine() }
             isFirstLine = false
             clamp?.startBlock()
             let passedClamp = clamp?.isReached != false

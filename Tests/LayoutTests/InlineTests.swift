@@ -2626,6 +2626,50 @@ struct InlineTests {
         #expect(abs(baseRect.minY - annotation.minY - 7) < 0.01)
         #expect(abs(annotation.midX - baseRect.midX) < 0.1)
 
+        // A block ruby container creates the same tracks as inline ruby
+        // inside its own block, leaving the surrounding text on separate lines.
+        let control = render(
+            "A<div><ruby>Base<rt>note</rt></ruby></div>B",
+            style: baseCSS,
+            width: 300
+        )
+        for display in ["block ruby", "ruby block"] {
+            let block = render(
+                """
+                A<span style="display:\(display)">Base<span
+                style="display:ruby-text;font-size:50%;line-height:1">note</span></span>B
+                """,
+                style: baseCSS,
+                width: 300
+            )
+            for text in ["A", "Base", "note", "B"] {
+                let reference = try #require(control.runs.first { $0.text == text })
+                let actual = try #require(block.runs.first { $0.text == text })
+                #expect(actual.origin == reference.origin)
+            }
+        }
+
+        let padded = render(
+            "A<ruby style='display:block ruby;padding-top:4px'>Base<rt>note</rt></ruby>B",
+            style: baseCSS,
+            width: 300
+        )
+        let paddedBase = try #require(padded.runs.first { $0.text == "Base" })
+        let referenceBase = try #require(control.runs.first { $0.text == "Base" })
+        #expect(paddedBase.origin == referenceBase.origin)
+
+        for display in ["flex", "grid"] {
+            let item = render(
+                "<div style='display:\(display)'><ruby>Base<rt>note</rt></ruby></div>",
+                style: baseCSS,
+                width: 300
+            )
+            let base = try #require(item.runs.first { $0.text == "Base" })
+            let note = try #require(item.runs.first { $0.text == "note" })
+            #expect(note.origin.y < base.origin.y)
+            #expect(note.origin.x > base.origin.x)
+        }
+
         let overridden = render(
             "<ruby style='display:inline'>Base<rt style='display:inline'>note</rt></ruby>",
             style: baseCSS,

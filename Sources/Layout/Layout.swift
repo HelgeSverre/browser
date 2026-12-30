@@ -2170,6 +2170,10 @@ final class Engine {
         }
         if box.displayKind != .contents { fixupTableChildren(of: box) }
         if box.isLegacyFlexbox { wrapInlineChildren(of: box) }
+        if box.displayKind == .ruby, box.outOfFlow || box.floatSideKind != .none || box.isHTMLRoot {
+            box.blockifyDisplay()
+        }
+        if box.displayKind == .blockRuby { wrapRubyContents(of: box) }
         blockifyItems(of: box)
     }
 
@@ -2177,9 +2181,27 @@ final class Engine {
     /// inline-level values only differ from their block-level counterparts on a line.
     private func blockifyItems(of box: Box) {
         guard box.isFlex || box.isGrid else { return }
-        for item in box.children where item.displayKind == .inline && !item.outOfFlow {
-            if item.node.tag != "#text", item.node.tag != "br" { item.displayKind = .block }
+        for item in box.children where !item.outOfFlow {
+            if item.displayKind == .inline, item.node.tag != "#text", item.node.tag != "br" {
+                item.displayKind = .block
+            } else if item.displayKind == .ruby {
+                item.blockifyDisplay()
+                wrapRubyContents(of: item)
+            }
         }
+    }
+
+    /// CSS Display 3 §2. The element keeps the outer block box and its
+    /// decoration. Its contents form one anonymous inline ruby container.
+    private func wrapRubyContents(of box: Box) {
+        guard !box.children.isEmpty else { return }
+        var style = box.style.inherited
+        style["display"] = "ruby"
+        let node = Node(tag: "#anonymous-box")
+        node.parent = box.node
+        let ruby = Box(node: node, style: style, parent: box, engine: self)
+        ruby.children = box.children
+        box.children = [ruby]
     }
 
     /// Whether a new viewport changes values that a box keeps. The cascade also computes the numbers.
