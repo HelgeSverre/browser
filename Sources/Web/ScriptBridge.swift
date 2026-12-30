@@ -998,6 +998,7 @@ final class ScriptBridge {
             if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
             if let event = mediaSources.nextDeadline { deadline = min(deadline ?? event, event) }
         }
+        if let ready = focus.textEditing.spelling.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -1097,6 +1098,10 @@ final class ScriptBridge {
                     try visualViewportTarget.dispatchEvent(DOMEvent(type: "scrollend"))
                 }
             }
+            return
+        }
+        if let ready = focus.textEditing.spelling.nextDeadline, ready == next {
+            if focus.textEditing.spelling.deliver() { needsPaint = true }
             return
         }
         if let ready = navigatorChanges.nextDeadline, ready == next,
@@ -1316,6 +1321,7 @@ final class ScriptBridge {
         pendingSelectionChanges.removeAll()
         pendingToggles.removeAll()
         context.promiseRejectionTracker = nil
+        focus.textEditing.spelling.reset()
         promiseRejections.close()
         timers.cancelAll()
         animationFrames.cancelAll()
