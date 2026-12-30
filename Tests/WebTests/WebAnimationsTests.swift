@@ -154,6 +154,54 @@ import Testing
         )
     }
 
+    @Test func scriptSeesOneAnimationTimeThroughItsMicrotaskCheckpoint() async throws {
+        let clock = Mutex((instant: ContinuousClock.now, ticking: false))
+        let page = Page(html: "<div style='position: relative'></div>", url: url)
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            now: {
+                clock.withLock { state in
+                    if state.ticking { state.instant += .milliseconds(1) }
+                    return state.instant
+                }
+            }
+        )
+        clock.withLock { $0.ticking = true }
+        _ = try await page.evaluateConsole(
+            """
+            const box = document.querySelector('div');
+            const running = box.animate([{ left: '10px' }, { left: '210px' }], 1000);
+            const held = box.animate([{ opacity: 0 }, { opacity: 1 }], 1000);
+            held.pause();
+            held.currentTime = 250;
+            running.currentTime = 500;
+            const start = document.timeline.currentTime;
+            const mark = performance.now();
+            function stable() {
+              return running.currentTime === 500 && document.timeline.currentTime === start &&
+                getComputedStyle(box).left === '110px' && held.currentTime === 250;
+            }
+            const first = stable();
+            queueMicrotask(() => {
+              document.title = [first, stable(), performance.now() > mark].join();
+            });
+            requestAnimationFrame(time => {
+              document.title += '|' + [time === document.timeline.currentTime, time > start,
+                running.currentTime > 500, held.currentTime === 250].join();
+            });
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true,true,true")
+        clock.withLock { $0.instant += .milliseconds(100) }
+        while !page.title.contains("|"), try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "true,true,true|true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func cancelRejectsFinishedPromiseAndFinishRejectsInvalidStates() async throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)

@@ -919,8 +919,15 @@ final class ScriptBridge {
     func runWithCheckpoint(at element: Node?, _ operation: () -> Void) {
         let previous = currentScript
         currentScript = element?.root(composed: false).shadowOptions == nil ? element : nil
-        operation()
-        checkpoint()
+        func run() {
+            operation()
+            checkpoint()
+        }
+        if let timeline {
+            timeline.withScriptTime(run)
+        } else {
+            run()
+        }
         currentScript = previous
     }
 
@@ -1059,7 +1066,7 @@ final class ScriptBridge {
                     try visualViewportTarget.dispatchEvent(DOMEvent(type: "scroll"))
                 }
             }
-            animationFrames.run(in: context, events: events)
+            animationFrames.run(in: context, events: events, sample: timeline?.currentInstant)
             return
         }
         if let ready = scrollEndDeadline, ready == next {
