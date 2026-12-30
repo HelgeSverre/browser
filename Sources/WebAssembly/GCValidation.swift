@@ -47,6 +47,7 @@ extension GCOperation {
         switch opcode {
         case 0, 1:
             let type = try definition(in: types, kind: .structure)
+            guard type.descriptor == nil else { throw WebAssemblyValidationError.typeMismatch }
             for field in type.fields.reversed() {
                 if opcode == 0 {
                     try pop(field.value)
