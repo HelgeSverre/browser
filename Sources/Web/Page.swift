@@ -2060,12 +2060,8 @@ public final class Page {
         }
         var pendingFrameScripts: [Node] = []
         var deferred: [(Node, DocumentScript, ScriptPolicy, SpeculativePreloads.PolicyStamp)] = []
-        var parserAsync:
-            [(
-                node: Node, script: DocumentScript, policy: ScriptPolicy,
-                stamp: SpeculativePreloads.PolicyStamp, task: SpeculativePreloads.FetchTask?
-            )] = []
-        defer { for item in parserAsync { item.task?.cancel() } }
+        var parserAsync: ParserAsyncScripts?
+        defer { parserAsync?.cancel() }
         var activeMetaCSPs: [String] = []
         var activeReferrer = policy.referrerPolicy
         var original = elements.makeIterator()
@@ -2244,7 +2240,10 @@ public final class Page {
                     case .importMap:
                         task = nil
                     }
-                    parserAsync.append((node, script, atDiscovery, stamp, task))
+                    if parserAsync == nil { parserAsync = ParserAsyncScripts() }
+                    parserAsync?.append(
+                        .init(node: node, script: script, policy: atDiscovery, stamp: stamp, task: task)
+                    )
                 } else if script.deferred {
                     var atDiscovery = bridge.policy
                     if !metadata.isEmpty { atDiscovery.network = network.snapshot() }
@@ -2309,6 +2308,7 @@ public final class Page {
             resources.base = url
             var pendingClassic: [PendingDeferredScript] = []
             var preloadedDeferred: [Int: SpeculativePreloads.FetchTask] = [:]
+            defer { for task in preloadedDeferred.values { task.cancel() } }
             for (index, (node, script, policy, stamp)) in deferred.enumerated()
             where node.nodeDocument === document {
                 guard case .classic = script.kind, case .external(let path) = script.source else { continue }
@@ -2338,7 +2338,10 @@ public final class Page {
             where node.nodeDocument === document {
                 let reply: Result<Response, Error>?
                 if let task = preloadedDeferred[index] {
+                    try await parserAsync?.run(on: self, using: bridge, resources: &resources, until: task)
                     reply = await SpeculativePreloads.awaitValue(of: task)
+                    try Task.checkCancellation()
+                    guard node.nodeDocument === document else { continue }
                 } else if shouldPrefetch, case .classic = script.kind, case .external = script.source {
                     if prefetched == nil { prefetched = try await prefetchedClassic }
                     reply = prefetched?[index]
@@ -2385,48 +2388,8 @@ public final class Page {
         }
         resources.base = url
         try await loadAssets(using: resources, viewport: viewport, policy: bridge?.policy ?? policy)
-        if let bridge, !parserAsync.isEmpty {
-            resources.base = url
-            for index in parserAsync.indices {
-                let item = parserAsync[index]
-                parserAsync[index].task = nil
-                guard item.node.nodeDocument === document else {
-                    item.task?.cancel()
-                    continue
-                }
-                switch item.script.kind {
-                case .classic:
-                    let reply: Result<Response, Error>?
-                    if let task = item.task {
-                        reply = await SpeculativePreloads.awaitValue(of: task)
-                    } else {
-                        reply = nil
-                    }
-                    try await execute(
-                        item.script,
-                        at: item.node,
-                        using: bridge,
-                        policy: item.policy,
-                        resources: &resources,
-                        prefetched: reply,
-                        policyStamp: item.stamp
-                    )
-                case .module:
-                    try await execute(
-                        item.script,
-                        at: item.node,
-                        using: bridge,
-                        policy: item.policy,
-                        resources: &resources,
-                        prefetchedModule: item.task,
-                        policyStamp: item.stamp
-                    )
-                case .importMap:
-                    item.task?.cancel()
-                }
-            }
-        }
         if let bridge {
+            try await parserAsync?.run(on: self, using: bridge, resources: &resources)
             bridge.modules.clearPreparsed()
             updateImages(resources: resources, policy: bridge.policy)
         }
@@ -4367,6 +4330,97 @@ public final class Page {
             return false
         }
         return true
+    }
+
+    /// Only fetch completion crosses tasks. Execution and DOM access stay on
+    /// the document's preparation task, including while a deferred script waits.
+    private final class ParserAsyncScripts {
+        typealias Fetch = SpeculativePreloads.FetchTask
+        struct Item {
+            let node: Node
+            let script: DocumentScript
+            let policy: ScriptPolicy
+            let stamp: SpeculativePreloads.PolicyStamp
+            let task: Fetch?
+        }
+        private enum Ready: Sendable {
+            case script(Int)
+            case deferred
+        }
+
+        private let events = AsyncStream<Ready>.makeStream()
+        private var pending: [Int: Item] = [:]
+        private var awaitingImports: [Int] = []
+
+        func append(_ item: Item) {
+            let index = pending.count
+            pending[index] = item
+            if let task = item.task {
+                Task { [continuation = events.continuation] in
+                    _ = await task.value
+                    continuation.yield(.script(index))
+                }
+            } else {
+                events.continuation.yield(.script(index))
+            }
+        }
+
+        func cancel() {
+            events.continuation.finish()
+            for item in pending.values { item.task?.cancel() }
+        }
+
+        func run(
+            on page: Page,
+            using bridge: ScriptBridge,
+            resources: inout Resources,
+            until deferred: Fetch? = nil
+        ) async throws {
+            guard !pending.isEmpty else { return }
+            if let deferred {
+                Task { [continuation = events.continuation] in
+                    _ = await deferred.value
+                    continuation.yield(.deferred)
+                }
+            } else {
+                // The graph loader can now await imports without holding up
+                // the deferred queue or DOMContentLoaded.
+                for index in awaitingImports { events.continuation.yield(.script(index)) }
+                awaitingImports.removeAll()
+            }
+            for await event in events.stream {
+                try Task.checkCancellation()
+                guard case .script(let index) = event else { return }
+                guard let item = pending[index] else { continue }
+                if item.node.nodeDocument === page.document {
+                    let response = await item.task?.value
+                    if deferred != nil,
+                        bridge.modules.needsImports(
+                            for: item.script,
+                            response: response,
+                            policy: item.policy,
+                            base: page.url
+                        )
+                    {
+                        awaitingImports.append(index)
+                        continue
+                    }
+                    try await page.execute(
+                        item.script,
+                        at: item.node,
+                        using: bridge,
+                        policy: item.policy,
+                        resources: &resources,
+                        prefetched: response,
+                        prefetchedModule: item.task,
+                        policyStamp: item.stamp
+                    )
+                }
+                pending.removeValue(forKey: index)
+                if pending.isEmpty { return }
+            }
+            try Task.checkCancellation()
+        }
     }
 
     private struct PendingDeferredScript: Sendable {

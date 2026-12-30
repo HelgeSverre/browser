@@ -503,6 +503,35 @@ final class DocumentModules {
         return identity
     }
 
+    /// A completed entry fetch does not make an async module ready if
+    /// evaluating its graph would still wait on another network request.
+    func needsImports(
+        for script: DocumentScript,
+        response: Result<Response, Error>?,
+        policy: ScriptPolicy,
+        base: URL
+    ) -> Bool {
+        guard case .module(let credentials) = script.kind,
+            case .success(let identity) = script.moduleEntry
+        else { return false }
+        let parent = ModuleMap.Referrer(
+            base: base,
+            credentials: credentials,
+            policy: script.referrerPolicy ?? policy.referrerPolicy,
+            options: script.options.descendant()
+        )
+        let graph = ModuleMap.Graph(identity, from: parent)
+        do {
+            if let response, let entry = map.pendingFetch(in: graph) {
+                try map.register(response, for: entry)
+            }
+            return try map.takeRequest(in: graph) != nil
+        } catch {
+            // The map remembers the failure. Normal script execution reports it.
+            return false
+        }
+    }
+
     func prepareDependencies(
         of identity: String,
         for script: DocumentScript,
