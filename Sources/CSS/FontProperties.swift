@@ -222,11 +222,11 @@ package struct CSSFontSetting: Hashable, Sendable {
     }
 
     /// CSS Fonts 4 §8.2. Only values that set the same axes have values in between.
-    static func interpolateVariations(from: String, to: String, progress: Double) -> String? {
+    static func combineVariations(from: String, to: String, by operation: CSSValueCombination) -> String? {
         let (first, second) = (effective(from, as: .variation), effective(to, as: .variation))
         guard first.map(\.tag) == second.map(\.tag) else { return nil }
         let settings = zip(first, second).map {
-            CSSFontSetting(tag: $0.tag, value: $0.value + ($1.value - $0.value) * progress)
+            CSSFontSetting(tag: $0.tag, value: operation.number($0.value, $1.value))
         }
         return serialize(settings, as: .variation)
     }
