@@ -93,6 +93,8 @@ final class EventInterfaces {
     private lazy var commandPrototype = installEvent("CommandEvent", staged: true)
     private lazy var webGLContextPrototype = installEvent("WebGLContextEvent", staged: true)
     private(set) lazy var pageTransitionPrototype = installPageTransitionEvent(staged: true)
+    private(set) lazy var pageSwapPrototype = installPageEvent(swap: true)
+    private(set) lazy var pageRevealPrototype = installPageEvent(swap: false)
     private(set) lazy var beforeUnloadPrototype = installBeforeUnloadEvent(staged: true)
     private(set) lazy var violationPrototype = installSecurityPolicyViolationEvent()
     private(set) lazy var targetPrototype = installTarget()
@@ -198,6 +200,8 @@ final class EventInterfaces {
                 case "CommandEvent": prototype = self.commandPrototype
                 case "WebGLContextEvent": prototype = self.webGLContextPrototype
                 case "PageTransitionEvent": prototype = self.pageTransitionPrototype
+                case "PageSwapEvent": prototype = self.pageSwapPrototype
+                case "PageRevealEvent": prototype = self.pageRevealPrototype
                 case "BeforeUnloadEvent": prototype = self.beforeUnloadPrototype
                 default: prototype = nil
                 }

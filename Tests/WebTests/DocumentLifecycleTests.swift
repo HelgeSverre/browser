@@ -51,6 +51,7 @@ import Testing
                 document.visibilityState].join());
               addEventListener("load", note);
               addEventListener("pageshow", note);
+              onpageswap = note;
               onpagehide = note;
               document.onvisibilitychange = note;
               onunload = event => { note(event); alert("never shown"); };
@@ -180,6 +181,20 @@ import Testing
                 Object.getPrototypeOf(PageTransitionEvent.prototype) === Event.prototype &&
                 Object.hasOwn(PageTransitionEvent.prototype, "persisted") &&
                 !Object.hasOwn(transition, "persisted"));
+              const swap = new PageSwapEvent("swap", { activation: navigation.activation, bubbles: true });
+              const reveal = new PageRevealEvent("reveal");
+              const view = document.startViewTransition();
+              check("view", new PageRevealEvent("x", { viewTransition: view }).viewTransition === view &&
+                new PageSwapEvent("x", { viewTransition: view }).viewTransition === view);
+              check("swap", swap instanceof Event && !swap.isTrusted && swap.bubbles &&
+                swap.activation === navigation.activation && new PageSwapEvent("x").activation === null &&
+                swap.viewTransition === null);
+              check("reveal", reveal instanceof Event && reveal.viewTransition === null &&
+                !("activation" in reveal) && !Object.hasOwn(reveal, "viewTransition"));
+              try { new PageSwapEvent("x", { activation: {} }); check("activation type"); }
+              catch (error) { check("activation type", error instanceof TypeError); }
+              try { new PageRevealEvent("x", { viewTransition: {} }); check("transition type"); }
+              catch (error) { check("transition type", error instanceof TypeError); }
               check("beforeUnloadProto",
                 Object.getPrototypeOf(BeforeUnloadEvent.prototype) === Event.prototype &&
                 Object.hasOwn(BeforeUnloadEvent.prototype, "returnValue") &&
@@ -268,6 +283,40 @@ import Testing
         while try await page.runDueTask(session: session) != nil {}
         let expected = NetworkStatus.shared.isOnline ? "onlinetrue,nb-NO" : "nb-NO"
         #expect(try await value("log", in: page) == expected)
+    }
+
+    @Test func revealWaitsForVisibilityAndSurvivesFrameCancellation() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <script>
+                  let log = "";
+                  onpagereveal = () => { log += document.visibilityState; };
+                  onpageswap = e => { log += e.activation === null ? " private" : " exposed"; };
+                  document.onvisibilitychange = () => cancelAnimationFrame(requestAnimationFrame(() => {}));
+                </script>
+                """,
+            url: URL(string: "https://other.test/")!
+        )
+        defer { page.close() }
+        page.visibility.hidden = true
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        func advance() async throws {
+            clock.withLock { $0 += .milliseconds(100) }
+            while try await page.runDueTask(session: session) != nil {}
+        }
+        try await advance()
+        #expect(try await value("log", in: page) == "")
+        for hidden in [false, true, false] {
+            page.updateVisibility(hidden: hidden)
+            try await advance()
+            try await advance()
+        }
+        #expect(try await value("log", in: page) == "visible")
+        let destination = try await open("<p>next")
+        defer { destination.close() }
+        page.unload(session: session, replacingWith: destination)
+        #expect(try await value("log", in: page) == "visible private")
     }
 
     @Test func scrollingEndsOnceItsPositionSettles() async throws {

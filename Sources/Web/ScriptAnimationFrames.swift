@@ -1,7 +1,7 @@
 import JavaScript
 
 /// Each global uses its own performance clock. Only the event loop sleeps,
-/// and an empty callback map requests no rendering opportunities.
+/// and both callbacks and first page reveal can request a rendering opportunity.
 final class ScriptAnimationFrames {
     private struct Request {
         let handle: UInt32
@@ -13,6 +13,7 @@ final class ScriptAnimationFrames {
     private let supported: () -> Bool
     private var lastHandle: UInt32 = 0
     private var pending: [Request] = []
+    private var revealRequested = false
     private var delivering: [Request] = []
     private(set) var nextDeadline: ContinuousClock.Instant?
 
@@ -43,16 +44,22 @@ final class ScriptAnimationFrames {
             try requireOwner()
             pending.removeAll { $0.handle == handle }
             delivering.removeAll { $0.handle == handle }
-            if pending.isEmpty { nextDeadline = nil }
+            if pending.isEmpty && !revealRequested { nextDeadline = nil }
             return .undefined
         }
         context.globalObject["requestAnimationFrame"] = .object(request)
         context.globalObject["cancelAnimationFrame"] = .object(cancel)
     }
 
+    /// Cancelling a script callback must not cancel the document's reveal.
+    func requestPageReveal() {
+        revealRequested = true
+        if nextDeadline == nil { nextDeadline = clock.now() + Self.interval }
+    }
+
     private func schedule(_ callback: JSCallback) -> UInt32 {
         lastHandle &+= 1
-        if pending.isEmpty { nextDeadline = clock.now() + Self.interval }
+        if nextDeadline == nil { nextDeadline = clock.now() + Self.interval }
         pending.append(Request(handle: lastHandle, callback: callback))
         return lastHandle
     }
@@ -60,6 +67,7 @@ final class ScriptAnimationFrames {
     func cancelAll() {
         pending.removeAll()
         delivering.removeAll()
+        revealRequested = false
         nextDeadline = nil
     }
 
@@ -70,6 +78,7 @@ final class ScriptAnimationFrames {
     func run(in context: JSContext, events: EventInterfaces) {
         let instant = clock.now()
         guard let deadline = nextDeadline, deadline <= instant else { return }
+        revealRequested = false
         let timestamp = timestamp(at: instant)
         // Snapshot this opportunity in reverse so each callback can be removed
         // before invocation. Cancellation still sees the rest of the batch.

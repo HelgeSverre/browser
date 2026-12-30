@@ -6,7 +6,9 @@ import JavaScript
 /// `NavigationHistoryEntry`, `NavigationDestination`, `NavigationCurrentEntryChangeEvent`,
 /// `NavigationTransition`, `NavigationActivation`, `NavigationPrecommitController`).
 final class ScriptNavigation {
-    private enum NavigationType: String, Sendable {
+    static func isActivation(_ object: JSObject) -> Bool { object.hostState is ActivationState }
+
+    enum NavigationType: String, Sendable {
         case push
         case replace
         case reload
@@ -14,7 +16,7 @@ final class ScriptNavigation {
     }
 
     private final class EntryState {
-        let entry: NavigationHistory.Entry
+        var entry: NavigationHistory.Entry
         let currentDocumentID: UUID?
 
         init(entry: NavigationHistory.Entry, currentDocumentID: UUID?) {
@@ -321,6 +323,7 @@ final class ScriptNavigation {
     private var hostState: NavigationHostState?
     private var navigationObject: JSObject?
     private var entryPrototype: JSObject?
+    private weak var currentEntryObject: JSObject?
     private var destinationPrototype: JSObject?
     private var navigateEventPrototype: JSObject?
     private var currentEntryChangePrototype: JSObject?
@@ -699,6 +702,22 @@ final class ScriptNavigation {
         }
     }
 
+    /// HTML §7.4. Build both entries in the outgoing realm. A redirect through
+    /// another origin must not expose even the final same-origin URL here.
+    func swapActivation(for destination: Page) throws -> JSValue {
+        guard let bridge, bridge.windowDocument.origin == destination.windowDocument.origin,
+            let target = destination.swapEntry, let current = location.history.current
+        else { return .null }
+        install(in: bridge)
+        guard let activationPrototype else { return .null }
+        let from = try makeEntry(current)
+        let type = destination.swapType
+        let entry = type == .reload ? from : try makeEntry(target)
+        let object = context.makeHostObject(prototype: activationPrototype)
+        object.hostState = ActivationState(from: from, entry: entry, navigationType: type)
+        return .object(object)
+    }
+
     private func makeInitialActivation() throws -> JSObject? {
         guard let current = location.history.current, let activationPrototype else { return nil }
         let entryObject = try makeEntry(current)
@@ -720,8 +739,15 @@ final class ScriptNavigation {
 
     private func makeEntry(_ entry: NavigationHistory.Entry) throws -> JSObject {
         guard let prototype = entryPrototype else { throw JSError.host("Navigation not installed") }
+        let current = location.history.current
+        if entry == current, let cached = currentEntryObject,
+            (cached.hostState as? EntryState)?.entry == entry
+        {
+            return cached
+        }
         let object = context.makeHostObject(prototype: prototype)
-        object.hostState = EntryState(entry: entry, currentDocumentID: location.history.current?.document)
+        object.hostState = EntryState(entry: entry, currentDocumentID: current?.document)
+        if entry == current { currentEntryObject = object }
         return object
     }
 
@@ -788,6 +814,9 @@ final class ScriptNavigation {
         let oldObject = try makeEntry(oldEntry)
         let clone = try cloneState(from: stateValue)
         location.history.updateCurrentNavigationState(clone)
+        if let current = location.history.current, current == oldEntry {
+            (oldObject.hostState as? EntryState)?.entry = current
+        }
         try dispatchCurrentEntryChange(from: oldObject, navigationType: nil)
     }
 

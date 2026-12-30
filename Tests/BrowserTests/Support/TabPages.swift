@@ -114,6 +114,41 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <style>body{margin:0} iframe{display:block;width:120px;height:60px;border:0}</style>
                 <a href="/behind"><iframe src="https://child.test/docs/start"></iframe></a>
                 """
+            case "/leaving":
+                """
+                <script>
+                  sessionStorage.log = "";
+                  onhashchange = () => { sessionStorage.log += "hash "; };
+                  let swap;
+                  onpageswap = e => { swap = e; sessionStorage.log += "swap "; };
+                  addEventListener("pageswap", e => {
+                    const a = e.activation;
+                    if (e === swap && e instanceof PageSwapEvent && e.isTrusted && e.target === window &&
+                        !e.bubbles && !e.cancelable && e.viewTransition === null &&
+                        a instanceof NavigationActivation && a.navigationType === "push" &&
+                        a.from === navigation.currentEntry && a.from.url === location.href &&
+                        a.entry.url === location.origin + "/arriving" && !a.entry.sameDocument &&
+                        a.entry.index === -1) sessionStorage.log += "verified ";
+                  });
+                  onpagehide = () => { sessionStorage.log += "hide "; };
+                </script>
+                """
+            case "/arriving":
+                """
+                <script>
+                  let log = "", reveal;
+                  onpageshow = () => { log += "show "; };
+                  onpagereveal = e => { reveal = e; log += "reveal "; };
+                  addEventListener("pagereveal", e => {
+                    if (e === reveal && e instanceof PageRevealEvent && e.isTrusted && e.target === window &&
+                        !e.bubbles && !e.cancelable && e.viewTransition === null) log += "verified ";
+                  });
+                  requestAnimationFrame(() => {
+                    log += "frame ";
+                    requestAnimationFrame(() => { document.title = sessionStorage.log + "| " + log + "end"; });
+                  });
+                </script>
+                """
             case "/draft":
                 """
                 <title>Draft</title><p>Text</p>

@@ -378,6 +378,8 @@ enum LazyWebAPIs {
         "CommandEvent",
         "WebGLContextEvent",
         "PageTransitionEvent",
+        "PageSwapEvent",
+        "PageRevealEvent",
         "BeforeUnloadEvent",
     ])
     static let cssStyleDeclaration = schema(["CSSStyleDeclaration"])

@@ -1236,7 +1236,7 @@ private actor HeadlessTarget {
         if let oldContext = currentContextID {
             eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
         }
-        page?.unload(session: session)
+        page?.unload(session: session, replacingWith: newPage)
         page?.close()
         page = newPage
         nodeRegistry.reset()

@@ -75,6 +75,9 @@ public final class Page {
     }
 
     package var history: NavigationHistory { location.history }
+    /// Snapshot before the provisional document's scripts can change its history.
+    private(set) var swapEntry: NavigationHistory.Entry?
+    private(set) var swapType: ScriptNavigation.NavigationType = .push
     var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     let scriptingEnabled: Bool
@@ -1173,6 +1176,7 @@ public final class Page {
         var permissionsPolicy: [String] = []
         var policyHeaders: [String] = []
         var referrerHeaders: [String] = []
+        var crossedOrigin = false
         var referrer: String = ""
         var embedderPolicy: String? = nil
 
@@ -1187,6 +1191,7 @@ public final class Page {
                 permissionsPolicy: response.headerValues(for: "Permissions-Policy"),
                 policyHeaders: response.headerValues(for: "Content-Security-Policy"),
                 referrerHeaders: response.headerValues(for: "Referrer-Policy"),
+                crossedOrigin: response.crossedOrigin,
                 referrer: response.referrer ?? "",
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
             )
@@ -1389,6 +1394,10 @@ public final class Page {
         var provisional = options.history
         provisional.commit(response.url, replacing: options.replacing, restoring: options.restoring)
         page.location.history = provisional
+        if let target = options.replacing {
+            page.swapType =
+                !options.restoring ? .replace : target == options.history.current ? .reload : .traverse
+        }
         page.location.restoreScroll()
         if let automation = options.automation { page.applyAutomationOptions(automation) }
         page.forcedLayoutTrace = options.forcedLayoutTrace
@@ -1504,6 +1513,7 @@ public final class Page {
         userStyles = hiding?.styles
         proceduralHiding = hiding.flatMap { ProceduralHiding($0.procedural) }
         documentReferrer = policies.referrer
+        swapEntry = policies.crossedOrigin ? nil : history.current
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
         if !hasWindowMetrics {
@@ -2020,6 +2030,7 @@ public final class Page {
         } else {
             try await runTask(using: bridge, session: session, complete)
         }
+        bridge?.schedulePageReveal()
         startFrameNavigations(using: session)
         if let request = location.takeRequest() { navigation = request }
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }

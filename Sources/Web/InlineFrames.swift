@@ -527,7 +527,7 @@ final class InlineFrameDocument {
         }
         if let prepared, let child = prepared.takePage() {
             if let timing = prepared.timing { parent.scripts?.performance.recordResource(timing) }
-            page.unload(session: session)
+            page.unload(session: session, replacingWith: child)
             // A listener can remove the frame, which leaves the new document without a place.
             guard !closed else {
                 child.close()
