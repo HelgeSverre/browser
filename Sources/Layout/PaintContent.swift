@@ -119,7 +119,8 @@ extension PaintPass {
                 sheet: engine.sheet,
                 viewport: engine.viewport,
                 fonts: engine.fonts,
-                scale: scale
+                scale: scale,
+                timeline: engine.timeline
             )
             : nil
         let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)

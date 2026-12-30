@@ -543,6 +543,8 @@ extension Engine {
                         changedBoxes.append((box, styleParent))
                     }
                 }
+            } else if box.node.showsTextPlaceholder {
+                changedBoxes.append((box, styleParent))
             } else if box.isGenerated || box.pseudoElement != nil || box.node.isElement,
                 let animName = box.cascadedStyle["animation-name"],
                 !animName.isEmpty, animName.lowercased() != "none"

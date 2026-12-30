@@ -142,6 +142,86 @@ struct DocumentTimelineTests {
         #expect(runs.elementsEqual(text(fresh), by: ==))
     }
 
+    @Test func placeholderEffectsFollowTheFieldValueAndDocumentClock() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  @keyframes shade { from { color:red } to { color:lime } }
+                  body { margin:0 }
+                  input, textarea { display:block; width:120px; height:20px; color:blue }
+                  ::placeholder { color:blue; opacity:1 }
+                  .paused::placeholder { animation:shade 4s linear -2s paused both }
+                  textarea.paused::placeholder { animation-delay:-1s }
+                  .fade::placeholder, .jump::placeholder { color:red }
+                  .fade::placeholder { transition:color 2s linear }
+                  .changed .fade::placeholder, .changed .jump::placeholder { color:lime }
+                </style>
+                <input class=paused placeholder=hint value=value>
+                <textarea class=paused placeholder=quarter></textarea>
+                <input class=fade placeholder=fade><input class=jump placeholder=jump>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 180, height: 160)
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: viewport),
+            now: { clock.withLock { $0 } }
+        )
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let layout = page.makeLayout(viewport: viewport)
+        func colors(_ commands: [DrawCommand]) -> [String: Color] {
+            var result = [String: Color]()
+            for command in commands {
+                switch command {
+                case .text(let text, _, let color, _, _): result[text] = color
+                case .group(_, _, let children): result.merge(colors(children)) { _, last in last }
+                default: break
+                }
+            }
+            return result
+        }
+        func color(_ selector: String) throws -> String {
+            try context.evaluate(
+                "getComputedStyle(document.querySelector('\(selector)'), '::placeholder').color"
+            ).description
+        }
+        let first = colors(layout.paint(scroll: 0).displayList.commands)
+        #expect(first["value"] == Color(0, 0, 1, 1))
+        #expect(first["hint"] == nil)
+        #expect(try color("input") == "rgb(0, 0, 255)")
+        #expect(try color("textarea") == "rgb(191, 64, 0)")
+        #expect(first["quarter"] == Color(191.0 / 255, 64.0 / 255, 0, 1))
+        #expect(first["fade"] == Color(1, 0, 0, 1))
+
+        _ = try context.evaluate("document.querySelector('input').value = ''")
+        let current = page.makeLayout(viewport: viewport)
+        let cleared = colors(current.paint(scroll: 0).displayList.commands)
+        let halfway = Color(128.0 / 255, 128.0 / 255, 0, 1)
+        #expect(try color("input") == "rgb(128, 128, 0)")
+        #expect(cleared["hint"] == halfway)
+        #expect(cleared["value"] == nil)
+
+        _ = try context.evaluate("document.body.className = 'changed'")
+        #expect(current.updateAttributeStyles() == .paint)
+        clock.withLock { $0 = start + .seconds(1) }
+        #expect(current.refreshAnimatedStyles() == .paint)
+        let middle = colors(current.paint(scroll: 0).displayList.commands)
+        #expect(try color(".fade") == "rgb(128, 128, 0)")
+        #expect(middle["fade"] == halfway)
+        #expect(middle["jump"] == Color(0, 1, 0, 1))
+        #expect(middle["hint"] == halfway)
+
+        clock.withLock { $0 = start + .seconds(2) }
+        _ = current.refreshAnimatedStyles()
+        #expect(try color(".fade") == "rgb(0, 255, 0)")
+        #expect(colors(current.paint(scroll: 0).displayList.commands)["fade"] == Color(0, 1, 0, 1))
+    }
+
     @Test func opacityChangesStartFromTheLastPresentedStyleAndReverseInFlight() async throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)

@@ -13,7 +13,22 @@ package struct TextControlCaret: Sendable {
     package let rect: CGRect
 }
 
+extension Node {
+    var showsTextPlaceholder: Bool {
+        isTextEntryControl && self["placeholder"]?.isEmpty == false && editingValue.text.isEmpty
+    }
+}
+
 extension Box {
+    func placeholderStyle(in sheet: StyleSheet, inheriting parent: ComputedStyle) -> ComputedStyle {
+        sheet.style(
+            for: sheet.match(node, pseudoElement: "placeholder"),
+            inheriting: parent,
+            containers: childContainers,
+            rootFontSize: rootFontSize
+        )
+    }
+
     var usesTextControl: Bool { node.isTextEntryControl }
     var usesContentFieldSizing: Bool { self["field-sizing"].lowercased() == "content" }
 
@@ -134,14 +149,24 @@ struct TextControlPlaceholderStyle {
     let textShadows: [CastShadow]?
     let textDecoration: TextDecoration?
 
-    init(box: Box, sheet: StyleSheet, viewport: CGSize, fonts: FontBook, scale: Double) {
-        let rules = sheet.match(box.node, pseudoElement: "placeholder")
-        let resolved = sheet.style(
-            for: rules,
-            inheriting: box.style,
-            containers: box.childContainers,
-            rootFontSize: box.rootFontSize
-        )
+    init(
+        box: Box,
+        sheet: StyleSheet,
+        viewport: CGSize,
+        fonts: FontBook,
+        scale: Double,
+        timeline: DocumentTimeline? = nil
+    ) {
+        let base = box.placeholderStyle(in: sheet, inheriting: box.style)
+        let resolved =
+            timeline?.computedStyle(
+                for: box.node,
+                pseudo: "placeholder",
+                base: base,
+                sheet: sheet,
+                inheriting: box.style,
+                containers: box.childContainers
+            ) ?? base
         let color =
             resolved["color"].flatMap { parseColor($0, currentColor: box.color) } ?? Color(0, 0, 0, 1)
         let opacity = normalizedComponent(resolved["opacity"] ?? "") ?? 1
