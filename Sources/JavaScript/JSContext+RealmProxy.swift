@@ -137,11 +137,22 @@ extension JSContext {
         }
         let view = try interpreter.makeProxy(.object(target), .object(handler), isView: true)
         view.foreignReference = reference
+        view.proxy?.accessRealm = access
         return view
     }
 }
 
 extension JSObject {
+    /// Only host views forward internal slots. Keep observable property reads
+    /// and conversions on the view and leave script-created proxies opaque.
+    func checkedViewTarget() throws -> JSObject {
+        guard isProxy, let proxy, let object = proxy.viewed, let access = proxy.accessRealm else {
+            return self
+        }
+        _ = try access()
+        return object
+    }
+
     /// The object of another realm that this one stands for, or the object itself.
     package var resolvingView: JSObject { proxy?.viewed ?? self }
 }

@@ -13,6 +13,8 @@ final class JSProxy {
     let isView: Bool
     /// What a view holds in another realm.
     var foreign: JSForeignReference?
+    /// The embedder checks that the viewed realm is still accessible.
+    var accessRealm: (() throws -> JSContext)?
     /// Cached own-data trap slots on `handler`, keyed by `handler.shapeID` (0 = uncached).
     var getTrapShape: UInt32 = 0
     var getTrapSlot: UInt32 = 0

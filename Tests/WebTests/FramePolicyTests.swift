@@ -1040,17 +1040,20 @@ struct FramePolicyTests {
             html: """
                 <title>start</title><iframe \(sandbox) src=/one></iframe><script>
                 const frame = document.querySelector("iframe");
-                let saved, originalArray;
+                let saved, originalArray, raw;
                 frame.onload = async () => {
                   if (!saved) {
                     saved = frame.contentWindow.fetch;
                     originalArray = frame.contentWindow.Array;
+                    raw = frame.contentWindow.JSON.rawJSON("1");
                     frame.src = "/two";
                     return;
                   }
                   if (frame.getAttribute("src") === "/two") {
                     if (saved === frame.contentWindow.fetch) return;
                     try { originalArray.isArray([]); }
+                    catch (e) { document.title += ':' + e.name; }
+                    try { JSON.isRawJSON(raw); }
                     catch (e) { document.title += ':' + e.name; }
                     try { await saved("/stale"); }
                     catch { document.title += ":stale"; }
@@ -1067,7 +1070,7 @@ struct FramePolicyTests {
         defer { page.close() }
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(page.title == "start:SecurityError:stale:SecurityError")
+        #expect(page.title == "start:SecurityError:SecurityError:stale:SecurityError")
         #expect(
             FramePolicyProtocol.requests.withLock { $0 } == [
                 "embedder.example.test/one", "embedder.example.test/two", "child.example.test/next",
@@ -1448,10 +1451,17 @@ struct FramePolicyTests {
                   const item = w.item;
                   item.add(3);
                   const list = run("[item, input]");
+                  const raw = w.JSON.rawJSON("1.00");
+                  const boxed = run("Object.assign(new Number(2), { valueOf() { return 4; } })");
                   let thrown;
                   try { run("throw input"); } catch (e) { thrown = e; }
                   const checks = {
                     lexical: run("typeof privateValue") === "undefined",
+                    raw: JSON.isRawJSON(raw) && JSON.stringify(raw) === "1.00" &&
+                      !JSON.isRawJSON(new Proxy(raw, {})) && !JSON.isRawJSON(run("new Proxy(JSON.rawJSON('1'), {})")),
+                    boxed: JSON.stringify([boxed, new w.Boolean(false), new w.String("s")]) === '[4,false,"s"]',
+                    options: JSON.stringify({a: 1, b: 2}, [new w.String("a")], new w.Number(1)) ===
+                      '{\\n "a": 1\\n}',
                     getter: w.item.count === 5 && w.answer === 42,
                     identity: item === run("item") && run === w.eval && w.eval(marker) === marker,
                     globals: run("window") === w && run("document") === f.contentDocument,

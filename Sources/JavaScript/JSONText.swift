@@ -678,11 +678,14 @@ struct JSONWriter: ~Copyable {
         switch value {
         case .undefined, .symbol: return nil
         case .object(let object):
-            switch object.kind {
+            let target = try object.checkedViewTarget()
+            switch target.kind {
             case .number: return .number(try interpreter.toNumber(value))
             case .string: return .string(try interpreter.toJSString(value))
-            case .boolean, .bigInt: return object.primitive ?? value
-            default: return object.isCallable ? nil : value
+            case .boolean, .bigInt: return target.primitive ?? value
+            default:
+                if target !== object, target.extra?.isRawJSON == true { return .object(target) }
+                return object.isCallable ? nil : value
             }
         default: return value
         }
