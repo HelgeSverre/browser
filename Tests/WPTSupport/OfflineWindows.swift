@@ -171,7 +171,7 @@ package final class OfflineWindows {
     private enum DriverAction: Decodable {
         case rejected
         case click(x: Double, y: Double, scroll: Double)
-        case keys(text: String)
+        case keys(text: String, arrowDown: Bool)
     }
 
     /// Run one queued action between document tasks, through the same input path as automation.
@@ -217,9 +217,9 @@ package final class OfflineWindows {
                     if phase == .move { break }
                 }
             }
-        case .keys(let text):
+        case .keys(let text, let arrowDown):
             do {
-                navigation = try await sendKeys(text, on: page)
+                navigation = try await sendKeys(text, arrowDown: arrowDown, on: page)
             } catch is NotEditable {
                 _ = try await evaluate("window.test_driver_internal.rejectInput()")
                 return .performed(nil)
@@ -231,7 +231,8 @@ package final class OfflineWindows {
 
     private struct NotEditable: Error {}
 
-    private func sendKeys(_ text: String, on page: Page) async throws -> DocumentNavigation? {
+    private func sendKeys(_ text: String, arrowDown: Bool, on page: Page) async throws -> DocumentNavigation?
+    {
         var navigation: DocumentNavigation?
         let target = try await page.automationEvaluate(
             expression: "window.test_driver_internal.inputTarget()",
@@ -244,11 +245,13 @@ package final class OfflineWindows {
         guard let field = page.automationNode(forObjectId: id) else {
             throw WebAutomationError.evaluationFailed("Expected an element for keyboard input")
         }
-        func editable() -> Bool {
-            field.isConnected && !field.isDisabledFormControl && field["readonly"] == nil
+        func eligible() -> Bool {
+            guard field.isConnected, !field.isDisabledFormControl else { return false }
+            if arrowDown { return field.isDropDownSelect || field.isListBox }
+            return field["readonly"] == nil
                 && (field.isTextEntryControl || (field.tag == "input" && field.inputType == "number"))
         }
-        guard editable() else {
+        guard eligible() else {
             throw NotEditable()
         }
         if page.automationFocusedNode !== field {
@@ -257,16 +260,17 @@ package final class OfflineWindows {
         for character in text {
             if navigation != nil { break }
             try Task.checkCancellation()
-            guard editable(), page.automationFocusedNode === field else {
+            guard eligible(), page.automationFocusedNode === field else {
                 throw NotEditable()
             }
-            let key = String(character)
+            let key = arrowDown ? "ArrowDown" : String(character)
             for kind in [AutomationKeyKind.keyDown, .keyUp] {
                 let update = try await page.automationDispatchKey(
                     kind: kind,
                     key: key,
                     code: "",
-                    text: kind == .keyDown ? key : "",
+                    text: kind == .keyDown && !arrowDown ? key : "",
+                    windowsVirtualKeyCode: arrowDown ? 40 : 0,
                     session: session
                 )
                 if let request = update?.navigation { navigation = request }
