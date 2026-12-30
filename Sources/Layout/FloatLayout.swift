@@ -166,6 +166,9 @@ extension Engine {
         )
         let ownClamp = inherited == nil ? LegacyFlexbox(box.style)?.lineClamp.map(LineClamp.init) : nil
         let context = inherited ?? FloatContext(width: width, clamp: ownClamp)
+        // Padding belongs to its block. An annotation in a descendant
+        // must not borrow it across the start of that block's content.
+        if hasRuby, box.padding.top > 0 || box.border.top > 0 { context.clearLastLine() }
         let outerFloats = context.count
         let clamp = context.clamp
         /// Where the last line that shows ends, and where the lines after it do.
@@ -233,9 +236,6 @@ extension Engine {
             let firstSource = box.textSources.count
             let firstFloat = context.count
             let floats = hasInlineFloat || context.bottom > top ? context : nil
-            // The first line's annotations can use the padding and any adjoining
-            // margin before this block, but cannot cross a border.
-            let marginAbove = (parent?.joined ?? parent)?.start.value ?? 0
             let lineHeight =
                 hasInlineContent
                 ? inline(
@@ -245,7 +245,7 @@ extension Engine {
                     width: width,
                     floats: floats,
                     startsBlock: isFirstLine,
-                    spaceAbove: box.padding.top + (box.border.top == 0 ? max(0, marginAbove) : 0),
+                    spaceAbove: context.spaceAboveFirstLine(in: box),
                     clamp: clamp,
                     firstLine: isFirstLine ? activeFirstLine : nil,
                     lines: &lines
@@ -268,6 +268,7 @@ extension Engine {
                 hasInFlowBox = true
                 endsWithClearance = false
                 y = top + lineHeight
+                if hasRuby { context.recordLastLine(in: box, bottom: y) }
                 if let clamp, !passedClamp, clamp.isReached {
                     contentBottom = y
                     y = clamp.bottom
@@ -387,6 +388,9 @@ extension Engine {
             adjoining = joinsStart ? AdjoiningMargins() : placement.start
             let hasClearance = top > y + adjoining.value
             child.frame.origin = origin
+            if hasRuby, child.establishesFormattingContext || child.border.vertical != 0 {
+                context.clearLastLine()
+            }
             if !hasClearance, child.frame.height == 0, child.displayKind == .block,
                 child.lines.isEmpty, !child.establishesFormattingContext
             {
@@ -509,6 +513,7 @@ extension Engine {
             var records: [FloatRecord] = []
             var bottom = -Double.infinity
             var latestTop = -Double.infinity
+            var lastLine: (box: Box, bottom: Double, localBottom: Double)?
             let clamp: LineClamp?
 
             init(clamp: LineClamp?) { self.clamp = clamp }
@@ -573,6 +578,33 @@ extension Engine {
                 storage: storage,
                 usesShapeExclusion: usesShapeExclusion
             )
+        }
+
+        // Plain blocks share line clearance in the same formatting context.
+        // Keep the position in context coordinates so an empty block between
+        // lines adds space without replacing the previous line.
+        func recordLastLine(in box: Box, bottom: Double) {
+            storage.lastLine = (box, origin.y + bottom, bottom)
+        }
+
+        func clearLastLine() { storage.lastLine = nil }
+
+        func spaceAboveFirstLine(in box: Box) -> Double {
+            guard box.border.top == 0 else { return box.padding.top }
+            let margin = max(0, edge?.start.value ?? 0)
+            guard let previous = storage.lastLine else { return box.padding.top + margin }
+            var gap = origin.y - previous.bottom
+            // Count spare leading only when the final baseline accounts for
+            // the line's full height. An under annotation can occupy the rest.
+            if let baseline = previous.box.textBaseline(last: true) {
+                let height = previous.box.lineHeight
+                let descent = height - previous.box.fontMetrics.baseline(lineHeight: height)
+                let remaining = previous.localBottom - baseline
+                if remaining <= descent {
+                    gap += max(0, remaining - RubyLayout.EmBox(previous.box).below)
+                }
+            }
+            return max(0, gap)
         }
 
         /// The space between the floats at a line, or only between those before the given index.

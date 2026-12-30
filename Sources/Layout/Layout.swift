@@ -707,6 +707,7 @@ final class Box {
         let (resolvedDisplay, resolvedListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
         display = resolvedDisplay
         _displayKind = Display(resolvedDisplay)
+        if _displayKind == .ruby { engine.hasRuby = true }
         isListItem = resolvedListItem
         let resolvedPositioning: Positioning
         switch style.positionValue {
@@ -1670,6 +1671,7 @@ final class Engine {
     var hasFixedBoxes = false
     var hasAbsoluteBoxes = false
     var hasStickyBoxes = false
+    var hasRuby = false
     var hasAutoContentVisibility = false
     var lastRememberedSizes: [ObjectIdentifier: CGSize] = [:]
     var autoSkippedNodes: [ObjectIdentifier: Bool] = [:]
@@ -1943,6 +1945,7 @@ final class Engine {
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
             hasStickyBoxes = false
+            hasRuby = false
             hasAutoContentVisibility = false
             hasPositionedBoxes = false
         }
