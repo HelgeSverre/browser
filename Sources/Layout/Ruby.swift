@@ -17,7 +17,7 @@ struct RubyPositionedRun {
     let box: Box
     let text: String
     let xOffset: Double
-    let extraLetterSpacing: Double
+    let spacing: TextSpacing
 }
 
 /// A horizontal slot of runs positioned within an atomic ruby layout box.
@@ -735,13 +735,14 @@ enum RubyLayout {
 
     // MARK: - Horizontal Alignment & Run Measurement
 
-    /// Positions `runs` inside a ruby slot of `totalWidth` according to CSS Ruby 1 §4.2.
+    /// Positions `runs` inside a ruby slot of `totalWidth` according to CSS Ruby 1 §4.3.
     static func positionedRuns(
         _ runs: [RubyRun],
         totalWidth: Double,
         runsWidth: Double,
         align: RubyAlign,
-        engine: Engine
+        insetLimit: Double,
+        measure: (InlineItem) -> Double
     ) -> [RubyPositionedRun] {
         guard !runs.isEmpty else { return [] }
         let extra = totalWidth - runsWidth
@@ -754,60 +755,36 @@ enum RubyLayout {
         case .center:
             return sequentialRuns(runs, startOffset: extra / 2)
         case .spaceBetween, .spaceAround:
-            let count = runs.reduce(0) { $0 + $1.text.count }
-            guard count > 0 else { return [] }
-            if count == 1 {
-                return sequentialRuns(runs, startOffset: align == .spaceAround ? extra / 2 : 0)
-            }
-            var clusters: [(box: Box, text: String, width: Double)] = []
-            clusters.reserveCapacity(count)
-            for run in runs {
-                for ch in run.text {
-                    let text = String(ch)
-                    let width = engine.textWidth(text, box: run.box, spacing: run.box.spacing)
-                    clusters.append((run.box, text, width))
-                }
-            }
-            let clusterTotal = clusters.reduce(0.0) { $0 + $1.width }
-            let free = max(0, totalWidth - clusterTotal)
-            guard free.isFinite, free > 0 else {
-                return sequentialRuns(runs, startOffset: 0)
-            }
-            let step: Double
-            let leading: Double
-            if align == .spaceBetween {
-                step = free / Double(count - 1)
-                leading = 0
-            } else {
-                step = free / Double(count)
-                leading = step / 2
-            }
-            // Keep a single styled run intact via tracking so display-list runs stay unsplit.
-            if runs.count == 1 {
-                return [
-                    RubyPositionedRun(
-                        box: runs[0].box,
-                        text: runs[0].text,
-                        xOffset: leading,
-                        extraLetterSpacing: step
-                    )
-                ]
-            }
-            var positioned: [RubyPositionedRun] = []
-            positioned.reserveCapacity(clusters.count)
-            var cursor = leading
-            for cluster in clusters {
-                positioned.append(
-                    RubyPositionedRun(
-                        box: cluster.box,
-                        text: cluster.text,
-                        xOffset: cursor,
-                        extraLetterSpacing: 0
+            // Ruby uses normal text justification, including across style
+            // boundaries. If there is nowhere to expand, center the whole text.
+            let items = runs.map { run in
+                InlineItem.text(
+                    InlineTextRun(
+                        text: run.text,
+                        kind: .word,
+                        box: run.box,
+                        context: nil,
+                        spacing: run.box.spacing,
+                        advanceWidth: run.width
                     )
                 )
-                cursor += cluster.width + step
             }
-            return positioned
+            let justification = LineAlignment(runs[0].box).justification
+            guard
+                let spread = justification.distribute(
+                    extra,
+                    over: items,
+                    maxInset: align == .spaceAround ? insetLimit : 0,
+                    measure: measure
+                )
+            else { return sequentialRuns(runs, startOffset: extra / 2) }
+
+            var cursor = spread.inset
+            return spread.items.compactMap { item in
+                guard case .text(let run) = item else { return nil }
+                defer { cursor += measure(item) }
+                return RubyPositionedRun(box: run.box, text: run.text, xOffset: cursor, spacing: run.spacing)
+            }
         }
     }
 
@@ -817,7 +794,7 @@ enum RubyLayout {
         var cursor = startOffset
         for run in runs where !run.text.isEmpty {
             positioned.append(
-                RubyPositionedRun(box: run.box, text: run.text, xOffset: cursor, extraLetterSpacing: 0)
+                RubyPositionedRun(box: run.box, text: run.text, xOffset: cursor, spacing: run.box.spacing)
             )
             cursor += run.width
         }

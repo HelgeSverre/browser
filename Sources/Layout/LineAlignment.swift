@@ -116,9 +116,12 @@ extension LineAlignment.Justification {
     /// Spread the room over the text of a line. Each character with room after it gets the
     /// room as letter spacing, so everything that measures or paints the text sees it.
     /// Returns nil for a line without a place for it.
-    func distribute(_ room: Double, over items: [InlineItem], measure: (InlineItem) -> Double)
-        -> [InlineItem]?
-    {
+    func distribute(
+        _ room: Double,
+        over items: [InlineItem],
+        maxInset: Double = 0,
+        measure: (InlineItem) -> Double
+    ) -> (items: [InlineItem], inset: Double)? {
         guard self != .none, room > 0,
             let last = items.lastIndex(where: { !$0.isEdge && !$0.isPreservedSpace })
         else { return nil }
@@ -177,12 +180,15 @@ extension LineAlignment.Justification {
         }
         let count = segments.reduce(0) { $0 + $1.count }
         guard count > 0, room > 0 else { return nil }
-        let share = room / Double(count)
-        return result.map { item, segment in
+        // Space-around reserves one extra share split between the two ends.
+        let inset = maxInset > 0 ? min(maxInset, room / (2 * Double(count + 1))) : 0
+        let share = (room - 2 * inset) / Double(count)
+        let items = result.map { item, segment in
             guard let segment else { return item }
             let (run, width, count) = segments[segment]
             return .text(run.spaced(by: share, advanceWidth: width + share * Double(count)))
         }
+        return (items, inset)
     }
 }
 

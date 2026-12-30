@@ -2278,6 +2278,8 @@ private struct InlineLineAccumulator {
                                 totalWidth: slot.slotWidth,
                                 runsWidth: slot.runsWidth,
                                 align: slot.align,
+                                // Leave at most one full-width annotation character at either edge.
+                                insetLimit: annotation?.fontSize ?? slot.runs.first?.box.fontSize ?? 0,
                                 startX: start,
                                 baseline: baseline,
                                 owner: annotation?.node ?? owner
@@ -2639,7 +2641,7 @@ private struct InlineLineAccumulator {
         guard
             let spread = alignment.justification.distribute(room, over: items, measure: { measure($0) })
         else { return }
-        items = spread
+        items = spread.items
         used += room
     }
 
@@ -2804,6 +2806,7 @@ private struct InlineLineAccumulator {
         totalWidth: Double,
         runsWidth: Double,
         align: RubyAlign,
+        insetLimit: Double = .infinity,
         startX: Double,
         baseline: Double,
         owner: DOM.Node?
@@ -2813,18 +2816,12 @@ private struct InlineLineAccumulator {
             totalWidth: totalWidth,
             runsWidth: runsWidth,
             align: align,
-            engine: engine
+            insetLimit: insetLimit,
+            measure: measure
         )
         for run in positioned where !run.text.isEmpty {
             let box = run.box
-            let baseSpacing = box.spacing
-            let spacing =
-                run.extraLetterSpacing == 0
-                ? baseSpacing
-                : TextSpacing(
-                    letter: baseSpacing.letter + run.extraLetterSpacing,
-                    word: baseSpacing.word
-                )
+            let spacing = run.spacing
             let visible = !box.isHidden
             let curX = startX + run.xOffset
             _ = engine.textWidth(run.text, box: box, spacing: spacing) { piece, font, offset, runWidth in
