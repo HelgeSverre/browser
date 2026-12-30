@@ -1409,6 +1409,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             entries.append((identifier, .object(entry)))
         }
         entries.append(contentsOf: try audioInboundStatistics(in: context))
+        entries.append(contentsOf: try videoStatistics(in: context))
         return ScriptRTCStatsReport(entries: entries)
     }
 
@@ -1599,6 +1600,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
                 continue
             }
+            let remoteSSRC = remoteSection.ssrcAttributes.first?.ssrc
+            transceiver.configureVideoStatistics(sending: direction.sends, remoteSSRC: remoteSSRC)
             let sequence = mediaSequenceNumbers[mid] ?? UInt16.random(in: .min ... .max)
             mediaSequenceNumbers[mid] = sequence
             media.append(
@@ -1609,7 +1612,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                         codecs: formats.payloads,
                         rtcpMux: localSection.rtcpMux && remoteSection.rtcpMux,
                         localSSRC: transceiver.localSSRC,
-                        remoteSSRC: remoteSection.ssrcAttributes.first?.ssrc
+                        remoteSSRC: remoteSSRC
                     ),
                     codec: codec,
                     initialSequenceNumber: sequence
@@ -1619,7 +1622,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 mid: mid,
                 codec: codec,
                 localSSRC: transceiver.localSSRC,
-                remoteSSRC: remoteSection.ssrcAttributes.first?.ssrc,
+                remoteSSRC: remoteSSRC,
                 sender: transceiver.sender,
                 receiver: transceiver.receiver,
                 sends: direction.sends,

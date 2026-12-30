@@ -16,6 +16,8 @@ final class ScriptRTCMediaBridge {
         let localSSRC: UInt32
         let remoteSSRC: UInt32?
         let receiverID: ObjectIdentifier?
+        let outboundVideo: ScriptRTCVideoStatistics?
+        let inboundVideo: ScriptRTCVideoStatistics?
 
         // Each stream has its own serial decoder. Video reconstruction must
         // never block the document thread, the encoder, or audio playback.
@@ -32,13 +34,17 @@ final class ScriptRTCMediaBridge {
             remoteSSRC: UInt32?,
             transport: PeerTransport,
             inboundSink: ScriptMediaIncomingFrameSink?,
-            receiverID: ObjectIdentifier?
+            receiverID: ObjectIdentifier?,
+            outboundVideo: ScriptRTCVideoStatistics?,
+            inboundVideo: ScriptRTCVideoStatistics?
         ) {
             self.mid = mid
             self.codec = codec
             self.transport = transport
             self.inboundSink = inboundSink
             self.receiverID = receiverID
+            self.outboundVideo = outboundVideo
+            self.inboundVideo = inboundVideo
             self.localSSRC = localSSRC
             self.remoteSSRC = remoteSSRC
         }
@@ -70,6 +76,7 @@ final class ScriptRTCMediaBridge {
 
         private func decode(_ frame: RTPFrame) {
             let format = frame.receivedCodec ?? codec
+            inboundVideo?.receiveUnit(isVP8: format.isVP8)
             if receivedCodec != format {
                 receivedCodec = format
                 decoder = nil
@@ -108,6 +115,7 @@ final class ScriptRTCMediaBridge {
                 h264Assembler = assembler
                 for event in events {
                     guard case .accessUnit(let accessUnit) = event else { continue }
+                    inboundVideo?.receivePicture(accessUnit)
                     if decoder == nil, let parameters = assembler.parameterSets {
                         decoder = try RTCTrackDecoder(h264ParameterSets: parameters)
                     }
@@ -133,12 +141,15 @@ final class ScriptRTCMediaBridge {
         }
 
         private func deliver(_ frame: RTCEncodedTrackFrame) throws {
-            try decoder?.decode(frame) { [weak sink = inboundSink] result in
-                if case .success(let raw) = result { sink?.deliver(raw) }
+            try decoder?.decode(frame) { [weak sink = inboundSink, inboundVideo] result in
+                guard case .success(let raw) = result else { return }
+                if case .video = raw { inboundVideo?.decoded() }
+                sink?.deliver(raw)
             }
         }
 
         private func send(_ encoded: RTCEncodedTrackFrame) {
+            outboundVideo?.encoded()
             switch encoded {
             case .audio(let frame):
                 transport.submit(
@@ -266,7 +277,9 @@ final class ScriptRTCMediaBridge {
             remoteSSRC: remoteSSRC,
             transport: transport,
             inboundSink: sink,
-            receiverID: receiverID
+            receiverID: receiverID,
+            outboundVideo: sends ? sender.transceiver?.outboundVideo : nil,
+            inboundVideo: receives ? sender.transceiver?.inboundVideo : nil
         )
         endpoints[mid] = endpoint
         if let previous = outgoingTracks.removeValue(forKey: mid) {
