@@ -22,7 +22,7 @@ package enum PNGDecoder {
     // reduced mip buffer without materializing a full-resolution RGBA image.
     private struct WeakProviderEntry {
         weak var image: CGImage?
-        let provider: LazyPNGProvider
+        weak var provider: LazyPNGProvider?
     }
 
     private static let registryLock = NSLock()
@@ -33,7 +33,7 @@ package enum PNGDecoder {
         registryLock.lock()
         defer { registryLock.unlock() }
         if lazyRegistry.count >= 64 {
-            lazyRegistry = lazyRegistry.filter { $0.value.image != nil }
+            lazyRegistry = lazyRegistry.filter { $0.value.image != nil && $0.value.provider != nil }
         }
         lazyRegistry[key] = WeakProviderEntry(image: image, provider: provider)
     }
@@ -43,11 +43,11 @@ package enum PNGDecoder {
         registryLock.lock()
         defer { registryLock.unlock() }
         guard let entry = lazyRegistry[key] else { return nil }
-        guard entry.image === image else {
+        guard entry.image === image, let provider = entry.provider else {
             lazyRegistry.removeValue(forKey: key)
             return nil
         }
-        return entry.provider
+        return provider
     }
 
     /// Decode a supported 8-bit non-interlaced sRGB PNG into a `DecodedImage`.
