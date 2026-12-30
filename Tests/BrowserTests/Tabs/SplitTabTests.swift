@@ -65,6 +65,30 @@ extension ViewportTests {
         #expect(window.tabMenu(for: tabs[1].id).item(withTitle: "Split Below") == nil)
     }
 
+    @Test func splitWithCurrentTabRequiresTheSameTwoEligibleTabsWhenChosen() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try windowForSplits(withTabs: 3, in: browser)
+        let title = "Split with Current Tab"
+        #expect(window.tabMenu(for: tabs[0].id).item(withTitle: title) == nil)
+        let menu = window.tabMenu(for: tabs[2].id)
+        let item = try #require(menu.item(withTitle: title))
+        #expect(window.validateMenuItem(item))
+
+        // An open menu must not pair the clicked tab with a newly selected page.
+        window.select(tabs[1])
+        #expect(!window.validateMenuItem(item))
+        menu.performActionForItem(at: menu.index(of: item))
+        #expect(window.strip.splits.isEmpty)
+
+        window.select(tabs[0])
+        window.update { $0.pin(tabs[2].id) }
+        #expect(!window.validateMenuItem(item))
+        #expect(window.tabMenu(for: tabs[2].id).item(withTitle: title) == nil)
+        window.select(tabs[2])
+        #expect(window.tabMenu(for: tabs[0].id).item(withTitle: title) == nil)
+    }
+
     @Test func focusMovesBetweenThePagesOfASplitWithoutHidingEitherOrMixingTheirAddresses() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
