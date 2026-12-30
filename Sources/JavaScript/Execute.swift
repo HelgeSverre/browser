@@ -77,11 +77,15 @@ extension JSInterpreter {
                                 code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
                                 code.tier2Feedback?.tier2Disabled != true
                             {
+                                let effectiveTier2 = JSInterpreter.tier2Threshold(
+                                    base: tier2Threshold,
+                                    wordCount: code.wordCount
+                                )
                                 let nextCount =
-                                    code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
+                                    code.callCount < effectiveTier2 ? code.callCount &+ 1 : code.callCount
                                 code.callCount = nextCount
-                                if nextCount >= tier2Threshold
-                                    || (code.jitFastTicks >= max(UInt32(1), tier2Threshold >> 6))
+                                if nextCount >= effectiveTier2
+                                    || (code.jitFastTicks >= max(UInt32(1), effectiveTier2 >> 6))
                                 {
                                     return true
                                 }
@@ -112,9 +116,36 @@ extension JSInterpreter {
                                 return false
                             }
                         }
-                        let count = code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
-                        code.callCount = count
-                        if count >= tier2Threshold { return true }
+                        let effectiveTier2 = JSInterpreter.tier2Threshold(
+                            base: tier2Threshold,
+                            wordCount: code.wordCount
+                        )
+                        let tickThreshold = max(UInt32(1), effectiveTier2 >> 6)
+                        if code.callCount == UInt32.max {
+                            let info = Tier2Codegen.staticProfileInfo(code)
+                            if !info.eligible {
+                                code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+                                return false
+                            }
+                            let fb = code.ensureTier2Feedback()
+                            fb.cachedMayBeEligible = true
+                            fb.cachedLoopCount = info.loopCount
+                            let postDeoptThreshold = max(UInt32(1), effectiveTier2 >> 1)
+                            let next =
+                                fb.deoptedCallCount < postDeoptThreshold
+                                ? fb.deoptedCallCount &+ 1 : fb.deoptedCallCount
+                            fb.deoptedCallCount = next
+                            if next >= postDeoptThreshold || code.jitFastTicks >= tickThreshold {
+                                return true
+                            }
+                        } else {
+                            let count =
+                                code.callCount < effectiveTier2 ? code.callCount &+ 1 : code.callCount
+                            code.callCount = count
+                            if count >= effectiveTier2 || code.jitFastTicks >= tickThreshold {
+                                return true
+                            }
+                        }
                     }
                     return false
                 }
@@ -649,12 +680,25 @@ private func executeJITLoop(
                     else {
                         return .none
                     }
-                    let tickThreshold = max(UInt32(1), tier2Threshold >> 6)
+                    let effectiveTier2 = JSInterpreter.tier2Threshold(
+                        base: tier2Threshold,
+                        wordCount: code.wordCount
+                    )
+                    let tickThreshold = max(UInt32(1), effectiveTier2 >> 6)
                     let samples = code.tier2Feedback?.profileSamples ?? 0
                     if atEntry {
-                        let nextCount = code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
-                        code.callCount = nextCount
-                        let hot = nextCount >= tier2Threshold || code.jitFastTicks >= tickThreshold
+                        let hot: Bool
+                        if code.callCount == UInt32.max {
+                            let postDeoptThreshold = max(UInt32(1), effectiveTier2 >> 1)
+                            hot =
+                                (code.tier2Feedback?.deoptedCallCount ?? 0) >= postDeoptThreshold
+                                || code.jitFastTicks >= tickThreshold
+                        } else {
+                            let nextCount =
+                                code.callCount < effectiveTier2 ? code.callCount &+ 1 : code.callCount
+                            code.callCount = nextCount
+                            hot = nextCount >= effectiveTier2 || code.jitFastTicks >= tickThreshold
+                        }
                         if hot {
                             let info = Tier2Codegen.staticProfileInfo(code)
                             if !info.eligible {
@@ -1054,9 +1098,13 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
                 code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
                 code.tier2Feedback?.tier2Disabled != true
             {
+                let effectiveTier2 = JSInterpreter.tier2Threshold(
+                    base: tier2Threshold,
+                    wordCount: code.wordCount
+                )
                 let ticks = code.jitFastTicks &+ 1
                 code.jitFastTicks = ticks
-                if ticks >= max(UInt32(1), tier2Threshold >> 6) {
+                if ticks >= max(UInt32(1), effectiveTier2 >> 6) {
                     let info = Tier2Codegen.staticProfileInfo(code)
                     if !info.eligible {
                         code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount

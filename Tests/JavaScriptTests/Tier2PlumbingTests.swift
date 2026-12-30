@@ -314,6 +314,20 @@ struct Tier2PlumbingTests {
         #expect(t4096 > t2048)
         #expect(t16384 > t4096)
         #expect(JSInterpreter.baselineThreshold(base: 256, wordCount: 1_000_000_000) == UInt32.max - 1)
+
+        // Tier-2 threshold scaling keeps `defaultTier2Threshold` (512) for small/medium functions
+        // and scales smoothly for larger functions without overflow.
+        #expect(JSInterpreter.tier2Threshold(base: .max, wordCount: 1500) == .max)
+        #expect(JSInterpreter.tier2Threshold(base: 1, wordCount: 1500) == 1)
+        #expect(JSInterpreter.tier2Threshold(base: 512, wordCount: 64) == 512)
+        #expect(JSInterpreter.tier2Threshold(base: 512, wordCount: 512) == 512)
+        let t2_768 = JSInterpreter.tier2Threshold(base: 512, wordCount: 768)
+        let t2_1024 = JSInterpreter.tier2Threshold(base: 512, wordCount: 1024)
+        let t2_1500 = JSInterpreter.tier2Threshold(base: 512, wordCount: 1500)
+        #expect(t2_768 == 768)
+        #expect(t2_1024 == 1024)
+        #expect(t2_1500 > t2_1024)
+        #expect(JSInterpreter.tier2Threshold(base: 512, wordCount: 5_000_000_000) == UInt32.max - 1)
     }
 
     @Test("JSJITOffsets and JSJITDeoptSaveArea byte offsets match live memory")
