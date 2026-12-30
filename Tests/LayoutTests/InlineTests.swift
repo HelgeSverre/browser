@@ -2549,9 +2549,22 @@ struct InlineTests {
         #expect(note.origin.y < base.origin.y)
         #expect(base.origin.y == pre.origin.y)
         #expect(post.origin.y == pre.origin.y)
-        // Line height expands above by <rt>'s line height (8px) relative to plain text.
-        #expect(abs((base.origin.y - plainBase.origin.y) - 8) < 0.01)
-        #expect(abs((overNext.origin.y - plainNext.origin.y) - 8) < 0.01)
+        // An over annotation consumes spare leading and available space above
+        // the line. A line at the top of the page must reserve the rest.
+        #expect(abs(base.origin.y - plainBase.origin.y - 7) < 0.01)
+        #expect(abs(overNext.origin.y - plainNext.origin.y - 7) < 0.01)
+        for (gap, lineHeight) in [(12, 20), (0, 40)] {
+            let style = "font:16px/\(lineHeight)px Menlo"
+            let before = "<div style='margin-bottom:\(gap)px'>First</div><p style='margin:0'>"
+            let after = "</p><p style='margin:0'>Last</p>"
+            let pair = render(before + "<ruby>AB<rt>cd</rt></ruby>" + after, style: style)
+            let control = render(before + "AB" + after, style: style)
+            for text in ["AB", "Last"] {
+                let actual = try #require(pair.runs.first { $0.text == text })
+                let expected = try #require(control.runs.first { $0.text == text })
+                #expect(actual.origin.y == expected.origin.y)
+            }
+        }
 
         // CSS display roles on neutral elements produce the same base and annotation metrics.
         let explicit = render(
@@ -2584,7 +2597,7 @@ struct InlineTests {
         let baseRect = try #require(boxes[ObjectIdentifier(roles[0])]?.rects.first)
         let annotation = try #require(boxes[ObjectIdentifier(roles[1])]?.rects.first)
         #expect(baseRect.width > 0 && annotation.width > 0)
-        #expect(annotation.midY < baseRect.minY)
+        #expect(abs(baseRect.minY - annotation.minY - 7) < 0.01)
         #expect(abs(annotation.midX - baseRect.midX) < 0.1)
 
         let overridden = render(

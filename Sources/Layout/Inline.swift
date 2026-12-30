@@ -15,6 +15,7 @@ extension Engine {
         width: Double,
         floats: FloatContext? = nil,
         startsBlock: Bool = true,
+        spaceAbove: Double = 0,
         clamp: LineClamp? = nil,
         firstLine: FirstLineStyle? = nil,
         lines: inout InlineLines?
@@ -132,6 +133,7 @@ extension Engine {
             firstLetterBoxID: firstLetterInlineID
         )
         output.lines = lines
+        output.spaceAbove = spaceAbove
         var collapsingSpace = true
 
         func startsWithPreservedSpace(_ content: ArraySlice<InlineContent>) -> Bool {
@@ -884,6 +886,7 @@ private struct InlineLineAccumulator {
     }
 
     var cursor: Double
+    var spaceAbove = 0.0
     private let startY: Double
     private let textBoxTrim: TextBoxTrim?
     private var isFirstLine: Bool
@@ -2695,7 +2698,14 @@ private struct InlineLineAccumulator {
                 let raise = alignment.isEmpty ? 0 : box.length(alignment, box.lineHeight) ?? 0
                 top = parentPosition.baseline - baseline - raise
             }
-            group.include(top: top, height: height)
+            // Keep the base aligned with its siblings. Only the part of the
+            // annotation outside the available leading needs extra line space.
+            var extraAscent = 0.0
+            if atomic, let pair = rubyPairs[id], pair.extraAscent > 0 {
+                let leading = max(0, rootBox.lineHeight - strut - rootBox.fontMetrics.descent)
+                extraAscent = max(0, pair.extraAscent - (isFirstLine ? spaceAbove : leading))
+            }
+            group.include(top: top - extraAscent, height: height + extraAscent)
             let position = InlinePosition(group: group, top: top, baseline: top + baseline)
             positions[id] = position
             return position
