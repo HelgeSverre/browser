@@ -512,7 +512,9 @@ extension Box {
     /// The place in a block container, or the start corner of any other container.
     func staticPosition(in parent: Box, content: CGRect) -> StaticPosition {
         if isTopLayer { return StaticPosition() }
-        guard parent.isGrid || parent.isTable, parent.directionKind.isRTL else { return staticPosition }
+        guard parent.isGrid || parent.isTable, parent.directionKind.isRTL else {
+            return staticPosition ?? StaticPosition()
+        }
         return StaticPosition(point: CGPoint(x: content.width, y: 0), startsAtRight: true)
     }
 
