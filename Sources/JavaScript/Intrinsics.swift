@@ -1480,31 +1480,31 @@ extension JSInterpreter {
         let function = constructor("Function", 1, prototype: functionPrototype) { js, _, args, target in
             try js.createDynamicFunction(args, newTarget: target, isAsync: false)
         }
-        let asyncFunction = makeConstructor("AsyncFunction", 1, prototype: asyncFunctionPrototype) {
-            js,
-            _,
-            args,
-            target in
-            try js.createDynamicFunction(args, newTarget: target, isAsync: true)
+        // These constructors inherit from Function and are reached through
+        // their prototypes, without adding names to the global object.
+        func installDerived(_ name: String, _ prototype: JSObject, isAsync: Bool, isGenerator: Bool) {
+            let derived = makeConstructor(name, 1, prototype: prototype) { js, _, args, target in
+                try js.createDynamicFunction(
+                    args,
+                    newTarget: target,
+                    isAsync: isAsync,
+                    isGenerator: isGenerator
+                )
+            }
+            derived.prototype = function
+            prototype.defineOwn(
+                "constructor",
+                JSProperty(slot: .data(.object(derived)), writable: false, enumerable: false)
+            )
         }
-        asyncFunction.prototype = function
-        asyncFunctionPrototype.defineOwn(
-            "constructor",
-            JSProperty(slot: .data(.object(asyncFunction)), writable: false, enumerable: false)
-        )
+        installDerived("AsyncFunction", asyncFunctionPrototype, isAsync: true, isGenerator: false)
         defineTag(asyncFunctionPrototype, "AsyncFunction")
-
-        let asyncGenerator = makeConstructor(
+        installDerived("GeneratorFunction", generatorFunctionPrototype, isAsync: false, isGenerator: true)
+        installDerived(
             "AsyncGeneratorFunction",
-            1,
-            prototype: asyncGeneratorFunctionPrototype
-        ) { js, _, args, target in
-            try js.createDynamicFunction(args, newTarget: target, isAsync: true, isGenerator: true)
-        }
-        asyncGenerator.prototype = function
-        asyncGeneratorFunctionPrototype.defineOwn(
-            "constructor",
-            JSProperty(slot: .data(.object(asyncGenerator)), writable: false, enumerable: false)
+            asyncGeneratorFunctionPrototype,
+            isAsync: true,
+            isGenerator: true
         )
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in

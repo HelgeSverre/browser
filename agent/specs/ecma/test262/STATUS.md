@@ -7,7 +7,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: | ---: | ---: | ---: |
 | `built-ins/Array` | 50 | 94 | 0 | 6 |
 | `built-ins/Array/Symbol.species` | 4 | 8 | 0 | 0 |
-| `built-ins/Array/from` | 47 | 88 | 2 | 0 |
+| `built-ins/Array/from` | 47 | 90 | 0 | 0 |
 | `built-ins/Array/fromAsync` | 95 | 186 | 0 | 0 |
 | `built-ins/Array/isArray` | 29 | 58 | 0 | 0 |
 | `built-ins/Array/length` | 34 | 66 | 0 | 0 |
@@ -209,13 +209,13 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Function/prototype/caller` | 1 | 2 | 0 | 0 |
 | `built-ins/Function/prototype/caller-arguments` | 1 | 2 | 0 | 0 |
 | `built-ins/Function/prototype/constructor` | 1 | 2 | 0 | 0 |
-| `built-ins/Function/prototype/toString` | 80 | 154 | 4 | 2 |
-| `built-ins/GeneratorFunction` | 17 | 2 | 32 | 0 |
-| `built-ins/GeneratorFunction/prototype` | 6 | 0 | 12 | 0 |
-| `built-ins/GeneratorPrototype` | 2 | 0 | 4 | 0 |
-| `built-ins/GeneratorPrototype/next` | 14 | 0 | 28 | 0 |
-| `built-ins/GeneratorPrototype/return` | 23 | 0 | 46 | 0 |
-| `built-ins/GeneratorPrototype/throw` | 22 | 0 | 44 | 0 |
+| `built-ins/Function/prototype/toString` | 80 | 158 | 0 | 2 |
+| `built-ins/GeneratorFunction` | 17 | 30 | 0 | 4 |
+| `built-ins/GeneratorFunction/prototype` | 6 | 12 | 0 | 0 |
+| `built-ins/GeneratorPrototype` | 2 | 4 | 0 | 0 |
+| `built-ins/GeneratorPrototype/next` | 14 | 28 | 0 | 0 |
+| `built-ins/GeneratorPrototype/return` | 23 | 46 | 0 | 0 |
+| `built-ins/GeneratorPrototype/throw` | 22 | 44 | 0 | 0 |
 | `built-ins/Infinity` | 6 | 10 | 0 | 0 |
 | `built-ins/JSON` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON/isRawJSON` | 6 | 12 | 0 | 0 |
@@ -283,7 +283,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Math/sin` | 8 | 16 | 0 | 0 |
 | `built-ins/Math/sinh` | 5 | 10 | 0 | 0 |
 | `built-ins/Math/sqrt` | 10 | 20 | 0 | 0 |
-| `built-ins/Math/sumPrecise` | 10 | 18 | 2 | 0 |
+| `built-ins/Math/sumPrecise` | 10 | 20 | 0 | 0 |
 | `built-ins/Math/tan` | 9 | 18 | 0 | 0 |
 | `built-ins/Math/tanh` | 5 | 10 | 0 | 0 |
 | `built-ins/Math/trunc` | 12 | 24 | 0 | 0 |
@@ -352,7 +352,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/prototype/isPrototypeOf` | 10 | 20 | 0 | 0 |
 | `built-ins/Object/prototype/propertyIsEnumerable` | 16 | 32 | 0 | 0 |
 | `built-ins/Object/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
-| `built-ins/Object/prototype/toString` | 41 | 76 | 6 | 0 |
+| `built-ins/Object/prototype/toString` | 41 | 82 | 0 | 0 |
 | `built-ins/Object/prototype/valueOf` | 20 | 40 | 0 | 0 |
 | `built-ins/Object/seal` | 94 | 184 | 2 | 0 |
 | `built-ins/Object/setPrototypeOf` | 12 | 24 | 0 | 0 |
@@ -374,7 +374,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Promise/try` | 15 | 30 | 0 | 0 |
 | `built-ins/Promise/withResolvers` | 6 | 0 | 12 | 0 |
 | `built-ins/Proxy` | 28 | 52 | 0 | 4 |
-| `built-ins/Proxy/apply` | 14 | 24 | 2 | 2 |
+| `built-ins/Proxy/apply` | 14 | 26 | 0 | 2 |
 | `built-ins/Proxy/construct` | 29 | 54 | 0 | 4 |
 | `built-ins/Proxy/defineProperty` | 24 | 46 | 0 | 2 |
 | `built-ins/Proxy/deleteProperty` | 17 | 30 | 0 | 0 |
@@ -889,7 +889,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/TypedArrayConstructors/ctors/buffer-arg` | 54 | 56 | 50 | 2 |
 | `built-ins/TypedArrayConstructors/ctors/length-arg` | 12 | 22 | 0 | 2 |
 | `built-ins/TypedArrayConstructors/ctors/no-args` | 7 | 12 | 0 | 2 |
-| `built-ins/TypedArrayConstructors/ctors/object-arg` | 28 | 52 | 2 | 2 |
+| `built-ins/TypedArrayConstructors/ctors/object-arg` | 28 | 54 | 0 | 2 |
 | `built-ins/TypedArrayConstructors/ctors/typedarray-arg` | 14 | 26 | 0 | 2 |
 | `built-ins/TypedArrayConstructors/from` | 31 | 58 | 2 | 0 |
 | `built-ins/TypedArrayConstructors/from/BigInt` | 28 | 54 | 0 | 0 |
@@ -967,7 +967,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/parseFloat` | 54 | 108 | 0 | 0 |
 | `built-ins/parseInt` | 55 | 110 | 0 | 0 |
 | `built-ins/undefined` | 8 | 12 | 0 | 0 |
-| `language/arguments-object` | 215 | 297 | 112 | 0 |
+| `language/arguments-object` | 215 | 407 | 2 | 0 |
 | `language/arguments-object/mapped` | 43 | 43 | 0 | 0 |
 | `language/arguments-object/unmapped` | 5 | 8 | 0 | 0 |
 | `language/asi` | 102 | 204 | 0 | 0 |
@@ -976,7 +976,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/block-scope/shadowing` | 15 | 30 | 0 | 0 |
 | `language/block-scope/syntax/for-in` | 8 | 16 | 0 | 0 |
 | `language/block-scope/syntax/function-declarations` | 7 | 12 | 0 | 0 |
-| `language/block-scope/syntax/redeclaration` | 95 | 151 | 38 | 0 |
+| `language/block-scope/syntax/redeclaration` | 95 | 189 | 0 | 0 |
 | `language/block-scope/syntax/redeclaration-global` | 3 | 6 | 0 | 0 |
 | `language/comments` | 23 | 42 | 0 | 4 |
 | `language/comments/hashbang` | 29 | 35 | 0 | 0 |
@@ -991,27 +991,27 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/destructuring/binding` | 5 | 9 | 0 | 0 |
 | `language/destructuring/binding/syntax` | 14 | 28 | 0 | 0 |
 | `language/directive-prologue` | 62 | 62 | 0 | 0 |
-| `language/eval-code/direct` | 286 | 335 | 1 | 0 |
-| `language/eval-code/indirect` | 61 | 116 | 2 | 0 |
+| `language/eval-code/direct` | 286 | 336 | 0 | 0 |
+| `language/eval-code/indirect` | 61 | 118 | 0 | 0 |
 | `language/expressions/addition` | 48 | 95 | 0 | 0 |
-| `language/expressions/array` | 52 | 100 | 4 | 0 |
-| `language/expressions/arrow-function` | 60 | 105 | 2 | 0 |
+| `language/expressions/array` | 52 | 104 | 0 | 0 |
+| `language/expressions/arrow-function` | 60 | 107 | 0 | 0 |
 | `language/expressions/arrow-function/arrow` | 7 | 10 | 0 | 0 |
-| `language/expressions/arrow-function/dstr` | 231 | 398 | 56 | 0 |
+| `language/expressions/arrow-function/dstr` | 231 | 454 | 0 | 0 |
 | `language/expressions/arrow-function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/expressions/arrow-function/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/expressions/arrow-function/syntax` | 20 | 34 | 0 | 0 |
 | `language/expressions/arrow-function/syntax/early-errors` | 25 | 43 | 0 | 0 |
-| `language/expressions/assignment` | 109 | 191 | 4 | 0 |
+| `language/expressions/assignment` | 109 | 195 | 0 | 0 |
 | `language/expressions/assignment/destructuring` | 8 | 15 | 0 | 0 |
-| `language/expressions/assignment/dstr` | 368 | 581 | 59 | 0 |
+| `language/expressions/assignment/dstr` | 368 | 640 | 0 | 0 |
 | `language/expressions/assignmenttargettype` | 324 | 623 | 4 | 0 |
 | `language/expressions/bitwise-and` | 30 | 59 | 0 | 0 |
 | `language/expressions/bitwise-not` | 16 | 32 | 0 | 0 |
 | `language/expressions/bitwise-or` | 30 | 59 | 0 | 0 |
 | `language/expressions/bitwise-xor` | 30 | 59 | 0 | 0 |
-| `language/expressions/call` | 92 | 161 | 10 | 0 |
-| `language/expressions/class` | 261 | 452 | 30 | 13 |
+| `language/expressions/call` | 92 | 165 | 6 | 0 |
+| `language/expressions/class` | 261 | 482 | 0 | 13 |
 | `language/expressions/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/async-gen-method` | 98 | 194 | 0 | 0 |
@@ -1028,27 +1028,27 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/class/async-method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/expressions/class/decorator/syntax/class-valid` | 1 | 0 | 2 | 0 |
 | `language/expressions/class/decorator/syntax/valid` | 7 | 0 | 11 | 0 |
-| `language/expressions/class/dstr` | 1920 | 2160 | 1680 | 0 |
-| `language/expressions/class/elements` | 993 | 1647 | 334 | 0 |
+| `language/expressions/class/dstr` | 1920 | 3840 | 0 | 0 |
+| `language/expressions/class/elements` | 993 | 1979 | 2 | 0 |
 | `language/expressions/class/elements/async-gen-private-method` | 79 | 156 | 0 | 0 |
 | `language/expressions/class/elements/async-gen-private-method-static` | 79 | 156 | 0 | 0 |
 | `language/expressions/class/elements/async-private-method` | 12 | 24 | 0 | 0 |
 | `language/expressions/class/elements/async-private-method-static` | 12 | 24 | 0 | 0 |
 | `language/expressions/class/elements/evaluation-error` | 6 | 12 | 0 | 0 |
-| `language/expressions/class/elements/gen-private-method` | 11 | 0 | 20 | 0 |
-| `language/expressions/class/elements/gen-private-method-static` | 11 | 0 | 20 | 0 |
+| `language/expressions/class/elements/gen-private-method` | 11 | 20 | 0 | 0 |
+| `language/expressions/class/elements/gen-private-method-static` | 11 | 20 | 0 | 0 |
 | `language/expressions/class/elements/private-accessor-name` | 20 | 40 | 0 | 0 |
-| `language/expressions/class/elements/private-methods` | 5 | 8 | 2 | 0 |
-| `language/expressions/class/elements/syntax/early-errors` | 98 | 174 | 22 | 0 |
-| `language/expressions/class/elements/syntax/early-errors/delete` | 96 | 168 | 24 | 0 |
+| `language/expressions/class/elements/private-methods` | 5 | 10 | 0 | 0 |
+| `language/expressions/class/elements/syntax/early-errors` | 98 | 196 | 0 | 0 |
+| `language/expressions/class/elements/syntax/early-errors/delete` | 96 | 192 | 0 | 0 |
 | `language/expressions/class/elements/syntax/early-errors/invalid-names` | 28 | 56 | 0 | 0 |
-| `language/expressions/class/elements/syntax/valid` | 28 | 48 | 8 | 0 |
-| `language/expressions/class/gen-method` | 30 | 0 | 58 | 0 |
-| `language/expressions/class/gen-method-static` | 30 | 0 | 58 | 0 |
-| `language/expressions/class/gen-method-static/forbidden-ext/b1` | 2 | 0 | 2 | 0 |
-| `language/expressions/class/gen-method-static/forbidden-ext/b2` | 3 | 0 | 3 | 0 |
-| `language/expressions/class/gen-method/forbidden-ext/b1` | 2 | 0 | 2 | 0 |
-| `language/expressions/class/gen-method/forbidden-ext/b2` | 3 | 0 | 3 | 0 |
+| `language/expressions/class/elements/syntax/valid` | 28 | 54 | 2 | 0 |
+| `language/expressions/class/gen-method` | 30 | 58 | 0 | 0 |
+| `language/expressions/class/gen-method-static` | 30 | 58 | 0 | 0 |
+| `language/expressions/class/gen-method-static/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
+| `language/expressions/class/gen-method-static/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
+| `language/expressions/class/gen-method/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
+| `language/expressions/class/gen-method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/expressions/class/method` | 19 | 38 | 0 | 0 |
 | `language/expressions/class/method-static` | 19 | 38 | 0 | 0 |
 | `language/expressions/class/method-static/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -1066,8 +1066,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/does-not-equals` | 38 | 75 | 0 | 0 |
 | `language/expressions/equals` | 47 | 93 | 0 | 0 |
 | `language/expressions/exponentiation` | 44 | 88 | 0 | 0 |
-| `language/expressions/function` | 74 | 106 | 2 | 0 |
-| `language/expressions/function/dstr` | 186 | 316 | 56 | 0 |
+| `language/expressions/function` | 74 | 108 | 0 | 0 |
+| `language/expressions/function/dstr` | 186 | 372 | 0 | 0 |
 | `language/expressions/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/expressions/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/expressions/function/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
@@ -1086,25 +1086,25 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/member-expression` | 1 | 2 | 0 | 0 |
 | `language/expressions/modulus` | 40 | 79 | 0 | 0 |
 | `language/expressions/multiplication` | 40 | 79 | 0 | 0 |
-| `language/expressions/new` | 59 | 114 | 4 | 0 |
+| `language/expressions/new` | 59 | 118 | 0 | 0 |
 | `language/expressions/new.target` | 14 | 28 | 0 | 0 |
-| `language/expressions/object` | 306 | 556 | 17 | 0 |
-| `language/expressions/object/dstr` | 561 | 638 | 484 | 0 |
-| `language/expressions/object/method-definition` | 299 | 422 | 147 | 0 |
-| `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 4 | 4 | 0 |
-| `language/expressions/object/method-definition/forbidden-ext/b2` | 12 | 6 | 6 | 0 |
+| `language/expressions/object` | 306 | 573 | 0 | 0 |
+| `language/expressions/object/dstr` | 561 | 1122 | 0 | 0 |
+| `language/expressions/object/method-definition` | 299 | 569 | 0 | 0 |
+| `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 8 | 0 | 0 |
+| `language/expressions/object/method-definition/forbidden-ext/b2` | 12 | 12 | 0 | 0 |
 | `language/expressions/optional-chaining` | 38 | 76 | 0 | 0 |
-| `language/expressions/postfix-decrement` | 37 | 63 | 2 | 0 |
-| `language/expressions/postfix-increment` | 38 | 64 | 2 | 0 |
-| `language/expressions/prefix-decrement` | 34 | 56 | 2 | 0 |
-| `language/expressions/prefix-increment` | 33 | 55 | 2 | 0 |
+| `language/expressions/postfix-decrement` | 37 | 65 | 0 | 0 |
+| `language/expressions/postfix-increment` | 38 | 66 | 0 | 0 |
+| `language/expressions/prefix-decrement` | 34 | 58 | 0 | 0 |
+| `language/expressions/prefix-increment` | 33 | 57 | 0 | 0 |
 | `language/expressions/property-accessors` | 21 | 42 | 0 | 0 |
 | `language/expressions/relational` | 1 | 2 | 0 | 0 |
 | `language/expressions/right-shift` | 37 | 73 | 0 | 0 |
 | `language/expressions/strict-does-not-equals` | 30 | 59 | 0 | 0 |
 | `language/expressions/strict-equals` | 30 | 59 | 0 | 0 |
 | `language/expressions/subtraction` | 38 | 75 | 0 | 0 |
-| `language/expressions/super` | 94 | 178 | 4 | 2 |
+| `language/expressions/super` | 94 | 182 | 0 | 2 |
 | `language/expressions/tagged-template` | 27 | 46 | 2 | 0 |
 | `language/expressions/template-literal` | 59 | 118 | 0 | 0 |
 | `language/expressions/this` | 6 | 11 | 0 | 0 |
@@ -1127,7 +1127,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/literals/regexp` | 184 | 360 | 0 | 8 |
 | `language/literals/regexp/named-groups` | 56 | 112 | 0 | 0 |
 | `language/literals/string` | 73 | 128 | 0 | 0 |
-| `language/module-code` | 284 | 225 | 52 | 7 |
+| `language/module-code` | 284 | 250 | 27 | 7 |
 | `language/module-code/ambiguous-export-bindings` | 10 | 4 | 1 | 5 |
 | `language/module-code/import-attributes` | 13 | 0 | 13 | 0 |
 | `language/module-code/namespace` | 2 | 1 | 0 | 1 |
@@ -1137,13 +1137,13 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/module-code/top-level-await/syntax` | 211 | 211 | 0 | 0 |
 | `language/punctuators` | 11 | 22 | 0 | 0 |
 | `language/reserved-words` | 27 | 53 | 0 | 0 |
-| `language/rest-parameters` | 21 | 40 | 2 | 0 |
+| `language/rest-parameters` | 21 | 42 | 0 | 0 |
 | `language/source-text` | 1 | 2 | 0 | 0 |
 | `language/statementList` | 80 | 160 | 0 | 0 |
 | `language/statements/block` | 17 | 30 | 2 | 0 |
 | `language/statements/block/early-errors` | 4 | 8 | 0 | 0 |
 | `language/statements/break` | 20 | 40 | 0 | 0 |
-| `language/statements/class` | 255 | 472 | 32 | 0 |
+| `language/statements/class` | 255 | 504 | 0 | 0 |
 | `language/statements/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/statements/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/statements/class/arguments` | 2 | 4 | 0 | 0 |
@@ -1151,7 +1151,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/async-gen-method-static` | 98 | 194 | 0 | 0 |
 | `language/statements/class/async-gen-method-static/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/statements/class/async-gen-method-static/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/statements/class/async-gen-method/forbidden-ext/b1` | 2 | 0 | 2 | 0 |
+| `language/statements/class/async-gen-method/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/statements/class/async-gen-method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/statements/class/async-method` | 31 | 62 | 0 | 0 |
 | `language/statements/class/async-method-static` | 31 | 62 | 0 | 0 |
@@ -1161,28 +1161,28 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/async-method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/statements/class/decorator/syntax/class-valid` | 1 | 0 | 2 | 0 |
 | `language/statements/class/decorator/syntax/valid` | 11 | 0 | 19 | 0 |
-| `language/statements/class/definition` | 65 | 82 | 48 | 0 |
-| `language/statements/class/dstr` | 1920 | 2160 | 1680 | 0 |
-| `language/statements/class/elements` | 1098 | 1855 | 335 | 0 |
+| `language/statements/class/definition` | 65 | 130 | 0 | 0 |
+| `language/statements/class/dstr` | 1920 | 3840 | 0 | 0 |
+| `language/statements/class/elements` | 1098 | 2187 | 3 | 0 |
 | `language/statements/class/elements/async-gen-private-method` | 79 | 156 | 0 | 0 |
 | `language/statements/class/elements/async-gen-private-method-static` | 79 | 156 | 0 | 0 |
 | `language/statements/class/elements/async-private-method` | 12 | 24 | 0 | 0 |
 | `language/statements/class/elements/async-private-method-static` | 12 | 24 | 0 | 0 |
 | `language/statements/class/elements/evaluation-error` | 6 | 12 | 0 | 0 |
-| `language/statements/class/elements/gen-private-method` | 11 | 0 | 20 | 0 |
-| `language/statements/class/elements/gen-private-method-static` | 11 | 0 | 20 | 0 |
+| `language/statements/class/elements/gen-private-method` | 11 | 20 | 0 | 0 |
+| `language/statements/class/elements/gen-private-method-static` | 11 | 20 | 0 | 0 |
 | `language/statements/class/elements/private-accessor-name` | 20 | 40 | 0 | 0 |
-| `language/statements/class/elements/private-methods` | 5 | 8 | 2 | 0 |
-| `language/statements/class/elements/syntax/early-errors` | 98 | 174 | 22 | 0 |
-| `language/statements/class/elements/syntax/early-errors/delete` | 96 | 168 | 24 | 0 |
+| `language/statements/class/elements/private-methods` | 5 | 10 | 0 | 0 |
+| `language/statements/class/elements/syntax/early-errors` | 98 | 196 | 0 | 0 |
+| `language/statements/class/elements/syntax/early-errors/delete` | 96 | 192 | 0 | 0 |
 | `language/statements/class/elements/syntax/early-errors/invalid-names` | 28 | 56 | 0 | 0 |
-| `language/statements/class/elements/syntax/valid` | 30 | 50 | 10 | 0 |
-| `language/statements/class/gen-method` | 30 | 0 | 58 | 0 |
-| `language/statements/class/gen-method-static` | 30 | 0 | 58 | 0 |
-| `language/statements/class/gen-method-static/forbidden-ext/b1` | 2 | 0 | 2 | 0 |
-| `language/statements/class/gen-method-static/forbidden-ext/b2` | 3 | 0 | 3 | 0 |
-| `language/statements/class/gen-method/forbidden-ext/b1` | 2 | 0 | 2 | 0 |
-| `language/statements/class/gen-method/forbidden-ext/b2` | 3 | 0 | 3 | 0 |
+| `language/statements/class/elements/syntax/valid` | 30 | 58 | 2 | 0 |
+| `language/statements/class/gen-method` | 30 | 58 | 0 | 0 |
+| `language/statements/class/gen-method-static` | 30 | 58 | 0 | 0 |
+| `language/statements/class/gen-method-static/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
+| `language/statements/class/gen-method-static/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
+| `language/statements/class/gen-method/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
+| `language/statements/class/gen-method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/statements/class/method` | 19 | 38 | 0 | 0 |
 | `language/statements/class/method-static` | 19 | 38 | 0 | 0 |
 | `language/statements/class/method-static/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -1191,7 +1191,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
-| `language/statements/class/subclass` | 39 | 74 | 3 | 0 |
+| `language/statements/class/subclass` | 39 | 76 | 1 | 0 |
 | `language/statements/class/subclass-builtins` | 36 | 70 | 2 | 0 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 4 | 0 | 0 |
@@ -1200,7 +1200,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/subclass/builtin-objects/Date` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Error` | 3 | 6 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Function` | 4 | 8 | 0 | 0 |
-| `language/statements/class/subclass/builtin-objects/GeneratorFunction` | 5 | 6 | 0 | 4 |
+| `language/statements/class/subclass/builtin-objects/GeneratorFunction` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Map` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/NativeError` | 18 | 36 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Number` | 2 | 4 | 0 | 0 |
@@ -1217,40 +1217,40 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/super` | 8 | 16 | 0 | 0 |
 | `language/statements/class/syntax` | 11 | 22 | 0 | 0 |
 | `language/statements/class/syntax/early-errors` | 2 | 4 | 0 | 0 |
-| `language/statements/const` | 18 | 33 | 2 | 0 |
-| `language/statements/const/dstr` | 93 | 158 | 28 | 0 |
+| `language/statements/const` | 18 | 35 | 0 | 0 |
+| `language/statements/const/dstr` | 93 | 186 | 0 | 0 |
 | `language/statements/const/syntax` | 25 | 50 | 0 | 0 |
 | `language/statements/continue` | 26 | 52 | 0 | 0 |
 | `language/statements/debugger` | 2 | 4 | 0 | 0 |
-| `language/statements/do-while` | 36 | 67 | 3 | 0 |
+| `language/statements/do-while` | 36 | 69 | 1 | 0 |
 | `language/statements/empty` | 2 | 4 | 0 | 0 |
 | `language/statements/expression` | 3 | 6 | 0 | 0 |
-| `language/statements/for` | 102 | 186 | 6 | 0 |
-| `language/statements/for-in` | 86 | 155 | 2 | 0 |
-| `language/statements/for-in/dstr` | 33 | 48 | 1 | 0 |
-| `language/statements/for-of` | 182 | 269 | 78 | 0 |
-| `language/statements/for-of/dstr` | 569 | 940 | 155 | 0 |
-| `language/statements/for/dstr` | 285 | 474 | 96 | 0 |
-| `language/statements/function` | 261 | 405 | 2 | 0 |
-| `language/statements/function/dstr` | 186 | 316 | 56 | 0 |
+| `language/statements/for` | 102 | 188 | 4 | 0 |
+| `language/statements/for-in` | 86 | 157 | 0 | 0 |
+| `language/statements/for-in/dstr` | 33 | 49 | 0 | 0 |
+| `language/statements/for-of` | 182 | 347 | 0 | 0 |
+| `language/statements/for-of/dstr` | 569 | 1095 | 0 | 0 |
+| `language/statements/for/dstr` | 285 | 570 | 0 | 0 |
+| `language/statements/function` | 261 | 407 | 0 | 0 |
+| `language/statements/function/dstr` | 186 | 372 | 0 | 0 |
 | `language/statements/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/statements/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/statements/function/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/statements/if` | 69 | 115 | 10 | 0 |
-| `language/statements/labeled` | 24 | 34 | 3 | 0 |
-| `language/statements/let` | 21 | 39 | 2 | 0 |
-| `language/statements/let/dstr` | 93 | 158 | 28 | 0 |
-| `language/statements/let/syntax` | 31 | 58 | 2 | 0 |
+| `language/statements/if` | 69 | 123 | 2 | 0 |
+| `language/statements/labeled` | 24 | 36 | 1 | 0 |
+| `language/statements/let` | 21 | 41 | 0 | 0 |
+| `language/statements/let/dstr` | 93 | 186 | 0 | 0 |
+| `language/statements/let/syntax` | 31 | 60 | 0 | 0 |
 | `language/statements/return` | 16 | 30 | 1 | 0 |
 | `language/statements/switch` | 47 | 86 | 3 | 0 |
-| `language/statements/switch/syntax/redeclaration` | 64 | 97 | 30 | 0 |
+| `language/statements/switch/syntax/redeclaration` | 64 | 127 | 0 | 0 |
 | `language/statements/throw` | 14 | 28 | 0 | 0 |
 | `language/statements/try` | 108 | 199 | 3 | 0 |
-| `language/statements/try/dstr` | 93 | 158 | 28 | 0 |
-| `language/statements/variable` | 81 | 113 | 2 | 0 |
-| `language/statements/variable/dstr` | 97 | 166 | 28 | 0 |
-| `language/statements/while` | 38 | 69 | 3 | 0 |
-| `language/statements/with` | 181 | 181 | 1 | 0 |
+| `language/statements/try/dstr` | 93 | 186 | 0 | 0 |
+| `language/statements/variable` | 81 | 115 | 0 | 0 |
+| `language/statements/variable/dstr` | 97 | 194 | 0 | 0 |
+| `language/statements/while` | 38 | 71 | 1 | 0 |
+| `language/statements/with` | 181 | 182 | 0 | 0 |
 | `language/types/boolean` | 5 | 10 | 0 | 0 |
 | `language/types/list` | 3 | 6 | 0 | 0 |
 | `language/types/null` | 4 | 8 | 0 | 0 |
@@ -1260,13 +1260,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 71930 | 8069 | 1199 |
+| **Total** | 41997 | 78290 | 1709 | 1199 |
 
 ## Skipped
 
 | Reason | Scenarios |
 | --- | ---: |
-| feature: generators | 6360 |
 | feature: align-detached-buffer-semantics-with-web-reality | 290 |
 | feature: SharedArrayBuffer | 224 |
 | feature: Promise.allSettled | 204 |
@@ -1302,8 +1301,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 960 |
-| assertion | 189 |
+| assertion | 191 |
 | exception: TypeError | 24 |
 | exception: HostError | 12 |
-| exception: SyntaxError | 12 |
+| exception: SyntaxError | 10 |
 | wrong-error | 2 |

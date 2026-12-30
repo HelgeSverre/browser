@@ -94,6 +94,10 @@ built-ins/Function/prototype/bind/proto-from-ctor-realm.js	sloppy	assertion
 built-ins/Function/prototype/bind/proto-from-ctor-realm.js	strict	assertion
 built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	limit
 built-ins/Function/prototype/toString/built-in-function-object.js	strict	limit
+built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js	sloppy	assertion
+built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js	strict	assertion
+built-ins/GeneratorFunction/proto-from-ctor-realm.js	sloppy	assertion
+built-ins/GeneratorFunction/proto-from-ctor-realm.js	strict	assertion
 built-ins/Map/proto-from-ctor-realm.js	sloppy	assertion
 built-ins/Map/proto-from-ctor-realm.js	strict	assertion
 built-ins/NativeErrors/EvalError/proto-from-ctor-realm.js	sloppy	assertion
@@ -1195,7 +1199,3 @@ language/module-code/namespace/internals/object-keys-binding-uninit.js	strict	ex
 language/module-code/namespace/internals/object-propertyIsEnumerable-binding-uninit.js	strict	exception: HostError
 language/module-code/namespace/internals/own-property-keys-binding-types.js	strict	exception: HostError
 language/module-code/namespace/internals/super-access-to-tdz-binding.js	strict	exception: HostError
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	sloppy	assertion
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	strict	assertion
-language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	sloppy	exception: SyntaxError
-language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	exception: SyntaxError

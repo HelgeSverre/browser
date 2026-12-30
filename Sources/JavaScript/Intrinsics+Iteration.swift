@@ -285,7 +285,6 @@ extension JSInterpreter {
 
         let generatorPrototype = makeObject(prototype: iteratorPrototype)
         generatorPrototypeObject = generatorPrototype
-        generatorFunctionPrototype = makeObject(prototype: functionPrototype)
         installGenerator(generatorPrototype, function: generatorFunctionPrototype, isAsync: false)
         symbolMethod(
             asyncIteratorPrototype,
