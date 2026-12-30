@@ -24,6 +24,23 @@ records=$fixture/slots.records.jsonl
 source "$source_dir/build-env.sh"
 record=$fixture/slots.build-1.lock.holder
 
+# Sourcing the helper from another directory must find its toolchain and sampler.
+tools="$fixture/test tools"
+install_dir="$fixture/Library/Developer/Toolchains/local.xctoolchain"
+mkdir -p "$tools" "$install_dir"
+cp "$source_dir/build-env.sh" "$tools/"
+ln -s "$source_dir/slot-sampler" "$tools/"
+printf 'test.swift.local\n' >"$tools/toolchain"
+printf '<string>test.swift.local</string>\n' >"$install_dir/Info.plist"
+for shell in /bin/bash /bin/zsh; do
+    HOME=$fixture TOOLCHAINS=test.swift.old "$shell" -eu -c '
+        unset BROWSER_TOOLCHAIN
+        cd "$HOME"
+        source "$1/build-env.sh"
+        [[ $TOOLCHAINS == test.swift.local && -x $browser_tools_dir/slot-sampler ]]
+    ' _ "$tools" || fail "$shell did not find the toolchain and sampler next to the sourced helper"
+done
+
 # One command holds the only slot.
 (cd "$fixture" && BROWSER_SLOT_LABEL='long build' browser_run_with_build_lock sleep 60) &
 for _ in $(seq 50); do [[ -s $record ]] && break; sleep 0.1; done

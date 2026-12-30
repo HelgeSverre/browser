@@ -30,7 +30,12 @@
 #                              explicit BROWSER_BUILD_LOCK. Set to an empty string to write none.
 #                              agent/build-records summarizes them.
 
-browser_tools_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ -n ${ZSH_VERSION:-} ]]; then
+    # %x is the file being sourced, including when the caller is a function.
+    browser_tools_dir=${${(%):-%x}:A:h}
+else
+    browser_tools_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+fi
 
 # Selects the toolchain in agent/toolchain for every Swift command the caller runs. Build output of two
 # compilers cannot share a build directory, so all commands in a checkout must agree on one.
@@ -42,6 +47,8 @@ browser_select_toolchain() {
         wanted=$(head -n 1 "$browser_tools_dir/toolchain" 2>/dev/null) || wanted=
     fi
     [[ -n $wanted && ${TOOLCHAINS:-} != "$wanted" ]] || return 0
+    # Either toolchain directory may be empty. Keep the caller's glob options intact.
+    if [[ -n ${ZSH_VERSION:-} ]]; then setopt localoptions nullglob; fi
     for plist in "$HOME"/Library/Developer/Toolchains/*.xctoolchain/Info.plist \
         /Library/Developer/Toolchains/*.xctoolchain/Info.plist; do
         [[ -f $plist ]] || continue
