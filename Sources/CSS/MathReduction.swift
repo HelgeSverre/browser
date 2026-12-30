@@ -306,6 +306,8 @@ enum CSSMathReduction {
                 scroll-margin-right scroll-margin-bottom scroll-margin-left perspective
                 """
             ),
+            (Slot(types: .length, minimum: 0), "-webkit-text-stroke -webkit-text-stroke-width"),
+            (Slot(types: .number, minimum: 1), "initial-letter"),
             (.integer(), "order z-index"),
             (.integer(from: 1), "column-count -webkit-line-clamp orphans widows"),
             (Slot(types: [.integer, .length], minimum: 1), "columns"),
