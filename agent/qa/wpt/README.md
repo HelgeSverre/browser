@@ -25,8 +25,9 @@ uv run --locked --python 3.12 python summary.py "$manifest" "$out"
 To smoke test first, append `--prefix /dom/nodes/` to the run command.
 Repeat without the prefix to finish. Run only one controller per output
 directory. Interrupt with Ctrl-C and rerun with the same worker, checkout,
-manifest and controller. The signature checks the worker, manifest, controller
-and reporter. It cannot detect edits to fixtures after manifest generation.
+manifest and controller. The signature checks the worker, manifest, controller,
+reporter and driver scripts. It cannot detect edits to fixtures after
+manifest generation.
 The controller rejects a result log without its signature. Use a new output
 directory after rebuilding. Workers recycle after 100 jobs to release retained
 engine state. Each URL gets a new ephemeral session.
@@ -70,9 +71,15 @@ The controller starts upstream wptserve on two ephemeral HTTP ports at
 `{{host}}` with `{{ports[http][0]}}` for the primary origin and
 `{{ports[http][1]}}` for a cross-origin frame. The controller passes the second
 port to the worker in `BROWSER_WPT_ALTERNATE_PORT`. The engine session blocks
-other origins. HTTPS, alternate hosts, WebSockets and interactive testdriver actions lack
-their normal environment. Pages that require them may fail or pass for the
-wrong reason. Test262 here measures the WPT iframe integration. Use the
+other origins.
+
+For testharness entries marked `testdriver`, the worker drives top-level
+`test_driver.click(element)` through the browser's pointer input path. It
+checks for removed and covered targets before pressing. The vendor script
+enables automation mode so unsupported actions such as `send_keys` reject
+without waiting for a person. Frame clicks are unsupported. HTTPS, alternate
+hosts and WebSockets lack their normal environment. Pages that require them
+may fail or pass for the wrong reason. Test262 here measures the WPT iframe integration. Use the
 dedicated JavaScript harness for language conformance. These measurements
 cannot be compared directly to wpt.fyi browser results.
 
