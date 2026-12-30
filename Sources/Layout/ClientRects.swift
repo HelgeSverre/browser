@@ -207,7 +207,8 @@ extension Box {
         viewport: CGSize,
         transforms: Bool,
         sticky: StickyLayout?,
-        at time: ContinuousClock.Instant = .now
+        at time: ContinuousClock.Instant = .now,
+        path: ArraySlice<Box>? = nil
     ) -> [ObjectIdentifier: ClientBox] {
         var boxes: [ObjectIdentifier: ClientBox] = [:]
         let root = node.nodeDocument?.firstElementChild
@@ -225,7 +226,8 @@ extension Box {
             transform: Transform3D,
             parentPerspective: Transform3D?,
             parentSize: CGSize,
-            offsets: OffsetContext
+            offsets: OffsetContext,
+            path: ArraySlice<Box>?
         ) {
             guard !box.isGenerated, box.node.tag != "#text" else { return }
             let space = parent.translated(by: box)
@@ -314,6 +316,7 @@ extension Box {
                 )
                 boxes[id]?.pageOrigin = fragments?.origin ?? layout.origin
             }
+            if path?.isEmpty == true { return }
             let content = box.scrolledContent(in: local)
             let origin = space.map(content).origin
             offsets.scroll.x += box.scrollOffset.x
@@ -333,7 +336,7 @@ extension Box {
             let childPerspective = box.childPerspective(in: pageBounds)
             let contentTransform =
                 boxTransform.isIdentity || box.preserves3D ? boxTransform : boxTransform.flatteningContents
-            for child in box.children {
+            for child in path?.prefix(1) ?? box.children[...] {
                 let fixed = child.isViewportFixed || child.isTopLayer
                 var offsets = offsets
                 for case let scroller? in child.bypassedScrollers.lazy.map(\.box) {
@@ -347,7 +350,8 @@ extension Box {
                     transform: fixed ? .identity : contentTransform,
                     parentPerspective: fixed ? nil : childPerspective,
                     parentSize: box.isInlineContainer ? parentSize : content.size,
-                    offsets: offsets
+                    offsets: offsets,
+                    path: path?.dropFirst()
                 )
             }
         }
@@ -358,7 +362,8 @@ extension Box {
             transform: .identity,
             parentPerspective: nil,
             parentSize: viewport,
-            offsets: initial
+            offsets: initial,
+            path: path
         )
         return boxes
     }

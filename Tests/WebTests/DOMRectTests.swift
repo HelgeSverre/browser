@@ -92,6 +92,43 @@ struct DOMRectTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func isolatedDisplayReadsPreserveOtherClientRects(transformed: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0 } main { position:relative; height:100px; margin:5px;
+                    \(transformed ? "transform:translate(12px,6px)" : "") }
+                aside { display:none; position:absolute; left:14px; top:10px; width:52px; height:30px }
+                div { width:25px; height:12px } footer { height:35px }
+                </style><main><footer></footer><aside><div></div></aside></main>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 240, height: 160)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let result = try context.evaluate(
+            """
+            const panel = document.querySelector('aside'), child = document.querySelector('div');
+            const peer = document.querySelector('footer');
+            const rows = [panel.getClientRects().length];
+            for (const display of ['block', 'none', 'block']) {
+                panel.style.display = display;
+                const first = panel.getBoundingClientRect();
+                panel.style.color = display === 'block' ? 'green' : 'blue';
+                rows.push(first.left, first.top, first.width, panel.getBoundingClientRect().width,
+                          panel.offsetLeft, peer.getBoundingClientRect().height, child.getBoundingClientRect().width,
+                          panel.getClientRects().length);
+            }
+            rows.join(',');
+            """
+        )
+        let shown = transformed ? "31,21,52,52,14,35,25,1" : "19,15,52,52,14,35,25,1"
+        #expect(result.description == "0,\(shown),0,0,0,0,0,35,0,0,\(shown)")
+    }
+
     @Test(arguments: [false, true], [false, true])
     func blockSpacingWritesReflowTheMeasuredSibling(overflowing: Bool, flex: Bool) async throws {
         let session = BrowserSession()

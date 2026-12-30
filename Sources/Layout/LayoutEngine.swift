@@ -52,6 +52,7 @@ public final class LayoutEngine {
     /// Set only while servicing an isolated fixed-leaf transform write.
     /// ClientGeometry consumes it immediately to refresh an existing rect cache.
     private var geometryUpdatedViewportFixedBox: Box?
+    private var isolatedDisplayChange: (node: Node, inserted: Bool)?
     /// Set only while servicing an isolated out-of-flow inset write.
     /// ClientGeometry consumes it immediately to translate one cached rect.
     private var geometryUpdatedOutOfFlowClientBox: (box: Box, oldOrigin: CGPoint)?
@@ -78,6 +79,41 @@ public final class LayoutEngine {
             sticky: engine.sticky,
             at: engine.timeline?.currentInstant ?? .now
         )
+    }
+
+    /// Only the requested absolute block is indexed. The normal client walk
+    /// still handles transforms, scrolling, offsets and the viewport along its path.
+    package func isolatedDisplayBoxes(scroll: Double) -> (
+        target: ObjectIdentifier, boxes: [ObjectIdentifier: ClientBox]
+    )? {
+        guard let change = isolatedDisplayChange else { return nil }
+        defer { isolatedDisplayChange = nil }
+        let id = ObjectIdentifier(change.node)
+        guard change.inserted else { return (id, [:]) }
+
+        // Require a direct chain of block boxes. Flattened and fragmented ancestors
+        // can depend on sibling lines and need the full geometry walk.
+        var path = [Box]()
+        var parent = root
+        for node in change.node.flatTreeElementAncestors.reversed() {
+            guard let next = parent.children.first(where: { $0.node === node }),
+                next.displayKind == .block, !next.isGenerated, !next.isAnonymousBox,
+                !next.isInlineContainer
+            else { return nil }
+            path.append(next)
+            parent = next
+        }
+        guard parent.node === change.node else { return nil }
+        let boxes = root.clientBoxes(
+            scroll: scroll,
+            scale: engine.scale,
+            viewport: engine.viewport,
+            transforms: engine.positionedOrder != nil,
+            sticky: engine.sticky,
+            at: engine.timeline?.currentInstant ?? .now,
+            path: path[...]
+        )
+        return (id, boxes)
     }
 
     package func refreshUpdatedClientBox(in cached: inout [ObjectIdentifier: ClientBox]) -> Bool {
@@ -790,6 +826,7 @@ public final class LayoutEngine {
         geometryUpdatedViewportFixedBox = nil
         geometryUpdatedViewportFixedHitRegionIsUnclipped = false
         geometryUpdatedOutOfFlowClientBox = nil
+        isolatedDisplayChange = nil
         let classPath =
             inlineStyleTarget == nil
             ? isolatedTarget.flatMap { target in
@@ -882,7 +919,9 @@ public final class LayoutEngine {
                 return nil
             }
             textIndex = nil
-            if !engine.layoutIsolatedAbsolute(changed, in: parent, root: root, inserting: hidden != nil) {
+            if engine.layoutIsolatedAbsolute(changed, in: parent, root: root, inserting: hidden != nil) {
+                isolatedDisplayChange = (changed.node, hidden != nil)
+            } else {
                 root = engine.reflow(root)
                 engine.layoutDocument(root)
             }

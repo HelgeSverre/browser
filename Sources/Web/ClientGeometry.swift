@@ -145,7 +145,12 @@ final class ClientGeometry {
     private var measurement: LayoutEngine?
     private weak var presentedCandidate: LayoutEngine?
     private var measurementCandidate: LayoutEngine?
-    private var retainedBoxes: [ObjectIdentifier: ClientBox]?
+    private struct BoxIndex {
+        var values: [ObjectIdentifier: ClientBox]
+        /// A missing entry only means hidden for this target. Other reads require a full index.
+        var only: ObjectIdentifier?
+    }
+    private var retainedBoxes: BoxIndex?
     /// Hit regions can follow the narrow fixed-leaf transform fast path only
     /// when LayoutEngine can recreate the exact single unclipped region.
     private var retainedHitRegions: [HitRegion]?
@@ -154,7 +159,7 @@ final class ClientGeometry {
     private(set) var viewport: LayoutViewport?
     /// A script can measure a frame before the embedding page first paints it.
     var measureInitialViewport: (() -> Void)?
-    private var boxes: [ObjectIdentifier: ClientBox]? {
+    private var boxes: BoxIndex? {
         didSet { if boxes == nil { svgText = nil } }
     }
     private var svgText: (element: Node, layout: SVGTextLayout)?
@@ -647,12 +652,15 @@ final class ClientGeometry {
                 pendingTriggers.removeAll(keepingCapacity: true)
                 // A subject or scrollport can resize without a scroll event.
                 refreshScrollTimelines(in: candidate)
+                if let viewport, let partial = candidate.isolatedDisplayBoxes(scroll: viewport.scroll) {
+                    boxes = BoxIndex(values: partial.boxes, only: partial.target)
+                }
                 return candidate
             case .repositionedOutOfFlow:
                 if wasPresented { layout = candidate } else { measurement = candidate }
                 isFullyInvalidated = false
-                if var savedBoxes {
-                    if candidate.refreshUpdatedClientBox(in: &savedBoxes) {
+                if var savedBoxes, savedBoxes.only == nil {
+                    if candidate.refreshUpdatedClientBox(in: &savedBoxes.values) {
                         boxes = savedBoxes
                     } else {
                         boxes = nil
@@ -740,10 +748,11 @@ final class ClientGeometry {
 
     private func box(for node: Node, reader: String) -> ClientBox? {
         guard let viewport = resolveViewport(), let layout = currentLayout(reader: reader) else { return nil }
-        if boxes == nil {
-            boxes = layout.clientBoxes(scroll: viewport.scroll)
-        }
-        return boxes?[ObjectIdentifier(node)]
+        let id = ObjectIdentifier(node)
+        if let boxes, boxes.only == nil || boxes.only == id { return boxes.values[id] }
+        let all = layout.clientBoxes(scroll: viewport.scroll)
+        boxes = BoxIndex(values: all)
+        return all[id]
     }
 
     func svgRects(for node: Node) -> [CGRect] {
