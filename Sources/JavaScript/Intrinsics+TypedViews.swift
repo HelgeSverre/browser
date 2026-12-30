@@ -354,6 +354,14 @@ struct JSBufferSource {
         return try buffer.copiedBytes(in: byteOffset..<(byteOffset + byteLength))
     }
 
+    /// Borrows the raw bytes inside this view without allocating for owned storage.
+    /// `body` must not re-enter JavaScript or detach/resize the backing buffer.
+    @inline(__always)
+    func withUnsafeBytes<Result>(_ body: (UnsafeRawBufferPointer) throws -> Result) throws -> Result {
+        guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        return try buffer.withUnsafeBytes(in: byteOffset..<(byteOffset + byteLength), body)
+    }
+
     func replaceBytes(_ bytes: [UInt8], at offset: Int = 0) throws {
         guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
         guard offset >= 0, offset <= byteLength, bytes.count <= byteLength - offset else {

@@ -812,6 +812,31 @@ public final class LayoutEngine {
         return .paint
     }
 
+    package var documentElement: Node { root.node }
+
+    package func updateForChildListChanges(
+        parents: [Node],
+        isStylesheetAffecting: (Node) -> Bool
+    ) -> GeometryStyleUpdate {
+        guard !needsRebuildForPaint else { return .rebuild }
+        let update = engine.updateChildListChanges(
+            root,
+            parents: parents,
+            isStylesheetAffecting: isStylesheetAffecting
+        )
+        switch update {
+        case .unchanged:
+            return .unchanged
+        case .reflow:
+            textIndex = nil
+            engine.layoutDocument(root)
+            hasUnpaintedStyleUpdates = true
+            return .reflow
+        case .paintOnly, .repositionedOutOfFlow, .rebuild:
+            return .rebuild
+        }
+    }
+
     /// Classifies and applies isolated style/attribute updates for script
     /// geometry reads without forcing a full layout rebuild when changes are
     /// paint-only, isolated block sizing changes or out-of-flow repositioning.

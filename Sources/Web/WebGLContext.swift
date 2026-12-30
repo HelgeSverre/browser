@@ -27,7 +27,12 @@ final class WebGLContext: CanvasBackingContext {
     // Active JS bindings tracked so `getParameter`, `getVertexAttrib`, and
     // `getFramebufferAttachmentParameter` return exact JS wrapper identity.
     var activeTextureUnit: UInt32 = 0
-    var currentProgram: JSObject?
+    var currentProgram: JSObject? {
+        didSet {
+            currentProgramState = currentProgram?.hostState as? WebGLProgramState
+        }
+    }
+    private(set) var currentProgramState: WebGLProgramState?
     var boundDrawFramebuffer: JSObject?
     var boundReadFramebuffer: JSObject?
     var boundRenderbuffer: JSObject?
@@ -221,7 +226,7 @@ final class WebGLContext: CanvasBackingContext {
     }
 
     var isDefaultDrawFramebufferBound: Bool {
-        boundDrawFramebufferHandle == 0
+        boundDrawFramebuffer == nil
     }
 
     func didMutateDrawFramebuffer() {
