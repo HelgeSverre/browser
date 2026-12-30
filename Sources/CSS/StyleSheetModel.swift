@@ -432,10 +432,12 @@ struct SelectorRule: Sendable {
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
     }
-    func containerMatches(_ snapshots: [ContainerSnapshot], rootFontSize: Double) -> Bool {
+    func containerMatches(_ snapshots: [ContainerSnapshot], rootFontSize: Double, viewport: CGSize) -> Bool {
         if containers.isEmpty { return true }
         guard !snapshots.isEmpty else { return false }
-        return containers.allSatisfy { $0.matches(in: snapshots, rootFontSize: rootFontSize) }
+        return containers.allSatisfy {
+            $0.matches(in: snapshots, rootFontSize: rootFontSize, viewport: viewport)
+        }
     }
 }
 

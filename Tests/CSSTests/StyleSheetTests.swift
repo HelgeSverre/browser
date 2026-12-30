@@ -2200,6 +2200,53 @@ struct StyleSheetTests {
         #expect(color("h") == nil)
     }
 
+    @Test("@container lengths use the viewport and the selected container's ancestors on each axis")
+    func containerQueryLengthBases() {
+        let sheet = StyleSheet(
+            """
+            @container panel (width: 50cqw) and (height: 50cqh) { div { color: blue } }
+            @container panel (width > calc(30vw + 10px)) { div { margin-top: 2px } }
+            @container panel (height < 40vh) { div { margin-left: 3px } }
+            @container panel not (width > calc(10vw + 10%)) { div { width: 1px } }
+            """,
+            viewportWidth: 800,
+            viewportHeight: 600
+        )
+        let node = Node(tag: "div")
+        let panel = ContainerSnapshot(names: ["panel"], width: 300, height: 200)
+        let inline = ContainerSnapshot(names: [], width: 600, height: nil)
+        let outer = ContainerSnapshot(names: [], width: 700, height: 400)
+        let snapshots = [panel, inline, outer]
+        let initial = sheet.style(for: node, containers: snapshots)
+        #expect(initial["color"] == "blue")
+        #expect(initial["margin-top"] == "2px")
+        #expect(initial["margin-left"] == "3px")
+        #expect(initial["width"] == nil)
+        let resized = sheet.resized(to: CGSize(width: 1200, height: 400))
+        let updated = resized.style(for: node, containers: snapshots)
+        #expect(updated["color"] == "blue")
+        #expect(updated["margin-top"] == nil)
+        #expect(updated["margin-left"] == nil)
+
+        let fallback = sheet.resized(to: CGSize(width: 600, height: 400))
+        #expect(sheet.style(for: node, containers: [panel])["color"] == nil)
+        #expect(fallback.style(for: node, containers: [panel])["color"] == "blue")
+
+        // With only a viewport width, min/max across both axes remain unknown
+        // unless ancestors supply both sizes.
+        let widthOnly = StyleSheet(
+            """
+            @container (width > 10vmin) { div { margin-top: 1px } }
+            @container (width > 10cqmax) { div { margin-left: 1px } }
+            """,
+            viewportWidth: 800
+        )
+        let unknown = widthOnly.style(for: node, containers: [panel])
+        #expect(unknown["margin-top"] == nil)
+        #expect(unknown["margin-left"] == nil)
+        #expect(widthOnly.style(for: node, containers: snapshots)["margin-left"] == "1px")
+    }
+
     @Test("@container style() queries check custom property existence, value, casing, booleans, and names")
     func containerStyleQueriesEvaluateCustomProperties() {
         let sheet = StyleSheet(

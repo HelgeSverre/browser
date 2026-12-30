@@ -1972,7 +1972,11 @@ public struct StyleSheet: Sendable {
         func appendRules(_ rules: [SelectorRule], contextOrder: Int, fromHost: Bool) {
             for rule in rules
             where rule.mediaMatches(viewportWidth, height: viewportHeight)
-                && rule.containerMatches(containers, rootFontSize: rootFontSize)
+                && rule.containerMatches(
+                    containers,
+                    rootFontSize: rootFontSize,
+                    viewport: CGSize(width: viewportWidth, height: viewportHeight ?? .nan)
+                )
             {
                 let specificity = rule.selector.specificity
                 for declaration in rule.declarations where includes(declaration) {
@@ -2112,7 +2116,11 @@ public struct StyleSheet: Sendable {
         func appendRules(_ rules: [SelectorRule], contextOrder: Int, fromHost: Bool) {
             for rule in rules
             where rule.mediaMatches(viewportWidth, height: viewportHeight)
-                && rule.containerMatches(containers, rootFontSize: rootFontSize)
+                && rule.containerMatches(
+                    containers,
+                    rootFontSize: rootFontSize,
+                    viewport: CGSize(width: viewportWidth, height: viewportHeight ?? .nan)
+                )
             {
                 let specificity = rule.selector.specificity
                 for declaration in rule.declarations {
