@@ -1,11 +1,5 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
-built-ins/Array/proto-from-ctor-realm-one.js	sloppy	assertion
-built-ins/Array/proto-from-ctor-realm-one.js	strict	assertion
-built-ins/Array/proto-from-ctor-realm-two.js	sloppy	assertion
-built-ins/Array/proto-from-ctor-realm-two.js	strict	assertion
-built-ins/Array/proto-from-ctor-realm-zero.js	sloppy	assertion
-built-ins/Array/proto-from-ctor-realm-zero.js	strict	assertion
 built-ins/Array/prototype/concat/create-proto-from-ctor-realm-array.js	sloppy	assertion
 built-ins/Array/prototype/concat/create-proto-from-ctor-realm-array.js	strict	assertion
 built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	sloppy	limit
@@ -28,26 +22,12 @@ built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	sloppy	limit
 built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	strict	limit
 built-ins/Array/prototype/splice/create-proto-from-ctor-realm-array.js	sloppy	assertion
 built-ins/Array/prototype/splice/create-proto-from-ctor-realm-array.js	strict	assertion
-built-ins/ArrayBuffer/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/ArrayBuffer/proto-from-ctor-realm.js	strict	assertion
-built-ins/AsyncDisposableStack/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/AsyncDisposableStack/proto-from-ctor-realm.js	strict	assertion
-built-ins/AsyncFunction/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/AsyncFunction/proto-from-ctor-realm.js	strict	assertion
-built-ins/AsyncGeneratorFunction/proto-from-ctor-realm-prototype.js	sloppy	assertion
-built-ins/AsyncGeneratorFunction/proto-from-ctor-realm-prototype.js	strict	assertion
-built-ins/AsyncGeneratorFunction/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/AsyncGeneratorFunction/proto-from-ctor-realm.js	strict	assertion
 built-ins/BigInt/prototype/toString/length.js	sloppy	assertion
 built-ins/BigInt/prototype/toString/length.js	strict	assertion
 built-ins/BigInt/prototype/valueOf/cross-realm.js	sloppy	exception: TypeError
 built-ins/BigInt/prototype/valueOf/cross-realm.js	strict	exception: TypeError
-built-ins/Boolean/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Boolean/proto-from-ctor-realm.js	strict	assertion
 built-ins/DataView/length.js	sloppy	assertion
 built-ins/DataView/length.js	strict	assertion
-built-ins/DataView/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/DataView/proto-from-ctor-realm.js	strict	assertion
 built-ins/DataView/prototype/byteLength/detached-buffer.js	sloppy	exception: TypeError
 built-ins/DataView/prototype/byteLength/detached-buffer.js	strict	exception: TypeError
 built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto.js	sloppy	exception: TypeError
@@ -60,70 +40,22 @@ built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js	sloppy	ex
 built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js	strict	exception: TypeError
 built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js	sloppy	exception: TypeError
 built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js	strict	exception: TypeError
-built-ins/Date/proto-from-ctor-realm-one.js	sloppy	assertion
-built-ins/Date/proto-from-ctor-realm-one.js	strict	assertion
-built-ins/Date/proto-from-ctor-realm-two.js	sloppy	assertion
-built-ins/Date/proto-from-ctor-realm-two.js	strict	assertion
-built-ins/Date/proto-from-ctor-realm-zero.js	sloppy	assertion
-built-ins/Date/proto-from-ctor-realm-zero.js	strict	assertion
-built-ins/DisposableStack/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/DisposableStack/proto-from-ctor-realm.js	strict	assertion
 built-ins/Error/isError/errors-other-realm.js	sloppy	assertion
 built-ins/Error/isError/errors-other-realm.js	strict	assertion
-built-ins/Error/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Error/proto-from-ctor-realm.js	strict	assertion
-built-ins/FinalizationRegistry/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/FinalizationRegistry/proto-from-ctor-realm.js	strict	assertion
 built-ins/Function/internals/Call/class-ctor-realm.js	sloppy	assertion
 built-ins/Function/internals/Call/class-ctor-realm.js	strict	assertion
-built-ins/Function/internals/Construct/base-ctor-revoked-proxy-realm.js	sloppy	assertion
-built-ins/Function/internals/Construct/base-ctor-revoked-proxy-realm.js	strict	assertion
-built-ins/Function/proto-from-ctor-realm-prototype.js	sloppy	assertion
-built-ins/Function/proto-from-ctor-realm-prototype.js	strict	assertion
-built-ins/Function/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Function/proto-from-ctor-realm.js	strict	assertion
 built-ins/Function/prototype/apply/argarray-not-object-realm.js	sloppy	assertion
 built-ins/Function/prototype/apply/argarray-not-object-realm.js	strict	assertion
 built-ins/Function/prototype/apply/this-not-callable-realm.js	sloppy	assertion
 built-ins/Function/prototype/apply/this-not-callable-realm.js	strict	assertion
-built-ins/Function/prototype/bind/get-fn-realm-recursive.js	sloppy	assertion
-built-ins/Function/prototype/bind/get-fn-realm-recursive.js	strict	assertion
-built-ins/Function/prototype/bind/get-fn-realm.js	sloppy	assertion
-built-ins/Function/prototype/bind/get-fn-realm.js	strict	assertion
-built-ins/Function/prototype/bind/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Function/prototype/bind/proto-from-ctor-realm.js	strict	assertion
 built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	limit
 built-ins/Function/prototype/toString/built-in-function-object.js	strict	limit
-built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js	sloppy	assertion
-built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js	strict	assertion
-built-ins/GeneratorFunction/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/GeneratorFunction/proto-from-ctor-realm.js	strict	assertion
-built-ins/Map/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Map/proto-from-ctor-realm.js	strict	assertion
-built-ins/NativeErrors/EvalError/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/NativeErrors/EvalError/proto-from-ctor-realm.js	strict	assertion
-built-ins/NativeErrors/RangeError/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/NativeErrors/RangeError/proto-from-ctor-realm.js	strict	assertion
-built-ins/NativeErrors/ReferenceError/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/NativeErrors/ReferenceError/proto-from-ctor-realm.js	strict	assertion
-built-ins/NativeErrors/SyntaxError/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/NativeErrors/SyntaxError/proto-from-ctor-realm.js	strict	assertion
-built-ins/NativeErrors/TypeError/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/NativeErrors/TypeError/proto-from-ctor-realm.js	strict	assertion
-built-ins/NativeErrors/URIError/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/NativeErrors/URIError/proto-from-ctor-realm.js	strict	assertion
-built-ins/Number/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Number/proto-from-ctor-realm.js	strict	assertion
-built-ins/Object/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Object/proto-from-ctor-realm.js	strict	assertion
 built-ins/Promise/all/capability-executor-called-twice.js	sloppy	exception: TypeError
 built-ins/Promise/all/capability-executor-called-twice.js	strict	exception: TypeError
 built-ins/Promise/all/capability-executor-not-callable.js	sloppy	assertion
 built-ins/Promise/all/capability-executor-not-callable.js	strict	assertion
 built-ins/Promise/all/same-reject-function.js	sloppy	assertion
 built-ins/Promise/all/same-reject-function.js	strict	assertion
-built-ins/Promise/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Promise/proto-from-ctor-realm.js	strict	assertion
 built-ins/Promise/prototype/then/capability-executor-called-twice.js	sloppy	exception: TypeError
 built-ins/Promise/prototype/then/capability-executor-called-twice.js	strict	exception: TypeError
 built-ins/Promise/prototype/then/capability-executor-not-callable.js	sloppy	assertion
@@ -148,14 +80,8 @@ built-ins/Proxy/apply/arguments-realm.js	sloppy	assertion
 built-ins/Proxy/apply/arguments-realm.js	strict	assertion
 built-ins/Proxy/construct/arguments-realm.js	sloppy	assertion
 built-ins/Proxy/construct/arguments-realm.js	strict	assertion
-built-ins/Proxy/construct/trap-is-undefined-proto-from-newtarget-realm.js	sloppy	assertion
-built-ins/Proxy/construct/trap-is-undefined-proto-from-newtarget-realm.js	strict	assertion
 built-ins/Proxy/defineProperty/desc-realm.js	sloppy	assertion
 built-ins/Proxy/defineProperty/desc-realm.js	strict	assertion
-built-ins/Proxy/get-fn-realm-recursive.js	sloppy	assertion
-built-ins/Proxy/get-fn-realm-recursive.js	strict	assertion
-built-ins/Proxy/get-fn-realm.js	sloppy	assertion
-built-ins/Proxy/get-fn-realm.js	strict	assertion
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	sloppy	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	strict	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-non-digit-class-escape-positive-cases.js	sloppy	limit
@@ -1052,8 +978,6 @@ built-ins/RegExp/property-escapes/generated/XID_Continue.js	sloppy	limit
 built-ins/RegExp/property-escapes/generated/XID_Continue.js	strict	limit
 built-ins/RegExp/property-escapes/generated/XID_Start.js	sloppy	limit
 built-ins/RegExp/property-escapes/generated/XID_Start.js	strict	limit
-built-ins/RegExp/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/RegExp/proto-from-ctor-realm.js	strict	assertion
 built-ins/RegExp/prototype/dotAll/cross-realm.js	sloppy	assertion
 built-ins/RegExp/prototype/dotAll/cross-realm.js	strict	assertion
 built-ins/RegExp/prototype/global/cross-realm.js	sloppy	assertion
@@ -1072,10 +996,6 @@ built-ins/RegExp/prototype/unicode/cross-realm.js	sloppy	assertion
 built-ins/RegExp/prototype/unicode/cross-realm.js	strict	assertion
 built-ins/RegExp/prototype/unicodeSets/cross-realm.js	sloppy	assertion
 built-ins/RegExp/prototype/unicodeSets/cross-realm.js	strict	assertion
-built-ins/Set/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/Set/proto-from-ctor-realm.js	strict	assertion
-built-ins/String/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/String/proto-from-ctor-realm.js	strict	assertion
 built-ins/String/prototype/toString/non-generic-realm.js	sloppy	assertion
 built-ins/String/prototype/toString/non-generic-realm.js	strict	assertion
 built-ins/String/prototype/valueOf/non-generic-realm.js	sloppy	assertion
@@ -1088,34 +1008,8 @@ built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached.js	sloppy	
 built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached.js	strict	limit
 built-ins/TypedArray/prototype/copyWithin/coerced-values-start-detached.js	sloppy	limit
 built-ins/TypedArray/prototype/copyWithin/coerced-values-start-detached.js	strict	limit
-built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/length-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/length-arg/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/no-args/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/no-args/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/object-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/object-arg/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors/buffer-arg/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors/length-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors/length-arg/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors/no-args/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors/no-args/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors/object-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors/object-arg/proto-from-ctor-realm.js	strict	assertion
-built-ins/TypedArrayConstructors/ctors/typedarray-arg/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/TypedArrayConstructors/ctors/typedarray-arg/proto-from-ctor-realm.js	strict	assertion
 built-ins/TypedArrayConstructors/internals/Set/key-is-out-of-bounds-receiver-is-proto.js	sloppy	assertion
 built-ins/TypedArrayConstructors/internals/Set/key-is-out-of-bounds-receiver-is-proto.js	strict	assertion
-built-ins/WeakMap/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/WeakMap/proto-from-ctor-realm.js	strict	assertion
-built-ins/WeakRef/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/WeakRef/proto-from-ctor-realm.js	strict	assertion
-built-ins/WeakSet/proto-from-ctor-realm.js	sloppy	assertion
-built-ins/WeakSet/proto-from-ctor-realm.js	strict	assertion
 built-ins/decodeURI/S15.1.3.1_A1.11_T1.js	sloppy	limit
 built-ins/decodeURI/S15.1.3.1_A1.11_T1.js	strict	limit
 built-ins/decodeURI/S15.1.3.1_A1.11_T2.js	sloppy	limit
@@ -1165,8 +1059,6 @@ language/expressions/class/private-static-field-multiple-evaluations-of-class-re
 language/expressions/class/private-static-getter-multiple-evaluations-of-class-realm.js	sloppy	assertion
 language/expressions/class/private-static-method-brand-check-multiple-evaluations-of-class-realm.js	sloppy	assertion
 language/expressions/class/private-static-setter-multiple-evaluations-of-class-realm.js	sloppy	assertion
-language/expressions/super/realm.js	sloppy	assertion
-language/expressions/super/realm.js	strict	assertion
 language/literals/regexp/S7.8.5_A1.1_T2.js	sloppy	limit
 language/literals/regexp/S7.8.5_A1.1_T2.js	strict	limit
 language/literals/regexp/S7.8.5_A1.4_T2.js	sloppy	limit

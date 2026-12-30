@@ -238,6 +238,11 @@ final class JSInterpreter {
     let symbols = JSWellKnownSymbols.shared
     let errorPrototype: JSObject
     var nativeErrorPrototypes: [String: JSObject] = [:]
+    var objectConstructor: JSObject?
+    /// Record built-in prototypes once, before host installation or any script
+    /// can redefine the globals. Only a foreign newTarget needs the lookup.
+    private(set) var installingIntrinsics = true
+    var intrinsicPrototypes: [String: JSObject] = [:]
     let globalObject: JSObject
     /// The object environment record of the global object. `var` and function declarations live here.
     let globalObjectScope: JSScope
@@ -408,6 +413,7 @@ final class JSInterpreter {
         globalObjectScope.registeredInRealm = true
         globalScope.registeredInRealm = true
         installIntrinsics()
+        installingIntrinsics = false
         realm.prototypeBases = .init(
             ordinary: objectPrototype,
             generator: generatorPrototypeObject,
@@ -602,6 +608,8 @@ final class JSInterpreter {
         globalObjectScope.releaseReferences()
         globalScope.releaseReferences()
         nativeErrorPrototypes = [:]
+        objectConstructor = nil
+        intrinsicPrototypes = [:]
         makeHostException = nil
         hostFunctions = [:]
         dynamicImportHandler = nil
@@ -2699,15 +2707,44 @@ final class JSInterpreter {
             receiver: .object(newTarget)
         )
         if case .object(let prototype) = prototype { return prototype }
-        try requireRealm(of: newTarget)
-        return fallback
+        return try defaultPrototype(fallback, realmOf: newTarget)
     }
 
-    /// `GetFunctionRealm` fails for a revoked proxy, which has no realm to take a default from.
-    func requireRealm(of function: JSObject) throws {
-        if let proxy = function.proxy, proxy.target == nil {
-            throw JSError.type("cannot construct with a revoked proxy")
+    /// GetFunctionRealm follows bound functions and proxies without another
+    /// observable property read. Only host views cross interpreter boundaries.
+    private func defaultPrototype(_ fallback: JSObject, realmOf constructor: JSObject) throws -> JSObject {
+        var function = constructor
+        var owner = self
+        var views: [JSRealmView] = []
+        while true {
+            if let proxy = function.proxy {
+                guard let target = proxy.target else {
+                    throw JSError.type("cannot construct with a revoked proxy")
+                }
+                if let view = proxy.realmView, let original = proxy.viewed {
+                    owner = try view.access().interpreter
+                    views.append(view)
+                    function = original
+                } else {
+                    function = target
+                }
+            } else if case .bound(let target, _)? = function.asFunction?.native?.callee {
+                function = target
+            } else {
+                break
+            }
         }
+        guard owner !== self,
+            let name = intrinsicPrototypes.first(where: { $0.value === fallback })?.key,
+            let prototype = owner.intrinsicPrototypes[name]
+        else { return fallback }
+
+        // Reuse each realm's identity map, including for a chain of views
+        // that passes through more than one frame.
+        var value = JSValue.object(prototype)
+        for view in views.reversed() { value = try view.toLocal(value) }
+        guard case .object(let local) = value else { throw JSError.type("realm is no longer active") }
+        return local
     }
 
     func functionPrototype(for node: JSFunctionNode) -> JSObject {
