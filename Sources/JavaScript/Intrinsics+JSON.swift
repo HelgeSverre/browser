@@ -48,7 +48,7 @@ extension JSInterpreter {
 
         method(json, "isRawJSON", 1) { _, _, arguments, _ in
             guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
-            return .boolean(object.extra?.isRawJSON == true)
+            return .boolean(try object.checkedViewTarget().extra?.isRawJSON == true)
         }
         method(json, "rawJSON", 1) { interpreter, _, arguments, _ in
             let text = try interpreter.toJSString(arguments.at(0))
@@ -91,8 +91,9 @@ extension JSInterpreter {
                     switch item {
                     case .string(let text): key = text
                     case .number: key = try interpreter.toJSString(item)
-                    case .object(let wrapper) where wrapper.kind == .string || wrapper.kind == .number:
-                        key = try interpreter.toJSString(item)
+                    case .object(let wrapper):
+                        let kind = try wrapper.checkedViewTarget().kind
+                        if kind == .string || kind == .number { key = try interpreter.toJSString(item) }
                     default: break
                     }
                     if let key, !keys.contains(key) { keys.append(key) }
@@ -102,8 +103,9 @@ extension JSInterpreter {
             }
             var space = arguments.at(2)
             if case .object(let wrapper) = space {
-                if wrapper.kind == .number { space = .number(try interpreter.toNumber(space)) }
-                if wrapper.kind == .string { space = .string(try interpreter.toJSString(space)) }
+                let kind = try wrapper.checkedViewTarget().kind
+                if kind == .number { space = .number(try interpreter.toNumber(space)) }
+                if kind == .string { space = .string(try interpreter.toJSString(space)) }
             }
             switch space {
             case .number(let count):

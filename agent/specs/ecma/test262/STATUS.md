@@ -221,7 +221,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/JSON/isRawJSON` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON/parse` | 77 | 154 | 0 | 0 |
 | `built-ins/JSON/rawJSON` | 10 | 20 | 0 | 0 |
-| `built-ins/JSON/stringify` | 67 | 132 | 0 | 2 |
+| `built-ins/JSON/stringify` | 67 | 134 | 0 | 0 |
 | `built-ins/Map` | 30 | 58 | 0 | 2 |
 | `built-ins/Map/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/Map/groupBy` | 14 | 28 | 0 | 0 |
@@ -1260,7 +1260,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 71928 | 8069 | 1201 |
+| **Total** | 41997 | 71930 | 8069 | 1199 |
 
 ## Skipped
 
@@ -1302,7 +1302,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 960 |
-| assertion | 191 |
+| assertion | 189 |
 | exception: TypeError | 24 |
 | exception: HostError | 12 |
 | exception: SyntaxError | 12 |
