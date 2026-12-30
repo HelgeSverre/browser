@@ -1694,6 +1694,22 @@ struct DeclarationTests {
         #expect(sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))["display"] == "inline-table")
     }
 
+    @Test func objectViewBoxRequiresARectangularShape() {
+        for value in ["none", "inset(2% round 4px)", "rect(auto 30px 50% 2px)", "xywh(0 5% 20px 9px)"] {
+            #expect(StyleSheet.supports("object-view-box: \(value)"))
+        }
+        for value in [
+            "invalid", "circle(3px)", "rect(1px 2px)", "xywh(0 0 -2px 3px)", "inset(2px) border-box",
+        ] {
+            #expect(!StyleSheet.supports("object-view-box: \(value)"))
+        }
+        let sheet = StyleSheet(
+            "img { object-view-box: inset(6px); object-view-box: circle(2px) }",
+            viewportWidth: 400
+        )
+        #expect(sheet.style(for: Node(tag: "img"))["object-view-box"] == "inset(6px)")
+    }
+
     @Test func imageOrientationValidationAndInheritance() {
         #expect(StyleSheet.supports("image-orientation: from-image"))
         #expect(StyleSheet.supports("image-orientation: none"))

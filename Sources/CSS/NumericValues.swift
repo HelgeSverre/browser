@@ -537,6 +537,9 @@ enum CSSPropertyValue {
             let lower = input.asciiLowercased
             if name == "caret-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)
+        case "object-view-box":
+            if cssUnescapeIdentifier(input)?.asciiLowercased == "none" { return "none" }
+            return CSSClipPath.objectViewBox(input)?.specified
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSClipPath(input)?.text
