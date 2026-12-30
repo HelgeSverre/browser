@@ -290,6 +290,7 @@ final class TextControlGeometry {
         }
     }
 
+    private static let caretWidth = 1.0
     private let lines: [Line]
     private let height: Double
     private let baseline: Double
@@ -342,19 +343,19 @@ final class TextControlGeometry {
             plaintext: usePlaintext
         )
         let width = lines.lazy.map { $0.indent + $0.advance }.max() ?? 0
-        fitsContentWidth = !multiline && box.usesContentFieldSizing && width <= size.width
+        fitsContentWidth = box.usesContentFieldSizing && width <= size.width
         overflowExtent =
             showsPlaceholder
             ? .zero
             : CGSize(
-                width: fitsContentWidth ? 0 : max(0, width + 1 - size.width),
+                width: fitsContentWidth ? 0 : max(0, width + Self.caretWidth - size.width),
                 height: multiline ? max(0, Double(lines.count) * height - size.height) : 0
             )
     }
 
     static func contentWidth(of box: Box) -> Double {
         let display = box.textControlContent.text
-        guard !display.isEmpty else { return 0 }
+        guard !display.isEmpty else { return caretWidth }
         let usePlaintext = box.node.tag == "textarea" && usesAutoDirection(for: box)
         let direction = resolvedDirection(
             for: box,
@@ -375,7 +376,7 @@ final class TextControlGeometry {
             plaintext: usePlaintext
         )
         let widest = lines.lazy.map(\.advance).max() ?? 0
-        return box.node.tag == "textarea" ? ceil(widest + 1) : widest
+        return max(caretWidth, widest)
     }
 
     static func contentHeight(of box: Box, width: Double) -> Double {
@@ -590,11 +591,11 @@ final class TextControlGeometry {
         return sourceOffset(lines[Int(row)].offset(at: point.x - origin.x))
     }
 
-    /// Keep the final caret inside a content-sized input without adding to the
+    /// Keep the final caret inside a content-sized field without adding to the
     /// measured advance. Constrained inputs can still scroll to reveal the caret.
     private func caretX(in line: Line, at offset: Int) -> Double {
         let x = line.x(for: offset)
-        return fitsContentWidth ? min(x, max(0, contentSize.width - 1)) : x
+        return fitsContentWidth ? min(x, max(0, contentSize.width - Self.caretWidth)) : x
     }
 
     func caret(from offset: Int, movingByLines delta: Int = 0, preferredX: Double? = nil, origin: CGPoint)
@@ -619,7 +620,7 @@ final class TextControlGeometry {
             rect: CGRect(
                 x: origin.x + caretX(in: destination, at: target),
                 y: origin.y + destination.top,
-                width: 1,
+                width: Self.caretWidth,
                 height: height
             )
         )
