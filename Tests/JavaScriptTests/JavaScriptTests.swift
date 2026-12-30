@@ -4030,4 +4030,72 @@ struct JavaScriptTests {
                 == "1.5|true|true|Infinity|3.25|-Infinity|2147483647|-2147483648|2147483647|4294967295|5|65535|2|255|0|255|0,0,2,255,0,255|true"
         )
     }
+
+    @Test("JSRegistry.snapshotRecent filters without retaining skipped entries")
+    func registrySnapshotRecentFiltered() {
+        let registry = JSRegistry<JSScope>()
+        var buffer = ContiguousArray<Unmanaged<JSScope>>()
+
+        // Empty registry clears any stale contents in buffer.
+        let stale = JSScope(parent: nil)
+        buffer.append(.passUnretained(stale))
+        registry.snapshotRecent(where: { _ in true }, into: &buffer)
+        #expect(buffer.isEmpty)
+
+        var scopes: [JSScope] = []
+        for index in 0..<8 {
+            let scope = JSScope(parent: nil)
+            scope.registeredInRealm = true
+            if index.isMultiple(of: 2) {
+                scope.bindings["x"] = JSScope.Binding(value: .number(Double(index)), mutable: true)
+            }
+            scopes.append(scope)
+            registry.append(.passRetained(scope))
+        }
+
+        // All filtered out leaves buffer empty and does not retain any scope.
+        // Each scope has two strong references: `scopes` and `registry`.
+        let expectedRetainCount = JSRealm.singleScopeRetainCount + 1
+        registry.snapshotRecent(where: { _ in false }, into: &buffer)
+        #expect(buffer.isEmpty)
+        for index in scopes.indices {
+            #expect(JSRealm.rawScopeRetainCount(.passUnretained(scopes[index])) == expectedRetainCount)
+        }
+
+        // Partial filter retains only matching entries and inspects skipped entries at baseline retain count.
+        var sawUnmatchedAtBaseline = true
+        var sawMatchedWithZeroExtraRetain = true
+        registry.snapshotRecent(
+            where: { scope in
+                let retainCount = JSRealm.rawScopeRetainCount(.passUnretained(scope))
+                if !scope.canFormIsolatedClosureCycle {
+                    if retainCount != expectedRetainCount { sawUnmatchedAtBaseline = false }
+                    return false
+                }
+                if retainCount != expectedRetainCount { sawMatchedWithZeroExtraRetain = false }
+                return true
+            },
+            into: &buffer
+        )
+        #expect(sawUnmatchedAtBaseline)
+        #expect(sawMatchedWithZeroExtraRetain)
+        #expect(buffer.count == 4)
+        for ref in buffer {
+            #expect(ref._withUnsafeGuaranteedRef { $0.canFormIsolatedClosureCycle })
+            #expect(JSRealm.rawScopeRetainCount(ref) == expectedRetainCount + 1)
+            ref.release()
+        }
+        buffer.removeAll(keepingCapacity: true)
+        for index in scopes.indices {
+            #expect(JSRealm.rawScopeRetainCount(.passUnretained(scopes[index])) == expectedRetainCount)
+        }
+
+        // After settling, recent snapshot is empty and clears prior buffer contents.
+        registry.snapshotRecent(where: { $0.canFormIsolatedClosureCycle }, into: &buffer)
+        #expect(buffer.count == 4)
+        for ref in buffer { ref.release() }
+        registry.settle()
+        registry.snapshotRecent(where: { _ in true }, into: &buffer)
+        #expect(buffer.isEmpty)
+    }
 }

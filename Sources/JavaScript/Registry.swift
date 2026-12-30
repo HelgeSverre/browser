@@ -41,11 +41,31 @@ final class JSRegistry<Value: AnyObject> {
     /// Copies retained references to entries in the un-settled recent window so callers may safely
     /// trigger re-entrant releases while inspecting them.
     func snapshotRecent(into buffer: inout ContiguousArray<Unmanaged<Value>>) {
-        guard hole == nil, settledCount < count, let base = entries.baseAddress else { return }
         buffer.removeAll(keepingCapacity: true)
+        guard hole == nil, settledCount < count, let base = entries.baseAddress else { return }
         buffer.reserveCapacity(count - settledCount)
         for index in settledCount..<count {
-            buffer.append(.passRetained(base[index]))
+            let ref = UnsafeRawPointer(base + index).load(as: Unmanaged<Value>.self)
+            buffer.append(ref.retain())
+        }
+    }
+
+    /// Copies retained references to entries in the un-settled recent window that satisfy `include`
+    /// so callers may safely trigger re-entrant releases while inspecting them.
+    ///
+    /// Skipped entries are inspected without retaining or releasing them. `include` must be a pure,
+    /// non-reentrant predicate that does not mutate the registry or release entries.
+    func snapshotRecent(
+        where include: (Value) -> Bool,
+        into buffer: inout ContiguousArray<Unmanaged<Value>>
+    ) {
+        buffer.removeAll(keepingCapacity: true)
+        guard hole == nil, settledCount < count, let base = entries.baseAddress else { return }
+        for index in settledCount..<count {
+            let ref = UnsafeRawPointer(base + index).load(as: Unmanaged<Value>.self)
+            if ref._withUnsafeGuaranteedRef(include) {
+                buffer.append(ref.retain())
+            }
         }
     }
 

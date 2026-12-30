@@ -196,4 +196,84 @@ struct ParserTests {
         #expect(try other.evaluate(#"new Function("a", "b", "return a + b")(10, 20)"#).description == "30")
         #expect(try other.evaluate(#"eval("1 + 2")"#).description == "3")
     }
+
+    @Test("JSNameTable interns short, boundary, long, non-ASCII, and known names across growth thresholds")
+    func nameTableGrowthAndBoundaries() {
+        let table = JSNameTable()
+        let ifName = table.intern("if")
+        let letName = table.intern("let")
+        let protoName = table.intern("__proto__")
+        #expect(ifName.isKeyword)
+        #expect(letName == .let)
+        #expect(protoName == .__proto__)
+        #expect(table.intern("if").number == ifName.number)
+        #expect(table.string(ifName).description == "if")
+        #expect(table.packed(ifName) != nil)
+
+        var names: [(String, JSName)] = []
+        let boundarySamples = [
+            "a",
+            "eightChr",
+            "nineChars",
+            "exactSixteenByte",
+            "seventeenByteName",
+            "twentyFourByteIdentifier",
+            "thirtyOneByteIdentifierNameHere",
+            "caféIdentifier",
+            "longNonAsciiIdentifierName_é😀_end",
+        ]
+        for sample in boundarySamples {
+            let id = table.intern(sample)
+            names.append((sample, id))
+            #expect(table.intern(sample).number == id.number)
+        }
+        // Grow well past the linear-scan threshold (8), initial slots (64), and multiple 4x rehashes.
+        for index in 0..<600 {
+            let text = index % 3 == 0 ? "long_identifier_prefix_\(index)_suffix" : "n\(index)"
+            let id = table.intern(text)
+            names.append((text, id))
+        }
+        // Request string() out of order (highest index first) to cover bulk nil padding.
+        for (text, id) in names.reversed() {
+            #expect(table.intern(text).number == id.number)
+            #expect(table[id] == text)
+            #expect(table.string(id).description == text)
+        }
+        #expect(table.packed(table.intern("exactSixteenByte")) != nil)
+        #expect(table.packed(table.intern("seventeenByteName")) == nil)
+        #expect(table.packed(table.intern("caféIdentifier")) == nil)
+    }
+
+    @Test("JSLocalNameTable interns packed and long names across rehash thresholds")
+    func localNameTableGrowthAndLongNames() {
+        var local = JSLocalNameTable()
+        #expect(local.intern("arguments") == JSLocalNameTable.argumentsID)
+        #expect(local.string(of: JSLocalNameTable.argumentsID).description == "arguments")
+        #expect(local.packed(of: JSLocalNameTable.argumentsID) != nil)
+
+        var entries: [(String, JSNameID)] = []
+        let table = JSNameTable()
+        for index in 0..<250 {
+            let text: String
+            switch index % 4 {
+            case 0: text = "k\(index)"
+            case 1: text = "exact_len_\(String(format: "%06d", index))"
+            case 2: text = "very_long_local_identifier_\(index)_extra"
+            default: text = "unicode_é_\(index)"
+            }
+            let id = local.intern(text)
+            entries.append((text, id))
+            #expect(local.intern(text) == id)
+            #expect(local.intern(table.intern(text), from: table) == id)
+        }
+        #expect(local.count == 1 + entries.count)
+        for (text, id) in entries {
+            #expect(local.lookup(text) == id)
+            #expect(local.string(of: id).description == text)
+            let isShortASCII = text.utf8.count <= 16 && text.utf8.allSatisfy { $0 < 0x80 }
+            #expect((local.packed(of: id) != nil) == isShortASCII)
+        }
+        #expect(local.lookup("never_interned_short") == nil)
+        #expect(local.lookup("never_interned_long_identifier_name") == nil)
+    }
 }

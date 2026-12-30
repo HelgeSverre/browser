@@ -84,36 +84,57 @@ final class JSNameTable {
     private struct Key: Equatable {
         var word0: UInt64 = 0
         var word1: UInt64 = 0
-        let count: Int
+        let count: UInt32
+        let hash: UInt32
 
         var isShort: Bool { count <= 16 }
         var isASCII: Bool { (word0 | word1) & 0x8080_8080_8080_8080 == 0 }
 
         @inline(__always)
-        var hash: Int {
-            var value = (word0 ^ UInt64(truncatingIfNeeded: count)) &* 0x9e37_79b9_7f4a_7c15
-            value = (value ^ (value >> 32) ^ word1) &* 0xff51_afd7_ed55_8ccd
-            return Int(truncatingIfNeeded: value ^ (value >> 32))
+        static func == (lhs: Key, rhs: Key) -> Bool {
+            lhs.count == rhs.count && lhs.word0 == rhs.word0 && lhs.word1 == rhs.word1
         }
 
-        /// `bytes` can be read up to the next multiple of eight behind the name.
+        /// `bytes` must have at least 16 readable bytes behind the name.
         @inline(__always)
         init(_ bytes: UnsafePointer<UInt8>, count: Int) {
-            self.count = count
             let raw = UnsafeRawPointer(bytes)
-            guard count <= 16 else {
-                word0 = 0xcbf2_9ce4_8422_2325
-                for index in 0..<count { word0 = (word0 ^ UInt64(bytes[index])) &* 0x100_0000_01b3 }
-                word1 = UInt64(littleEndian: raw.loadUnaligned(as: UInt64.self))
-                return
-            }
-            word0 = UInt64(littleEndian: raw.loadUnaligned(as: UInt64.self))
-            if count > 8 {
-                word1 = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
-                word1 &= ~0 >> UInt64(8 * (16 - count))
+            if count <= 16 {
+                self.count = UInt32(truncatingIfNeeded: count)
+                var w0 = UInt64(littleEndian: raw.loadUnaligned(as: UInt64.self))
+                var w1: UInt64 = 0
+                if count > 8 {
+                    w1 = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+                    w1 &= ~0 >> UInt64(8 * (16 - count))
+                } else {
+                    w0 &= ~0 >> UInt64(8 * (8 - count))
+                }
+                word0 = w0
+                word1 = w1
             } else {
-                word0 &= ~0 >> UInt64(8 * (8 - count))
+                precondition(count <= Int(UInt32.max))
+                self.count = UInt32(count)
+                var value: UInt64 = 0xcbf2_9ce4_8422_2325
+                var offset = 0
+                while offset + 8 <= count {
+                    let chunk = UInt64(
+                        littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+                    )
+                    value = (value ^ chunk) &* 0x9e37_79b9_7f4a_7c15
+                    offset += 8
+                }
+                if offset < count {
+                    let tail =
+                        UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+                        & (~0 >> UInt64(8 * (8 - (count - offset))))
+                    value = (value ^ tail) &* 0x9e37_79b9_7f4a_7c15
+                }
+                word0 = value
+                word1 = UInt64(littleEndian: raw.loadUnaligned(as: UInt64.self))
             }
+            var mixed = (word0 ^ UInt64(truncatingIfNeeded: count)) &* 0x9e37_79b9_7f4a_7c15
+            mixed = (mixed ^ (mixed >> 32) ^ word1) &* 0xff51_afd7_ed55_8ccd
+            hash = UInt32(truncatingIfNeeded: mixed ^ (mixed >> 32))
         }
     }
 
@@ -154,7 +175,7 @@ final class JSNameTable {
                 let key = JSNameTable.withPadding(text) { Key($0, count: $1) }
                 (names + number).initialize(to: Name(key: key, text: text))
                 (strings + number).initialize(to: JSString(text))
-                JSNameTable.place(number, hash: key.hash, in: slots, mask: Self.mask)
+                JSNameTable.place(number, hash: Int(key.hash), in: slots, mask: Self.mask)
             }
             self.names = UnsafePointer(names)
             self.strings = UnsafePointer(strings)
@@ -183,7 +204,9 @@ final class JSNameTable {
     func string(_ name: JSName) -> JSString {
         let index = Int(name.number) - Self.knownCount
         if index < 0 { return known.strings[Int(name.number)] }
-        while strings.count <= index { strings.append(nil) }
+        if strings.count <= index {
+            strings.append(contentsOf: repeatElement(nil, count: index + 1 - strings.count))
+        }
         if let string = strings[index] { return string }
         let string = JSString(own[index].text)
         strings[index] = string
@@ -202,32 +225,58 @@ final class JSNameTable {
         Self.withPadding(text) { intern($0, count: $1) }
     }
 
-    /// The name with the UTF-8 at `bytes`, which has at least 16 readable bytes.
+    /// The name with the UTF-8 at `bytes`, which has at least 16 readable bytes behind the name.
     func intern(_ bytes: UnsafePointer<UInt8>, count: Int) -> JSName {
         let key = Key(bytes, count: count)
-        let hash = key.hash
-        if let index = Self.find(key, hash, bytes, in: known.names, slots: known.slots, mask: Known.mask) {
+        let hash = Int(key.hash)
+        var unusedSlot = 0
+        if let index = Self.find(
+            key,
+            hash,
+            bytes,
+            in: known.names,
+            slots: known.slots,
+            mask: Known.mask,
+            emptySlot: &unusedSlot
+        ) {
             return JSName(number: UInt32(index))
         }
-        var found: Int?
         if let first = own.baseAddress {
             if let places = slots.baseAddress {
-                found = Self.find(key, hash, bytes, in: first, slots: places, mask: slots.count - 1)
-            } else {
-                found = (0..<ownCount).first { Self.isName(first + $0, key, bytes) }
+                if let found = Self.find(
+                    key,
+                    hash,
+                    bytes,
+                    in: first,
+                    slots: places,
+                    mask: slots.count - 1,
+                    emptySlot: &unusedSlot
+                ) {
+                    return JSName(number: UInt32(Self.knownCount + found))
+                }
+                return JSName(number: UInt32(Self.knownCount + append(key, bytes, emptySlot: unusedSlot)))
+            }
+            var index = 0
+            while index < ownCount {
+                if Self.isName(first + index, key, bytes) {
+                    return JSName(number: UInt32(Self.knownCount + index))
+                }
+                index += 1
             }
         }
-        return JSName(number: UInt32(Self.knownCount + (found ?? append(key, hash, bytes))))
+        return JSName(number: UInt32(Self.knownCount + append(key, bytes, emptySlot: nil)))
     }
 
-    private func append(_ key: Key, _ hash: Int, _ bytes: UnsafePointer<UInt8>) -> Int {
+    private func append(_ key: Key, _ bytes: UnsafePointer<UInt8>, emptySlot: Int?) -> Int {
         if ownCount == own.count {
             let larger = UnsafeMutableBufferPointer<Name>.allocate(capacity: max(2, ownCount * 2))
-            _ = larger.moveInitialize(fromContentsOf: own)
-            own.deallocate()
+            if let start = own.baseAddress {
+                larger.baseAddress.unsafelyUnwrapped.moveInitialize(from: start, count: ownCount)
+                own.deallocate()
+            }
             own = larger
         }
-        let text = String(decoding: UnsafeBufferPointer(start: bytes, count: key.count), as: UTF8.self)
+        let text = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(key.count)), as: UTF8.self)
         own.initializeElement(at: ownCount, to: Name(key: key, text: text))
         ownCount += 1
         if ownCount > 8, ownCount * 2 > slots.count {
@@ -235,18 +284,19 @@ final class JSNameTable {
             slots.deallocate()
             slots = .allocate(capacity: count)
             slots.initialize(repeating: 0)
-            for index in 0..<ownCount { place(index, hash: own[index].key.hash) }
-        } else if !slots.isEmpty {
-            place(ownCount - 1, hash: hash)
+            let mask = count - 1
+            let places = slots.baseAddress.unsafelyUnwrapped
+            for index in 0..<ownCount {
+                Self.place(index, hash: Int(own[index].key.hash), in: places, mask: mask)
+            }
+        } else if let emptySlot {
+            slots[emptySlot] = UInt32(ownCount)
         }
         return ownCount - 1
     }
 
-    private func place(_ index: Int, hash: Int) {
-        Self.place(index, hash: hash, in: slots.baseAddress!, mask: slots.count - 1)
-    }
-
     /// The index of the name with a key and the UTF-8 at `bytes`, if it is there.
+    /// On a miss, `emptySlot` receives the slot where the entry should be inserted.
     @inline(__always)
     private static func find(
         _ key: Key,
@@ -254,15 +304,20 @@ final class JSNameTable {
         _ bytes: UnsafePointer<UInt8>,
         in names: UnsafePointer<Name>,
         slots: UnsafePointer<UInt32>,
-        mask: Int
+        mask: Int,
+        emptySlot: inout Int
     ) -> Int? {
         var slot = hash & mask
-        while slots[slot] != 0 {
-            let index = Int(slots[slot]) - 1
+        while true {
+            let entry = slots[slot]
+            if entry == 0 {
+                emptySlot = slot
+                return nil
+            }
+            let index = Int(entry) - 1
             if isName(names + index, key, bytes) { return index }
             slot = (slot + 1) & mask
         }
-        return nil
     }
 
     @inline(__always)
@@ -273,9 +328,26 @@ final class JSNameTable {
 
     /// Whether the text of a name is `bytes`, for a length that is already known to be the same.
     private static func hasText(_ name: UnsafePointer<Name>, _ bytes: UnsafePointer<UInt8>) -> Bool {
-        name.pointee.text.utf8.elementsEqual(
-            UnsafeBufferPointer(start: bytes, count: name.pointee.key.count)
-        )
+        let count = Int(name.pointee.key.count)
+        return name.pointee.text.utf8.withContiguousStorageIfAvailable { storage in
+            guard storage.count == count, let stored = storage.baseAddress else { return false }
+            let lhs = UnsafeRawPointer(stored)
+            let rhs = UnsafeRawPointer(bytes)
+            var offset = 0
+            while offset + 8 <= count {
+                if lhs.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+                    != rhs.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+                {
+                    return false
+                }
+                offset += 8
+            }
+            while offset < count {
+                if stored[offset] != bytes[offset] { return false }
+                offset += 1
+            }
+            return true
+        } ?? name.pointee.text.utf8.elementsEqual(UnsafeBufferPointer(start: bytes, count: count))
     }
 
     private static func place(_ index: Int, hash: Int, in slots: UnsafeMutablePointer<UInt32>, mask: Int) {
@@ -284,11 +356,25 @@ final class JSNameTable {
         slots[slot] = UInt32(index + 1)
     }
 
-    /// Calls `body` with the UTF-8 of a text, behind which it can read further bytes, and its length.
+    /// Calls `body` with the UTF-8 of a text, behind which it can read at least 16 zero bytes, and its length.
     private static func withPadding<Result>(
         _ text: String,
         _ body: (UnsafePointer<UInt8>, Int) -> Result
     ) -> Result {
+        var text = text
+        if let result = text.withUTF8({ utf8 -> Result? in
+            let count = utf8.count
+            guard count <= 16 else { return nil }
+            var padded: (UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0)
+            return withUnsafeMutableBytes(of: &padded) { buffer in
+                if let src = utf8.baseAddress, count > 0 {
+                    buffer.baseAddress!.copyMemory(from: src, byteCount: count)
+                }
+                return body(buffer.baseAddress!.assumingMemoryBound(to: UInt8.self), count)
+            }
+        }) {
+            return result
+        }
         var bytes = Array(text.utf8)
         let count = bytes.count
         bytes.append(contentsOf: repeatElement(0, count: 16))
