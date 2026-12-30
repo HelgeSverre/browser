@@ -1833,6 +1833,9 @@ public struct StyleSheet: Sendable {
         }
         var deferred: [Declaration] = []
         for (name, winner) in winners {
+            // CSS Positioned Layout 4 §3.4. Model the UA's universal overlay: none !important
+            // as the implicit initial value so ordinary elements need no extra rule or storage.
+            if name == "overlay" && winner.origin != .userAgent { continue }
             let declaration = winner.declaration
             let slot = declaration.name == name ? declaration.styleSlot : StylePropertySlot.classify(name)
             switch declaration.wideKeyword {

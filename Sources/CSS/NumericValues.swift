@@ -577,6 +577,9 @@ enum CSSPropertyValue {
                 normalized.append(keyword)
             }
             return normalized.joined(separator: ", ")
+        case "overlay":
+            guard let keyword = cssUnescapeIdentifier(input)?.asciiLowercased else { return nil }
+            return keyword == "auto" || keyword == "none" ? keyword : nil
         case "isolation":
             let keyword = input.asciiLowercased
             return ["auto", "isolate"].contains(keyword) ? keyword : nil

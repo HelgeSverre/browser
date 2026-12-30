@@ -324,6 +324,9 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     ) -> CSSPropertySample {
         let timingSample = self.timingSample(elapsed: elapsed)
         let canonical = canonicalCSSProperty(property)
+        // Only transitions can override the UA-important overlay value. Keep the
+        // keyframes available to script without applying their overlay declarations.
+        if canonical == "overlay" { return CSSPropertySample(value: nil, needsFrame: false) }
         let stops = resolvedStops(for: canonical)
         guard !stops.isEmpty, timingSample.isFilling else {
             return CSSPropertySample(value: nil, needsFrame: timingSample.needsFrame)
