@@ -2531,13 +2531,26 @@ final class Engine {
             return false
         }
 
-        if let timeline, timeline.update(root, sheet: sheet, viewport: viewport, fonts: fonts) == .rebuild {
-            return false
+        if let timeline {
+            let isolated = timeline.updateIsolatedDisplay(
+                box,
+                parent: parent,
+                inserting: inserting,
+                sheet: sheet,
+                viewport: viewport,
+                fonts: fonts
+            )
+            let result = isolated ?? timeline.update(root, sheet: sheet, viewport: viewport, fonts: fonts)
+            guard result != .rebuild else { return false }
+            if isolated == nil {
+                timeline.updateReferenceBoxes(root)
+            } else if inserting {
+                timeline.updateReferenceBoxes(box)
+            }
         }
         scrollGeometry = nil
         positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
         if inserting { recordLastRememberedSizes(in: box) }
-        timeline?.updateReferenceBoxes(root)
         requestPendingFonts()
         return true
     }

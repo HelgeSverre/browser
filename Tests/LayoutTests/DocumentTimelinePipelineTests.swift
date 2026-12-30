@@ -305,6 +305,68 @@ struct DocumentTimelinePipelineTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func positionedDisplayTransitionsMatchFullUpdates(withPeer: Bool) throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        func run(retaining: Bool) throws -> [String] {
+            clock.withLock { $0 = start }
+            let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+            let (document, sheet, initial) = makeLayout(
+                html: "<main><div></div><aside><section></section></aside></main>",
+                css: """
+                    body { margin: 0 }
+                    main { height: 120px }
+                    div { height: 25px; \(withPeer ? "animation: fade 1s linear both" : "") }
+                    @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                    aside { display: none; position: absolute; top: 8px; left: 12px; width: 64px }
+                    section { height: 24px; opacity: 1; transition: opacity 100ms linear }
+                    @starting-style { section { opacity: 0 } }
+                    """,
+                timeline: timeline
+            )
+            let panel = try #require(document.descendants.first { $0.tag == "aside" })
+            let child = try #require(document.descendants.first { $0.tag == "section" })
+            let peer = try #require(document.descendants.first { $0.tag == "div" })
+            var layout = initial
+            var events: [String] = []
+            for (ms, visible) in [(0, true), (50, false), (100, true), (200, true), (250, false)] {
+                clock.withLock { $0 = start + .milliseconds(ms) }
+                if ms != 200 {
+                    panel.setAttribute("style", value: visible ? "display:block" : "display:none")
+                    if retaining {
+                        #expect(
+                            layout.updateForGeometry(inlineStyleTarget: ObjectIdentifier(panel)) == .reflow
+                        )
+                    } else {
+                        layout = makeEngine(document, sheet: sheet, timeline: timeline)
+                    }
+                }
+                let painted = layout.paint(scroll: 0)
+                #expect((painted.frames[ObjectIdentifier(child)] != nil) == visible)
+                for case .transition(let event) in timeline.pollLifecycleEvents() {
+                    #expect(event.target === child)
+                    events.append(event.kind.rawValue)
+                }
+                if !visible { #expect(timeline.activeAnimations(for: child).isEmpty) }
+                if withPeer {
+                    let value = timeline.computedStyle(for: peer, pseudo: nil, base: ["opacity": "1"])
+                    let opacity = try #require(value["opacity"].flatMap(Double.init))
+                    #expect(abs(opacity - Double(ms) / 1000) < 0.001)
+                }
+            }
+            return events
+        }
+        let expected = try run(retaining: false)
+        #expect(
+            expected == [
+                "transitionrun", "transitionstart", "transitioncancel",
+                "transitionrun", "transitionstart", "transitionend",
+            ]
+        )
+        #expect(try run(retaining: true) == expected)
+    }
+
     @Test func multiPropertyTransitionsStartReverseAndDoNotRetriggerOnTicks() throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)
