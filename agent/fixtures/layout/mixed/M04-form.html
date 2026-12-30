@@ -5,7 +5,7 @@ label { justify-self:end; font-size:16px }
 input[type] { vertical-align:top; margin:4px }
 input:not([type]) { font:inherit; min-width:0; padding:6px 8px; border:1px solid #2f5fd0; border-radius:4px }
 input:not([type]):last-child { padding-block:10px; border-color:#0f7480 }
-#fit input { appearance:none; font:16px/24px Ahem; min-width:0; padding:0; margin:0; border:0; field-sizing:content }
+#fit input, #caret input, #caret textarea { appearance:none; resize:none; font:16px/24px Ahem; min-width:0; padding:0; margin:0; border:0; field-sizing:content }
 #fit input::placeholder { color:#0f7480; opacity:1 }
 </style>
 <section title="Grid baselines"><div><label for="a">Name</label><input id="a" value="River"><label for="b">Location</label><input id="b" value="West bank"></div></section>
@@ -38,4 +38,9 @@ input:not([type]):last-child { padding-block:10px; border-color:#0f7480 }
 <div id="fit" style="display:flex;align-items:start;gap:8px">
 <input type="text" value="R"><input type="text" value="Brook">
 <input type="text" placeholder="Bay"><input type="text" value="R" style="field-sizing:fixed;width:64px">
+</div></section>
+<section title="Empty controls reserve a caret and multiline fields fit the longest line">
+<div id="caret" style="display:flex;align-items:start;gap:8px">
+<input type="text"><textarea></textarea><textarea>A
+Hill</textarea><textarea wrap="off">Hill</textarea><b style="width:64px"></b>
 </div></section>

@@ -1100,6 +1100,17 @@ import Testing
         )
         #expect(caret.rect.minX >= rect.minX && caret.rect.maxX <= rect.maxX)
         #expect(engine.textControlPosition(in: field, at: caret.rect.origin, scroll: 0) == end)
+
+        let id = ObjectIdentifier(field)
+        #expect(field.setControlValue(""))
+        engine.reflowTextControls([id])
+        let empty = try #require(engine.clientBoxes(scroll: 0)[id]?.rects.first)
+        let start = try #require(engine.textControlPosition(in: field, from: 0, movingByLines: 0, scroll: 0))
+        #expect(empty.width == start.rect.width)
+        #expect(start.rect.minX == empty.minX)
+        #expect(field.setControlValue(text))
+        engine.reflowTextControls([id])
+        #expect(engine.clientBoxes(scroll: 0)[id]?.rects.first?.width == rect.width)
     }
 
     @Test func fieldSizingContentAdaptsInputTextareaAndSelectControls() throws {
@@ -1112,8 +1123,11 @@ import Testing
               <input id="in-long" type="text" value="a much longer sample value">
               <input id="in-ph" type="text" placeholder="hint text">
               <input id="in-empty" type="text">
+              <input id="in-zero" type="text" value="&#8203;">
               <textarea id="ta-fixed">one</textarea>
-              <textarea id="ta-single">one</textarea>
+              <textarea id="ta-empty"></textarea>
+              <textarea id="ta-single">three</textarea>
+              <span id="longest">three</span>
               <textarea id="ta-multi">one\ntwo\nthree</textarea>
               <textarea id="ta-wrap">alpha beta gamma delta epsilon</textarea>
               <select id="sel-fixed"><option selected>hi</option><option>a much wider option label</option></select>
@@ -1126,9 +1140,10 @@ import Testing
             body { margin: 0; font: 12px Menlo, monospace; }
             input, textarea, select { display: block; border: 0; padding: 0; font: 12px/16px Menlo, monospace; }
             #in-fixed, #ta-fixed, #sel-fixed { field-sizing: fixed; }
-            #in-short, #in-long, #in-ph, #in-empty, #ta-single, #ta-multi, #ta-wrap, #sel-short, #sel-long {
+            #in-short, #in-long, #in-ph, #in-empty, #in-zero, #ta-empty, #ta-single, #ta-multi, #ta-wrap, #sel-short, #sel-long {
               field-sizing: content;
             }
+            #longest { display: inline-block; font: 12px/16px Menlo, monospace; }
             #ta-wrap { max-width: 80px; }
             """
         let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 400))
@@ -1141,9 +1156,13 @@ import Testing
         #expect(try size("in-short").width < size("in-fixed").width)
         #expect(try size("in-long").width > size("in-short").width)
         #expect(try size("in-ph").width > size("in-empty").width)
-        #expect(try size("in-empty").width == 0)
+        #expect(try size("in-empty").width == 1)
+        #expect(try size("in-zero").width == size("in-empty").width)
+        #expect(try size("ta-empty").width == size("in-empty").width)
 
         // Textarea tracks explicit newlines and wrapped lines under max-width.
+        #expect(try size("ta-single").width == size("longest").width)
+        #expect(try size("ta-multi").width == size("longest").width)
         #expect(try size("ta-single").height < size("ta-fixed").height)
         #expect(try size("ta-multi").height == size("ta-single").height * 3)
         #expect(try size("ta-wrap").width == 80)
