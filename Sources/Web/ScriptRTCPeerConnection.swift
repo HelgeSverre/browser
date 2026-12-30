@@ -1082,7 +1082,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         discardTransport()
     }
 
-    /// The event task captures only the transport stream and this Sendable
+    /// The event task captures the transport stream, decoder routing and
     /// inbox closure. It never captures a JavaScript object or this peer.
     func attachTransportDelivery(
         identifier: Int,
@@ -1090,10 +1090,17 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     ) {
         guard transportDelivery == nil else { return }
         let stream = transport.events
+        let receiveFrame = mediaBridge.receiveFrame
         let task = Task {
             for await event in stream {
                 guard !Task.isCancelled else { return }
-                deliver(event)
+                // RTP fragments do not run script. Waiting for a DOM task per
+                // fragment puts decoding behind layout and delays signaling.
+                if case .mediaFrame(let mid, let frame) = event {
+                    receiveFrame(mid, frame)
+                } else {
+                    deliver(event)
+                }
             }
         }
         transportDelivery = (identifier, task)
@@ -1308,8 +1315,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 try channel.closed(on: object, events: events)
             }
 
-        case .mediaFrame(let mid, let frame):
-            mediaBridge.receive(frame, mid: mid)
+        case .mediaFrame:
+            break  // Routed to the decoder by the transport task.
 
         case .mediaState(let mid, let state):
             mediaBridge.transportStateChanged(mid: mid, state: state)

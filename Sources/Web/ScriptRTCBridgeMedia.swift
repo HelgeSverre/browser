@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Synchronization
 import WebRTC
 
 /// Connects document-owned media tracks to the encoded WebRTC transport without
@@ -237,7 +238,20 @@ final class ScriptRTCMediaBridge {
     }
 
     private let transport: PeerTransport
-    private var endpoints: [String: Endpoint] = [:]
+    // The transport can enqueue frames directly on the serial decoder
+    // queues. Only the document executor modifies the negotiated mapping.
+    private final class Endpoints: Sendable {
+        private let values = Mutex<[String: Endpoint]>([:])
+
+        subscript(mid: String) -> Endpoint? {
+            get { values.withLock { $0[mid] } }
+            set { values.withLock { $0[mid] = newValue } }
+        }
+
+        func removeAll() { values.withLock { $0.removeAll() } }
+    }
+
+    private let endpoints = Endpoints()
     private var activeMids: Set<String> = []
     private var outgoingTracks: [String: (track: ScriptMediaTrack, owner: JSObject)] = [:]
 
@@ -314,7 +328,9 @@ final class ScriptRTCMediaBridge {
         }
     }
 
-    func receive(_ frame: RTPFrame, mid: String) { endpoints[mid]?.receive(frame) }
+    var receiveFrame: @Sendable (String, RTPFrame) -> Void {
+        { [endpoints] mid, frame in endpoints[mid]?.receive(frame) }
+    }
 
     func requestKeyFrame(mid: String) { endpoints[mid]?.requestKeyFrame() }
 

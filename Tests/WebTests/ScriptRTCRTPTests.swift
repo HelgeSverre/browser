@@ -1,6 +1,7 @@
 import Foundation
 import JavaScript
 import Networking
+import Synchronization
 import Testing
 import WebRTC
 
@@ -497,6 +498,50 @@ struct ScriptRTCRTPTests {
 
         #expect(changes == 3)
         #expect(mutations == 0)
+    }
+
+    @Test func incomingAudioDecodesWithoutRunningDocumentTasks() async throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let track = ScriptMediaTrack(kind: .audio, events: events)
+        guard case .object(let object) = try context.evaluate("({})") else {
+            Issue.record("Expected track object")
+            return
+        }
+        object.hostState = track
+        let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: object)
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        let identity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let transport = PeerTransport(identity: identity, interfacePolicy: .loopbackOnly)
+        let bridge = ScriptRTCMediaBridge(transport: transport)
+        // The transport acquires this callback before SDP configures a receiver.
+        let receive = bridge.receiveFrame
+        defer {
+            bridge.remove(mid: "0", sender: sender, receiver: receiver)
+            transport.close()
+            context.invalidate()
+        }
+        let samples = Mutex(0)
+        track.addIncomingFrameHandler(for: receiver) { frame in
+            if case .audio(let pcm, _) = frame { samples.withLock { $0 += pcm.samples.count } }
+        }
+        bridge.configure(
+            mid: "0",
+            codec: .pcmu,
+            remoteSSRC: 42,
+            sender: sender,
+            receiver: receiver,
+            sends: false,
+            receives: true
+        )
+        let frame = RTPFrame(timestamp: 0, payload: Data(repeating: 0xff, count: 160))
+        receive("unknown", frame)
+        receive("0", frame)
+        for _ in 0..<100 {
+            if samples.withLock({ $0 > 0 }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(samples.withLock { $0 } == 160)
     }
 
     @Test func mediaBridgeBindsOnlyNegotiatedSendAndReceiveDirections() throws {
