@@ -615,20 +615,21 @@ extension CSSClipPath {
     }
 
     /// CSS Shapes 1 §3.4. Returns nil for shapes that have no common form.
-    func interpolated(
-        to other: CSSClipPath,
-        progress: Double,
+    func combined(
+        with other: CSSClipPath,
+        by operation: CSSValueCombination,
         context: CSSInterpolationContext
     ) -> String? {
         guard referenceToken == other.referenceToken else { return nil }
+        if case .add = operation {
+            // The path data string has interpolation rules but no addition operation.
+            if case .path = shape { return nil }
+            if case .ellipse(let ellipse) = shape, ellipse.radii.contains(where: { $0.hasSuffix("-side") }) {
+                return nil
+            }
+        }
         func mix(_ from: String, _ to: String, allowsNegative: Bool = true) -> String? {
-            CSSInterpolation.interpolateLengthPercent(
-                from: from,
-                to: to,
-                progress: progress,
-                nonNegative: !allowsNegative,
-                context: context
-            )
+            operation.length(from, to, nonNegative: !allowsNegative, context: context)
         }
         func mix(_ from: [String], _ to: [String], allowsNegative: Bool) -> [String]? {
             let values = zip(from, to).compactMap { mix($0, $1, allowsNegative: allowsNegative) }
@@ -671,7 +672,7 @@ extension CSSClipPath {
                 guard let x = mix(from.x, to.x), let y = mix(from.y, to.y) else { return nil }
                 result += x + " " + y
             case (.number(let from), .number(let to)):
-                result += cssOMNumber(from + (to - from) * progress)
+                result += cssOMNumber(operation.number(from, to))
             default: return nil
             }
         }

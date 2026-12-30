@@ -666,8 +666,28 @@ package enum CSSInterpolation {
                 isBoxShadow: false,
                 context: context
             ) ?? effect
-        case .fontVariations, .clipPath, .offsetPath, .objectViewBox, .position, .backgroundSize,
-            .backgroundImage, .gridTrackList, .visibility, .display, .discrete, .notAnimatable:
+        case .fontVariations:
+            return CSSFontSetting.combineVariations(from: base, to: value, by: .add) ?? effect
+        case .clipPath:
+            return combineClipPath(from: base, to: value, by: .add, context: context) ?? effect
+        case .offsetPath:
+            return combineOffsetPath(from: base, to: value, by: .add, context: context) ?? effect
+        case .objectViewBox:
+            return combineObjectViewBox(from: base, to: value, by: .add, context: context) ?? effect
+        case .position(let multiLayer, let allowsZ):
+            return combinePosition(
+                from: base,
+                to: value,
+                by: .add,
+                multiLayer: multiLayer,
+                allowsZ: allowsZ,
+                context: context
+            ) ?? effect
+        case .backgroundSize:
+            return combineBackgroundSize(from: base, to: value, by: .add, context: context) ?? effect
+        case .gridTrackList:
+            return combineGridTrackList(from: base, to: value, by: .add, context: context) ?? effect
+        case .backgroundImage, .visibility, .display, .discrete, .notAnimatable:
             return effect
         }
     }
@@ -774,7 +794,7 @@ package enum CSSInterpolation {
             return interpolateFontSizeAdjust(from: from, to: to, progress: p)
 
         case .fontVariations:
-            return CSSFontSetting.interpolateVariations(from: from, to: to, progress: p)
+            return CSSFontSetting.combineVariations(from: from, to: to, by: .interpolate(p))
 
         case .lineHeight:
             let fa = from.trimmingCharacters(in: .cssWhitespace)
@@ -819,10 +839,10 @@ package enum CSSInterpolation {
             return interpolateOffsetRotate(from: from, to: to, progress: p)
 
         case .offsetPath:
-            return interpolateOffsetPath(from: from, to: to, progress: p, context: context)
+            return combineOffsetPath(from: from, to: to, by: .interpolate(p), context: context)
 
         case .objectViewBox:
-            return interpolateObjectViewBox(from: from, to: to, progress: p, context: context)
+            return combineObjectViewBox(from: from, to: to, by: .interpolate(p), context: context)
 
         case .overflowClipMargin:
             return interpolateOverflowClipMargin(from: from, to: to, progress: p, context: context)
@@ -885,26 +905,26 @@ package enum CSSInterpolation {
             return interpolateShadows(from: from, to: to, progress: p, isBoxShadow: false, context: context)
 
         case .clipPath:
-            return interpolateClipPath(from: from, to: to, progress: p, context: context)
+            return combineClipPath(from: from, to: to, by: .interpolate(p), context: context)
 
         case .position(let multiLayer, let allowsZ):
-            return interpolatePosition(
+            return combinePosition(
                 from: from,
                 to: to,
-                progress: p,
+                by: .interpolate(p),
                 multiLayer: multiLayer,
                 allowsZ: allowsZ,
                 context: context
             )
 
         case .backgroundSize:
-            return interpolateBackgroundSize(from: from, to: to, progress: p, context: context)
+            return combineBackgroundSize(from: from, to: to, by: .interpolate(p), context: context)
 
         case .backgroundImage:
             return interpolateBackgroundImage(from: from, to: to, progress: p)
 
         case .gridTrackList:
-            return interpolateGridTrackList(from: from, to: to, progress: p, context: context)
+            return combineGridTrackList(from: from, to: to, by: .interpolate(p), context: context)
 
         case .visibility, .display, .discrete, .notAnimatable:
             return nil
@@ -1719,14 +1739,14 @@ package enum CSSInterpolation {
 
     // MARK: - clip-path: inset(...)
 
-    private static func interpolateClipPath(
+    private static func combineClipPath(
         from: String,
         to: String,
-        progress p: Double,
+        by operation: CSSValueCombination,
         context: CSSInterpolationContext
     ) -> String? {
         guard let start = CSSClipPath(from), let end = CSSClipPath(to) else { return nil }
-        return start.interpolated(to: end, progress: p, context: context)
+        return start.combined(with: end, by: operation, context: context)
     }
 
     // MARK: - offset-path & object-view-box
@@ -1741,45 +1761,41 @@ package enum CSSInterpolation {
         }
     }
 
-    private static func interpolateOffsetPath(
+    private static func combineOffsetPath(
         from: String,
         to: String,
-        progress p: Double,
+        by operation: CSSValueCombination,
         context: CSSInterpolationContext
     ) -> String? {
         if case .ray(let aDeg, let aSize, let aContain, let aPos)? = CSSMotionPath.Path.parse(from),
             case .ray(let bDeg, let bSize, let bContain, let bPos)? = CSSMotionPath.Path.parse(to)
         {
             guard aSize == bSize, aContain == bContain, (aPos == nil) == (bPos == nil) else { return nil }
-            var deg = aDeg + (bDeg - aDeg) * p
+            var deg = operation.number(aDeg, bDeg)
             guard deg.isFinite else { return nil }
             if abs(deg) < 1e-9 { deg = 0 }
             var parts = ["\(formatNumber(deg))deg"]
             if aSize != .closestSide { parts.append(aSize.rawValue) }
             if aContain { parts.append("contain") }
             if let aPos, let bPos {
-                guard let pa = parseSinglePosition(aPos.text, allowsZ: false, context: context),
-                    let pb = parseSinglePosition(bPos.text, allowsZ: false, context: context)
+                guard
+                    let point = combinePosition(
+                        from: aPos.text,
+                        to: bPos.text,
+                        by: operation,
+                        multiLayer: false,
+                        allowsZ: false,
+                        context: context
+                    )
                 else { return nil }
-                var xPx = pa.x.px + (pb.x.px - pa.x.px) * p
-                var xPct = pa.x.percent + (pb.x.percent - pa.x.percent) * p
-                var yPx = pa.y.px + (pb.y.px - pa.y.px) * p
-                var yPct = pa.y.percent + (pb.y.percent - pa.y.percent) * p
-                guard xPx.isFinite, xPct.isFinite, yPx.isFinite, yPct.isFinite else { return nil }
-                if abs(xPx) < 1e-9 { xPx = 0 }
-                if abs(xPct) < 1e-9 { xPct = 0 }
-                if abs(yPx) < 1e-9 { yPx = 0 }
-                if abs(yPct) < 1e-9 { yPct = 0 }
-                let x = formatLengthPercent(px: xPx, percent: xPct, nonNegative: false)
-                let y = formatLengthPercent(px: yPx, percent: yPct, nonNegative: false)
-                parts.append("at \(x) \(y)")
+                parts.append("at \(point)")
             }
             return "ray(\(parts.joined(separator: " ")))"
         }
         guard let start = parseOffsetClipShape(from), let end = parseOffsetClipShape(to) else {
             return nil
         }
-        return start.interpolated(to: end, progress: p, context: context)
+        return start.combined(with: end, by: operation, context: context)
     }
 
     private static func offsetPathsEqual(
@@ -1810,17 +1826,17 @@ package enum CSSInterpolation {
         return a.lowercased() == b.lowercased()
     }
 
-    private static func interpolateObjectViewBox(
+    private static func combineObjectViewBox(
         from: String,
         to: String,
-        progress p: Double,
+        by operation: CSSValueCombination,
         context: CSSInterpolationContext
     ) -> String? {
         guard let start = CSSClipPath.objectViewBox(from),
             let end = CSSClipPath.objectViewBox(to)
         else { return nil }
         let edges = zip(start.edges, end.edges).compactMap {
-            interpolateLengthPercent(from: $0, to: $1, progress: p, nonNegative: false, context: context)
+            operation.length($0, $1, nonNegative: false, context: context)
         }
         guard edges.count == 4 else { return nil }
         return "inset(\(collapseFourSides(edges).joined(separator: " ")))"
@@ -2315,46 +2331,33 @@ package enum CSSInterpolation {
         return ParsedPosition(x: finalX, y: finalY, z: z)
     }
 
-    private static func interpolatePosition(
+    private static func combinePosition(
         from: String,
         to: String,
-        progress p: Double,
+        by operation: CSSValueCombination,
         multiLayer: Bool,
         allowsZ: Bool,
         context: CSSInterpolationContext
     ) -> String? {
         let aItems = multiLayer ? splitTopLevel(from, separator: ",") : [from]
         let bItems = multiLayer ? splitTopLevel(to, separator: ",") : [to]
-        guard !aItems.isEmpty, !bItems.isEmpty else { return nil }
-        let count = lcm(aItems.count, bItems.count)
-        var out: [String] = []
-        out.reserveCapacity(count)
-        for i in 0..<count {
-            guard let pa = parseSinglePosition(aItems[i % aItems.count], allowsZ: allowsZ, context: context),
-                let pb = parseSinglePosition(bItems[i % bItems.count], allowsZ: allowsZ, context: context)
-            else { return nil }
-            let x = formatLengthPercent(
-                px: pa.x.px + (pb.x.px - pa.x.px) * p,
-                percent: pa.x.percent + (pb.x.percent - pa.x.percent) * p,
-                nonNegative: false
-            )
-            let y = formatLengthPercent(
-                px: pa.y.px + (pb.y.px - pa.y.px) * p,
-                percent: pa.y.percent + (pb.y.percent - pa.y.percent) * p,
-                nonNegative: false
-            )
-            if allowsZ && (pa.z != nil || pb.z != nil) {
-                let za = pa.z ?? 0
-                let zb = pb.z ?? 0
-                let z = za + (zb - za) * p
-                if abs(z) > 1e-9 {
-                    out.append("\(x) \(y) \(formatNumber(z))px")
-                    continue
-                }
+        return combineLayers(
+            aItems,
+            bItems,
+            parse: {
+                parseSinglePosition($0, allowsZ: allowsZ, context: context)
             }
-            out.append("\(x) \(y)")
+        ) { pa, pb in
+            guard let x = combinedLength(pa.x, pb.x, by: operation, nonNegative: false),
+                let y = combinedLength(pa.y, pb.y, by: operation, nonNegative: false)
+            else { return nil }
+            if allowsZ {
+                let z = operation.number(pa.z ?? 0, pb.z ?? 0)
+                guard z.isFinite else { return nil }
+                if abs(z) > 1e-9 { return "\(x) \(y) \(formatNumber(z))px" }
+            }
+            return "\(x) \(y)"
         }
-        return out.joined(separator: ", ")
     }
 
     // MARK: - background-size
@@ -2386,49 +2389,38 @@ package enum CSSInterpolation {
         return .dimensions(w, h)
     }
 
-    private static func interpolateBackgroundSize(
+    private static func combineBackgroundSize(
         from: String,
         to: String,
-        progress p: Double,
+        by operation: CSSValueCombination,
         context: CSSInterpolationContext
     ) -> String? {
         let aItems = splitTopLevel(from, separator: ",")
         let bItems = splitTopLevel(to, separator: ",")
-        guard !aItems.isEmpty, !bItems.isEmpty else { return nil }
-        let count = lcm(aItems.count, bItems.count)
-        var out: [String] = []
-        for i in 0..<count {
-            guard let sa = parseBgSize(aItems[i % aItems.count], context: context),
-                let sb = parseBgSize(bItems[i % bItems.count], context: context)
-            else { return nil }
+        return combineLayers(aItems, bItems, parse: { parseBgSize($0, context: context) }) { sa, sb in
             switch (sa, sb) {
             case (.keyword(let ka), .keyword(let kb)) where ka == kb:
-                out.append(ka)
+                return ka
             case (.dimensions(let wa, let ha), .dimensions(let wb, let hb)):
-                guard let w = interpolateSizeDim(wa, wb, progress: p),
-                    let h = interpolateSizeDim(ha, hb, progress: p)
+                guard let w = combineSizeDim(wa, wb, by: operation),
+                    let h = combineSizeDim(ha, hb, by: operation)
                 else { return nil }
-                out.append(h == "auto" ? w : "\(w) \(h)")
+                return h == "auto" ? w : "\(w) \(h)"
             default:
                 return nil
             }
         }
-        return out.joined(separator: ", ")
     }
 
-    private static func interpolateSizeDim(
+    private static func combineSizeDim(
         _ a: SizeDimension,
         _ b: SizeDimension,
-        progress p: Double
+        by operation: CSSValueCombination
     ) -> String? {
         switch (a, b) {
         case (.auto, .auto): return "auto"
         case (.length(let la), .length(let lb)):
-            return formatLengthPercent(
-                px: la.px + (lb.px - la.px) * p,
-                percent: la.percent + (lb.percent - la.percent) * p,
-                nonNegative: true
-            )
+            return combinedLength(la, lb, by: operation, nonNegative: true)
         default:
             return nil
         }
@@ -2440,12 +2432,29 @@ package enum CSSInterpolation {
         case length(LinearLengthPercent)
         case flex(Double)
         case keyword(String)  // auto, min-content, max-content
+
+        var text: String {
+            switch self {
+            case .length(let value):
+                formatLengthPercent(px: value.px, percent: value.percent, nonNegative: true)
+            case .flex(let factor): formatNumber(factor) + "fr"
+            case .keyword(let name): name
+            }
+        }
     }
 
     private enum GridTrackSize {
         case breadth(GridTrackBreadth)
         case fitContent(LinearLengthPercent)
         case minmax(min: GridTrackBreadth, max: GridTrackBreadth)
+
+        var text: String {
+            switch self {
+            case .breadth(let breadth): breadth.text
+            case .fitContent(let length): "fit-content(\(GridTrackBreadth.length(length).text))"
+            case .minmax(let min, let max): "minmax(\(min.text), \(max.text))"
+            }
+        }
     }
 
     private struct ParsedGridTrackList {
@@ -2666,41 +2675,45 @@ package enum CSSInterpolation {
         return true
     }
 
-    private static func formatNonNegativeLengthPercent(
+    private static func combinedLength(
         _ a: LinearLengthPercent,
         _ b: LinearLengthPercent,
-        progress p: Double
-    ) -> String {
-        var px = a.px + (b.px - a.px) * p
-        var pct = a.percent + (b.percent - a.percent) * p
+        by operation: CSSValueCombination,
+        nonNegative: Bool
+    ) -> String? {
+        var px = operation.number(a.px, b.px)
+        var pct = operation.number(a.percent, b.percent)
+        guard px.isFinite, pct.isFinite else { return nil }
         if abs(px) < 1e-9 { px = 0 }
         if abs(pct) < 1e-9 { pct = 0 }
-        return formatLengthPercent(px: px, percent: pct, nonNegative: true)
+        return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
     }
 
-    private static func interpolateGridTrackBreadth(
+    private static func combineGridTrackBreadth(
         _ a: GridTrackBreadth,
         _ b: GridTrackBreadth,
-        progress p: Double
+        by operation: CSSValueCombination
     ) -> String? {
         switch (a, b) {
         case (.length(let la), .length(let lb)):
-            return formatNonNegativeLengthPercent(la, lb, progress: p)
+            return combinedLength(la, lb, by: operation, nonNegative: true)
         case (.flex(let fa), .flex(let fb)):
-            var value = max(0, fa + (fb - fa) * p)
-            if abs(value) < 1e-9 { value = 0 }
-            return "\(formatNumber(value))fr"
+            let value = operation.number(fa, fb)
+            guard value.isFinite else { return nil }
+            return "\(formatNumber(value < 1e-9 ? 0 : value))fr"
         case (.keyword(let ka), .keyword(let kb)) where ka == kb:
             return ka
         default:
-            return nil
+            // In an additive list, an incompatible breadth replaces only its own component.
+            guard case .add = operation else { return nil }
+            return b.text
         }
     }
 
-    private static func interpolateGridTrackList(
+    private static func combineGridTrackList(
         from: String,
         to: String,
-        progress p: Double,
+        by operation: CSSValueCombination,
         context: CSSInterpolationContext
     ) -> String? {
         guard let a = parseGridTrackList(from, context: context),
@@ -2710,33 +2723,32 @@ package enum CSSInterpolation {
 
         var parts: [String] = []
         parts.reserveCapacity(a.tracks.count * 2 + 1)
-        for index in 0..<a.tracks.count {
-            let names =
-                a.lineNames[index] == b.lineNames[index]
-                ? a.lineNames[index]
-                : (p < 0.5 ? a.lineNames[index] : b.lineNames[index])
+        let lineNames = operation.discrete(a.lineNames, b.lineNames)
+        for index in a.tracks.indices {
+            let names = lineNames[index]
             if !names.isEmpty {
                 parts.append("[" + names.joined(separator: " ") + "]")
             }
             switch (a.tracks[index], b.tracks[index]) {
             case (.breadth(let ba), .breadth(let bb)):
-                guard let value = interpolateGridTrackBreadth(ba, bb, progress: p) else { return nil }
+                guard let value = combineGridTrackBreadth(ba, bb, by: operation) else { return nil }
                 parts.append(value)
             case (.fitContent(let la), .fitContent(let lb)):
-                parts.append("fit-content(\(formatNonNegativeLengthPercent(la, lb, progress: p)))")
+                guard let length = combinedLength(la, lb, by: operation, nonNegative: true) else {
+                    return nil
+                }
+                parts.append("fit-content(\(length))")
             case (.minmax(let minA, let maxA), .minmax(let minB, let maxB)):
-                guard let minValue = interpolateGridTrackBreadth(minA, minB, progress: p),
-                    let maxValue = interpolateGridTrackBreadth(maxA, maxB, progress: p)
+                guard let minValue = combineGridTrackBreadth(minA, minB, by: operation),
+                    let maxValue = combineGridTrackBreadth(maxA, maxB, by: operation)
                 else { return nil }
                 parts.append("minmax(\(minValue), \(maxValue))")
             default:
-                return nil
+                guard case .add = operation else { return nil }
+                parts.append(b.tracks[index].text)
             }
         }
-        let trailing =
-            a.lineNames[a.tracks.count] == b.lineNames[a.tracks.count]
-            ? a.lineNames[a.tracks.count]
-            : (p < 0.5 ? a.lineNames[a.tracks.count] : b.lineNames[a.tracks.count])
+        let trailing = lineNames[a.tracks.count]
         if !trailing.isEmpty {
             parts.append("[" + trailing.joined(separator: " ") + "]")
         }
@@ -2970,12 +2982,8 @@ package enum CSSInterpolation {
         return max(1, x)
     }
 
-    private static func lcm(_ a: Int, _ b: Int) -> Int {
-        (a / gcd(a, b)) * b
-    }
-
-    /// Overflow-safe LCM for repeatable-list interpolation (`stroke-dasharray`).
-    private static func safeLCM(_ a: Int, _ b: Int) -> Int? {
+    /// Overflow-safe LCM for repeatable lists.
+    static func safeLCM(_ a: Int, _ b: Int) -> Int? {
         guard a > 0, b > 0 else { return nil }
         let (product, overflow) = (a / gcd(a, b)).multipliedReportingOverflow(by: b)
         return overflow ? nil : product

@@ -1392,7 +1392,7 @@ struct CSSAnimationEngineTests {
             )
         )
 
-        // Composition falls back to replace for track lists.
+        // Matching flexible tracks add their flex factors.
         #expect(
             CSSInterpolation.composite(
                 property: "grid-template-rows",
@@ -1400,7 +1400,7 @@ struct CSSAnimationEngineTests {
                 effect: "2fr",
                 operation: .add,
                 context: context
-            ) == "2fr"
+            ) == "3fr"
         )
     }
 
