@@ -1,6 +1,10 @@
 import Foundation
 import Platform
 
+#if canImport(Darwin)
+    import Darwin
+#endif
+
 /// Canvas gradients retain the color space distinction after conversion to sRGB.
 package struct GradientColor {
     package let rgba: SIMD4<Float>
@@ -18,13 +22,13 @@ package struct GradientColor {
 /// Parses an absolute CSS color into unpremultiplied, gamma-encoded sRGB. Nil for a color that needs
 /// an element, such as currentcolor.
 package func parseColor(_ source: String) -> SIMD4<Float>? {
-    ColorParser().color(source.trimmingCharacters(in: .cssWhitespace).lowercased())
+    ColorParser().color(source.trimmingCSSWhitespace().asciiLowercased)
 }
 
 /// Resolves currentcolor at any depth to the color of an element.
 package func parseColor(_ source: String, currentColor: SIMD4<Float>) -> SIMD4<Float>? {
     ColorParser(currentColor: currentColor, isDark: false)
-        .color(source.trimmingCharacters(in: .cssWhitespace).lowercased())
+        .color(source.trimmingCSSWhitespace().asciiLowercased)
 }
 
 /// Parses a CSS `scrollbar-color` pair (`<thumb> <track>`). Returns nil for `auto` or invalid values.
@@ -102,8 +106,8 @@ struct ColorParser {
     func parsedColor(_ input: String) -> ParsedColor? {
         if input == "currentcolor" { return currentColor }
         if input == "transparent" { return .zero }
-        if input.first == "#" {
-            return parseHexColor(String(input.dropFirst())).map { ParsedColor(encodedSRGB: $0) }
+        if input.utf8.first == 0x23 {
+            return parseHexColor(input.utf8.dropFirst()).map { ParsedColor(encodedSRGB: $0) }
         }
         if let rgb = CSSNamedColors.rgb[input] { return ParsedColor(encodedSRGB: CSS.color(rgb)) }
         if let system = CSSSystemColor(rawValue: input) {
@@ -414,46 +418,111 @@ public func serializedCSSColor(_ source: String) -> String? {
     parseColor(source).map(serializedCSSColor)
 }
 
+private func formatAlpha(_ alpha: Double) -> String {
+    if alpha == 0 { return alpha.sign == .minus ? "-0" : "0" }
+    #if canImport(Darwin)
+        var buffer = (
+            CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0),
+            CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0),
+            CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0),
+            CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0), CChar(0)
+        )
+        return withUnsafeMutableBytes(of: &buffer) { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else {
+                return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), alpha)
+            }
+            let written = withVaList([alpha]) {
+                vsnprintf(base, raw.count, "%.6g", $0)
+            }
+            guard written >= 0 else {
+                return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), alpha)
+            }
+            let length = min(Int(written), raw.count)
+            // Ensure POSIX decimal point even if the process LC_NUMERIC locale uses a comma.
+            for i in 0..<length where raw[i] == 0x2C /* , */ {
+                raw[i] = 0x2E /* . */
+            }
+            return String(decoding: raw.prefix(length), as: UTF8.self)
+        }
+    #else
+        return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), alpha)
+    #endif
+}
+
 func serializedCSSColor(_ color: SIMD4<Float>) -> String {
     let red = Int((Double(color.x) * 255).rounded())
     let green = Int((Double(color.y) * 255).rounded())
     let blue = Int((Double(color.z) * 255).rounded())
     let alpha = Double(color.w)
     guard alpha < 1 else { return "rgb(\(red), \(green), \(blue))" }
-    let opacity = String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), alpha)
+    let opacity = formatAlpha(alpha)
     return "rgba(\(red), \(green), \(blue), \(opacity))"
 }
 
-private func parseHexColor(_ text: String) -> SIMD4<Float>? {
-    let scalars = Array(text.utf8)
-    guard [3, 4, 6, 8].contains(scalars.count) else { return nil }
-    func nibble(_ value: UInt8) -> UInt8? {
-        switch value {
-        case 48...57: return value - 48
-        case 97...102: return value - 87
-        default: return nil
-        }
+@inline(__always)
+private func hexNibble(_ byte: UInt8) -> UInt8? {
+    switch byte {
+    case 0x30...0x39: byte &- 0x30
+    case 0x41...0x46: byte &- 0x37
+    case 0x61...0x66: byte &- 0x57
+    default: nil
     }
-    let values: [UInt8]
-    if scalars.count <= 4 {
-        let parsed = scalars.map(nibble).reduce(into: [UInt8]()) { result, item in
-            if let item { result.append(item * 17) }
+}
+
+private func parseHexColor(_ bytes: Substring.UTF8View) -> SIMD4<Float>? {
+    let count = bytes.count
+    guard count == 3 || count == 4 || count == 6 || count == 8 else { return nil }
+    var i = bytes.startIndex
+    let r: UInt8
+    let g: UInt8
+    let b: UInt8
+    let a: UInt8
+    if count <= 4 {
+        guard let rn = hexNibble(bytes[i]) else { return nil }
+        bytes.formIndex(after: &i)
+        guard let gn = hexNibble(bytes[i]) else { return nil }
+        bytes.formIndex(after: &i)
+        guard let bn = hexNibble(bytes[i]) else { return nil }
+        r = rn &* 17
+        g = gn &* 17
+        b = bn &* 17
+        if count == 4 {
+            bytes.formIndex(after: &i)
+            guard let an = hexNibble(bytes[i]) else { return nil }
+            a = an &* 17
+        } else {
+            a = 255
         }
-        guard parsed.count == scalars.count else { return nil }
-        values = parsed
     } else {
-        var parsed: [UInt8] = []
-        for index in stride(from: 0, to: scalars.count, by: 2) {
-            guard let high = nibble(scalars[index]), let low = nibble(scalars[index + 1]) else { return nil }
-            parsed.append(high * 16 + low)
+        guard let r0 = hexNibble(bytes[i]) else { return nil }
+        bytes.formIndex(after: &i)
+        guard let r1 = hexNibble(bytes[i]) else { return nil }
+        bytes.formIndex(after: &i)
+        guard let g0 = hexNibble(bytes[i]) else { return nil }
+        bytes.formIndex(after: &i)
+        guard let g1 = hexNibble(bytes[i]) else { return nil }
+        bytes.formIndex(after: &i)
+        guard let b0 = hexNibble(bytes[i]) else { return nil }
+        bytes.formIndex(after: &i)
+        guard let b1 = hexNibble(bytes[i]) else { return nil }
+        r = (r0 &<< 4) | r1
+        g = (g0 &<< 4) | g1
+        b = (b0 &<< 4) | b1
+        if count == 8 {
+            bytes.formIndex(after: &i)
+            guard let a0 = hexNibble(bytes[i]) else { return nil }
+            bytes.formIndex(after: &i)
+            guard let a1 = hexNibble(bytes[i]) else { return nil }
+            a = (a0 &<< 4) | a1
+        } else {
+            a = 255
         }
-        values = parsed
     }
     return SIMD4<Float>(
-        Float(values[0]) / 255,
-        Float(values[1]) / 255,
-        Float(values[2]) / 255,
-        values.count == 4 ? Float(values[3]) / 255 : 1
+        Float(r) / 255,
+        Float(g) / 255,
+        Float(b) / 255,
+        count == 4 || count == 8 ? Float(a) / 255 : 1
     )
 }
 

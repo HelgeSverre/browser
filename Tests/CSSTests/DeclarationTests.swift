@@ -203,6 +203,42 @@ struct DeclarationTests {
         #expect(color.w == 1)
     }
 
+    @Test("serializedCSSColor formats alpha with POSIX %.6g and parses hex 3/4/6/8")
+    func serializedColorAlphaAndHexParsing() {
+        #expect(serializedCSSColor(SIMD4<Float>(1, 0, 0, 0)) == "rgba(255, 0, 0, 0)")
+        #expect(serializedCSSColor(SIMD4<Float>(1, 0, 0, -0.0)) == "rgba(255, 0, 0, -0)")
+        #expect(serializedCSSColor(SIMD4<Float>(1, 0, 0, 0.00001)) == "rgba(255, 0, 0, 1e-05)")
+        #expect(serializedCSSColor(SIMD4<Float>(0, 0.5, 1, 0.5)) == "rgba(0, 128, 255, 0.5)")
+        #expect(serializedCSSColor(SIMD4<Float>(0, 0, 0, 0.3333333)) == "rgba(0, 0, 0, 0.333333)")
+        #expect(serializedCSSColor(SIMD4<Float>(0, 0, 0, 0.1234567)) == "rgba(0, 0, 0, 0.123457)")
+        #expect(serializedCSSColor(SIMD4<Float>(0, 0, 0, Float(1).nextDown)) == "rgba(0, 0, 0, 1)")
+        #expect(serializedCSSColor(SIMD4<Float>(0, 0, 0, 0.9999999)) == "rgba(0, 0, 0, 1)")
+        #expect(serializedCSSColor(SIMD4<Float>(0, 0, 0, 1)) == "rgb(0, 0, 0)")
+
+        let posix = Locale(identifier: "en_US_POSIX")
+        for alphaByte in 0..<255 {
+            let alpha = Float(alphaByte) / 255
+            let expected =
+                "rgba(10, 20, 30, \(String(format: "%.6g", locale: posix, Double(alpha))))"
+            let color = SIMD4<Float>(10.0 / 255, 20.0 / 255, 30.0 / 255, alpha)
+            #expect(serializedCSSColor(color) == expected, "alphaByte=\(alphaByte)")
+        }
+
+        // Hex 3/4/6/8 lowercase, uppercase, mixed case, whitespace trimming.
+        #expect(serializedCSSColor("#f0a") == "rgb(255, 0, 170)")
+        #expect(serializedCSSColor("  #F0A  ") == "rgb(255, 0, 170)")
+        #expect(serializedCSSColor("#f0a8") == "rgba(255, 0, 170, 0.533333)")
+        #expect(serializedCSSColor("#F0A8") == "rgba(255, 0, 170, 0.533333)")
+        #expect(serializedCSSColor("#112233") == "rgb(17, 34, 51)")
+        #expect(serializedCSSColor("#112233FF") == "rgb(17, 34, 51)")
+        #expect(serializedCSSColor("#11223300") == "rgba(17, 34, 51, 0)")
+        #expect(serializedCSSColor("#1a2B3c80") == "rgba(26, 43, 60, 0.501961)")
+
+        for invalid in ["#", "#1", "#12", "#12345", "#1234567", "#123456789", "#ggg", "#1234zz"] {
+            #expect(serializedCSSColor(invalid) == nil, "Expected invalid hex: \(invalid)")
+        }
+    }
+
     @Test(
         "malformed color functions do not replace an earlier color",
         arguments: [
