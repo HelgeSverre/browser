@@ -251,6 +251,42 @@ import Web
         #expect(page.title == "true|block ruby|block ruby|rgb(0, 0, 255)|ruby|ruby|block ruby")
     }
 
+    @Test(arguments: ["inline", "block"])
+    func standaloneRubyTextFollowsThePrecedingText(display: String) async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0; font:16px/20px Menlo }
+                p { margin:0; width:200px }
+                span { display:\(display) }
+                em { font:normal 8px/1 Menlo; display:ruby-text }
+                </style>
+                <p>A<span>Base<em>note</em></span><i>B</i></p>
+                <p>A<span>Base<em>ok</em></span><i>B</i></p>
+                <script>
+                  const rows = Array.from(document.querySelectorAll('p'), p => {
+                    const label = p.querySelector('em').getBoundingClientRect();
+                    const next = p.querySelector('i').getBoundingClientRect();
+                    const line = p.getBoundingClientRect();
+                    return [label.left, label.top - line.top, label.width, label.height, next.left,
+                            line.height].map(Math.round);
+                  });
+                  document.title = rows.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 320, height: 180))
+        )
+        #expect(page.diagnostics.isEmpty)
+        let expected =
+            display == "inline" ? "48,0,19,9,67,29|48,-1,10,9,58,28" : "39,19,19,9,0,68|39,19,10,9,0,68"
+        #expect(page.title == expected)
+    }
+
     @Test func computedRelativeInsetsResolveAgainstTheOppositeSideBeforeTransforms() async throws {
         let page = Page(
             html: """

@@ -708,7 +708,7 @@ final class Box {
         let (resolvedDisplay, resolvedListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
         display = resolvedDisplay
         _displayKind = Display(resolvedDisplay)
-        if _displayKind == .ruby { engine.hasRuby = true }
+        if _displayKind == .ruby || _displayKind == .rubyText { engine.hasRuby = true }
         isListItem = resolvedListItem
         let resolvedPositioning: Positioning
         switch style.positionValue {
@@ -2174,6 +2174,7 @@ final class Engine {
         if box.displayKind == .ruby, box.outOfFlow || box.floatSideKind != .none || box.isHTMLRoot {
             box.blockifyDisplay()
         }
+        if hasRuby { wrapStandaloneAnnotations(of: box) }
         if box.displayKind == .blockRuby { wrapRubyContents(of: box) }
         blockifyItems(of: box)
     }
@@ -2192,17 +2193,56 @@ final class Engine {
         }
     }
 
+    /// CSS Ruby 1 §2.2 wraps consecutive misparented annotations, including
+    /// intervening white space. Leave the surrounding base text in normal flow.
+    private func wrapStandaloneAnnotations(of box: Box) {
+        func isAnnotation(_ child: Box) -> Bool {
+            child.displayKind == .rubyText && !child.outOfFlow && child.floatSideKind == .none
+        }
+        guard !box.displayKind.isRuby, box.displayKind != .contents, box.node.tag != "rtc",
+            let first = box.children.firstIndex(where: isAnnotation)
+        else { return }
+        var children = Array(box.children[..<first])
+        var index = first
+        while index < box.children.count {
+            let child = box.children[index]
+            guard isAnnotation(child) else {
+                children.append(child)
+                index += 1
+                continue
+            }
+            var end = index + 1
+            var next = end
+            while next < box.children.count {
+                let sibling = box.children[next]
+                if isAnnotation(sibling) {
+                    end = next + 1
+                } else if !sibling.isWhitespaceOnlyText {
+                    break
+                }
+                next += 1
+            }
+            children.append(anonymousRuby(in: box, children: Array(box.children[index..<end])))
+            index = end
+        }
+        box.children = children
+    }
+
     /// CSS Display 3 §2. The element keeps the outer block box and its
     /// decoration. Its contents form one anonymous inline ruby container.
     private func wrapRubyContents(of box: Box) {
         guard !box.children.isEmpty else { return }
+        box.children = [anonymousRuby(in: box, children: box.children)]
+    }
+
+    private func anonymousRuby(in box: Box, children: [Box]) -> Box {
         var style = box.style.inherited
         style["display"] = "ruby"
         let node = Node(tag: "#anonymous-box")
         node.parent = box.node
         let ruby = Box(node: node, style: style, parent: box, engine: self)
-        ruby.children = box.children
-        box.children = [ruby]
+        ruby.children = children
+        return ruby
     }
 
     /// Whether a new viewport changes values that a box keeps. The cascade also computes the numbers.
