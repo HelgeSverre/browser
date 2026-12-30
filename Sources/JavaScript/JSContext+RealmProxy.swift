@@ -19,6 +19,12 @@ extension JSObject {
     }
 }
 
+/// Access and identity mapping for internal operations across a host view.
+struct JSRealmView {
+    let access: () throws -> JSContext
+    let toLocal: (JSValue) throws -> JSValue
+}
+
 extension JSContext {
     /// Keep the target's code and object graph in its own interpreter. The
     /// embedder supplies identity mapping and revalidates access on every trap.
@@ -137,7 +143,7 @@ extension JSContext {
         }
         let view = try interpreter.makeProxy(.object(target), .object(handler), isView: true)
         view.foreignReference = reference
-        view.proxy?.accessRealm = access
+        view.proxy?.realmView = JSRealmView(access: access, toLocal: toLocal)
         return view
     }
 }
@@ -146,10 +152,10 @@ extension JSObject {
     /// Only host views forward internal slots. Keep observable property reads
     /// and conversions on the view and leave script-created proxies opaque.
     func checkedViewTarget() throws -> JSObject {
-        guard isProxy, let proxy, let object = proxy.viewed, let access = proxy.accessRealm else {
+        guard isProxy, let proxy, let object = proxy.viewed, let view = proxy.realmView else {
             return self
         }
-        _ = try access()
+        _ = try view.access()
         return object
     }
 

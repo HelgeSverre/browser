@@ -1498,6 +1498,45 @@ struct FramePolicyTests {
         #expect(page.title == "about:srcdoc")
     }
 
+    @Test func constructorFallbackUsesTheRealmOfTheNewTarget() async throws {
+        let page = Page(
+            html: """
+                <iframe srcdoc="<p>example</p>"></iframe><script>
+                const frame = document.querySelector("iframe");
+                frame.onload = () => {
+                  const other = frame.contentWindow;
+                  const target = other.eval("(function C() {})");
+                  const arrayPrototype = other.Array.prototype;
+                  other.Array = function Replacement() {};
+                  target.prototype = null;
+                  const bound = target.bind(null);
+                  let reads = 0;
+                  const wrapped = new Proxy(bound, {get(obj, name) {
+                    if (name === "prototype") { reads++; return false; }
+                    return Reflect.get(obj, name);
+                  }});
+                  const proto = (ctor, next) => Object.getPrototypeOf(Reflect.construct(ctor, [], next));
+                  const checks = {
+                    direct: proto(Array, target) === arrayPrototype,
+                    nested: proto(Array, wrapped) === arrayPrototype && reads === 1,
+                    foreign: proto(Object, target) === other.Object.prototype,
+                    ordinary: proto(function Local() {}, bound) === other.Object.prototype
+                  };
+                  const explicit = {};
+                  target.prototype = explicit;
+                  checks.explicit = proto(Array, target) === explicit;
+                  document.title = Object.keys(checks).filter(k => !checks[k]).join() || 'ok';
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func movingAFrameDiscardsItsBrowsingContext() async throws {
         let page = Page(
             html: """

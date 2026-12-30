@@ -92,6 +92,7 @@ extension JSInterpreter {
         prototype: JSObject,
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
+        if installingIntrinsics { intrinsicPrototypes[name] = prototype }
         let function = makeBuiltin(name, length, constructs: true, body)
         // Both gain many keys, and no other object has the same ones.
         function.useDictionaryProperties()
@@ -486,16 +487,18 @@ extension JSInterpreter {
             _,
             arguments,
             newTarget in
-            if let newTarget, newTarget.isCallable,
-                case .object(let prototype) = try interpreter.get(newTarget, "prototype"),
-                prototype !== interpreter.objectPrototype
-            {
+            if let newTarget, newTarget !== interpreter.objectConstructor {
+                let prototype = try interpreter.prototype(
+                    forNew: newTarget,
+                    default: interpreter.objectPrototype
+                )
                 return .object(interpreter.makeObject(prototype: prototype))
             }
             if JSInterpreter.isNullish(arguments.at(0)) { return .object(interpreter.makeObject()) }
             return .object(try interpreter.toObject(arguments.at(0)))
         }
 
+        objectConstructor = object
         method(object, "getPrototypeOf", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             return try interpreter.getPrototypeOf(target).map(JSValue.object) ?? .null
