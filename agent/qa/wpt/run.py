@@ -3,9 +3,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import random
 import sys
 import uuid
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -100,7 +102,24 @@ def prepare_output(output, signature):
     return results
 
 
-async def run(args, base):
+@contextmanager
+def http_servers(serve, logger, config, routes):
+    # Bind both ports on the OS, then publish those exact values for .sub files.
+    host = config.browser_host
+    with ExitStack() as stack:
+        ports = []
+        for _ in range(2):
+            server = serve.start_http_server(
+                logger, host, 0, config.paths, routes, True, config
+            )
+            server.start()
+            stack.callback(server.stop)
+            ports.append(server.port)
+        config.ports["http"] = ports
+        yield f"http://{host}:{ports[0]}/", ports[1]
+
+
+async def run(args, base, alternate_port):
     data = args.manifest.read_bytes()
     jobs = list(inventory(json.loads(data)))
     random.Random(1401).shuffle(jobs)
@@ -146,7 +165,15 @@ async def run(args, base):
                         if proc is None:
                             batch = 0
                             proc = await asyncio.create_subprocess_exec(
-                                WORKER, base, stdin=-1, stdout=-1, stderr=-3
+                                WORKER,
+                                base,
+                                stdin=-1,
+                                stdout=-1,
+                                stderr=-3,
+                                env={
+                                    **os.environ,
+                                    "BROWSER_WPT_ALTERNATE_PORT": str(alternate_port),
+                                },
                             )
                         try:
                             async with asyncio.timeout(job["seconds"] + 1):
@@ -194,6 +221,7 @@ def main():
 
     logger = logging.getLogger()
     b = serve.build_config(logger, doc_root=str(args.root.resolve()))
+    b.browser_host = "127.0.0.1"
     with (
         b as config,
         serve.stash.StashServer(("127.0.0.1", 0), authkey=str(uuid.uuid4())),
@@ -205,14 +233,11 @@ def main():
             "text/javascript",
             "/resources/testharnessreport.js",
         )
-        server = serve.start_http_server(
-            logger, "127.0.0.1", 0, config.paths, routes.get_routes(), True, config
-        )
-        server.start()
-        try:
-            asyncio.run(run(args, f"http://127.0.0.1:{server.port}/"))
-        finally:
-            server.stop()
+        with http_servers(serve, logger, config, routes.get_routes()) as (
+            base,
+            alternate_port,
+        ):
+            asyncio.run(run(args, base, alternate_port))
 
 
 if __name__ == "__main__":

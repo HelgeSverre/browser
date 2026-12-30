@@ -65,9 +65,12 @@ one row per top-level WPT directory. Keep the suites separate.
   fuzzy ranges, viewport sizes and DPI overrides. PENDING counts
   entries with no record yet, including paths outside a prefix.
 
-The controller starts upstream wptserve on one ephemeral HTTP loopback port
-with a custom testharness reporter. The engine session blocks other origins.
-HTTPS, alternate origins, WebSockets and interactive testdriver actions lack
+The controller starts upstream wptserve on two ephemeral HTTP ports at
+`127.0.0.1` with a custom testharness reporter. Substitution fixtures can use
+`{{host}}` with `{{ports[http][0]}}` for the primary origin and
+`{{ports[http][1]}}` for a cross-origin frame. The controller passes the second
+port to the worker in `BROWSER_WPT_ALTERNATE_PORT`. The engine session blocks
+other origins. HTTPS, alternate hosts, WebSockets and interactive testdriver actions lack
 their normal environment. Pages that require them may fail or pass for the
 wrong reason. Test262 here measures the WPT iframe integration. Use the
 dedicated JavaScript harness for language conformance. These measurements
@@ -76,7 +79,7 @@ cannot be compared directly to wpt.fyi browser results.
 ## Check the tooling
 
 ```sh
-swift test --filter 'WebPlatformTests|SourceIndependenceTests'
+agent/test WebPlatformTests SourceIndependenceTests
 cd agent/qa/wpt
 uv run --locked --python 3.12 ruff check .
 uv run --locked --python 3.12 ruff format --check .
