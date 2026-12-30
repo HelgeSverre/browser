@@ -18,8 +18,6 @@
 # builds one bundle; `swift test --help` does not list it in Swift 6.4.
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
-script_path="$script_dir/$(basename "$0")"
-original_args=(${@+"$@"})
 cd "$script_dir/.."
 # shellcheck source=agent/build-env.sh
 source "$script_dir/build-env.sh"
@@ -308,11 +306,12 @@ if [[ -z $skip_build ]]; then
         logs=$1
         verbose=$2
         products=$3
-        shift 3
+        run_id=$4
+        shift 4
         build_args=("$@")
         Tools/BuildWebRTCOpenSSL.sh >/dev/null
         for product in $products; do
-            log=$logs/$product-$$.build.log
+            log=$logs/$product-$run_id.build.log
             cmd=(swift test list "${build_args[@]}" --test-product "$product")
             echo "agent/test (build): ${cmd[*]}" >&2
             echo "agent/test (build): full output in $PWD/$log" >&2
@@ -327,15 +326,53 @@ if [[ -z $skip_build ]]; then
                 exit "$code"
             fi
         done
-    ' _ "$logs" "${verbose:-}" "$products" ${build_args[@]+"${build_args[@]}"} || exit $?
+    ' _ "$logs" "${verbose:-}" "$products" "$$" ${build_args[@]+"${build_args[@]}"} || exit $?
 fi
+
+# SwiftPM has already built and listed this product. Use its own helper for
+# Swift Testing on the pinned Mac toolchain. Leave XCTest discovery, custom
+# toolchains, build paths and forwarded options to swift test.
+direct_test_command() {
+    local product=$1 swift_path usr developer helper binary
+    [[ $OSTYPE == darwin* && -n ${TOOLCHAINS:-} && $(command -v swift) == /usr/bin/swift ]] || return 1
+    [[ $TOOLCHAINS == "$(head -n 1 "$script_dir/toolchain" 2>/dev/null)" ]] || return 1
+    [[ -z ${DYLD_LIBRARY_PATH:-} && -z ${DYLD_FRAMEWORK_PATH:-} ]] || return 1
+    # The pinned toolchain lists Swift Testing names with a parameter list
+    # (including the empty one) and XCTest methods without it. Inspect the
+    # discovery result, including tests inherited from another module.
+    awk -v prefix="$product." '
+        index($0, prefix) == 1 {
+            if ($0 !~ /\)$/) exit 1
+            found = 1
+        }
+        END { if (!found) exit 1 }
+    ' "$logs/$product-$$.build.log" || return 1
+
+    swift_path=$(xcrun --find swift 2>/dev/null) || return 1
+    usr=${swift_path%/bin/swift}
+    developer=$(xcrun --sdk macosx --show-sdk-platform-path 2>/dev/null)/Developer || return 1
+    helper=$usr/libexec/swift/pm/swiftpm-testing-helper
+    binary=$PWD/.build/debug/$product.xctest/Contents/MacOS/$product
+    [[ -x $helper && -x $binary && -f $usr/lib/swift/macosx/testing/libTesting.dylib &&
+        -d $developer/Library/Frameworks/XCTest.framework ]] || return 1
+
+    # Set the loader paths after lockf, which can discard DYLD_* variables.
+    command=(env "DYLD_LIBRARY_PATH=$usr/lib/swift/macosx/testing:$developer/usr/lib"
+        "DYLD_FRAMEWORK_PATH=$developer/Library/Frameworks"
+        "$helper" --test-bundle-path "$binary" --testing-library swift-testing)
+}
 
 # Phase 2: Execute tests under a separate test slot (build slot is already released).
 result=0
 for product in $products; do
-    command=(swift test)
-    [[ -n $skip_build ]] || command+=(--skip-build)
-    command+=(--test-product "$product")
+    direct=
+    if (($# == 0)) && direct_test_command "$product"; then
+        direct=1
+    else
+        command=(swift test)
+        [[ -n $skip_build ]] || command+=(--skip-build)
+        command+=(--test-product "$product")
+    fi
     while IFS=$'\t' read -r owner filter; do
         if [[ $owner == "$product" && -n $filter ]]; then command+=(--filter "$filter"); fi
     done <<<"$plan"
@@ -345,6 +382,9 @@ for product in $products; do
     echo "agent/test: full output in $PWD/$log" >&2
     code=0
     BROWSER_SLOT_LABEL="agent/test $product" browser_run_with_test_lock "${command[@]}" 2>&1 | tee "$log" | report || code=${PIPESTATUS[0]}
+    # Swift Testing returns EX_UNAVAILABLE for an empty selection. Keep the
+    # same diagnostic and exit status as the swift test path below.
+    if [[ -n $direct && $code == 69 && ! -s $log ]]; then code=0; fi
     if ((code)); then
         result=$code
         # A crash or a failed launch may print none of the lines above.
