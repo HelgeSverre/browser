@@ -209,15 +209,25 @@ import Testing
     @Test func bodyReflectsTheHandlersOfItsWindow() async throws {
         let page = try await open(
             """
-            <body onoffline="document.title += event.type"><p onoffline="0"></p><script>
+            <body onoffline="document.title += event.type" onpagereveal="document.title += event.type">
+            <p onoffline="0"></p><script>
               const body = document.body;
               const parsed = window.onoffline === body.onoffline && typeof onoffline === "function";
               dispatchEvent(new Event("offline"));
+              dispatchEvent(new Event("pagereveal"));
+              window.onpagereveal = null;
+              window.onpageswap = function(event) {
+                if (this === window && event.currentTarget === window) document.title += event.type;
+              };
+              dispatchEvent(new Event("pageswap"));
+              body.onpageswap = null;
+              dispatchEvent(new Event("pageswap"));
               const handler = () => {};
               body.onpagehide = handler;
               const set = window.onpagehide === handler;
               body.onpagehide = null;
-              const handlers = ["onbeforeunload", "onpageshow", "onpagehide", "ononline", "onoffline"];
+              const handlers = ["onbeforeunload", "onpageshow", "onpagehide", "ononline", "onoffline",
+                                "onpagereveal", "onpageswap"];
               const placed = handlers.every(name =>
                 Object.hasOwn(window, name) &&
                 Object.hasOwn(HTMLBodyElement.prototype, name) &&
@@ -231,7 +241,7 @@ import Testing
             """
         )
         defer { page.close() }
-        #expect(page.title == "offlinetrue,true,,true,false,true,true,false")
+        #expect(page.title == "offlinepagerevealpageswaptrue,true,,true,false,true,true,false")
     }
 
     @Test func overridesOfTheNavigatorNotifyTheWindow() async throws {
