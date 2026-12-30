@@ -984,11 +984,11 @@ struct CSSAnimationEngineTests {
             CSSParser.normalizedValue("ADD, Accumulate", for: "animation-composition") == "add, accumulate"
         )
 
-        // animation-composition cycles across animation-name and is ignored inside @keyframes.
+        // Composition cycles across animation names. A keyframe can override its own endpoint.
         let sheet = StyleSheet(
             """
             @keyframes a {
-                from { opacity: 0.2; animation-composition: add; }
+                from { opacity: 0.2; animation-composition: replace; }
                 to { opacity: 0.2; }
             }
             @keyframes b { from { opacity: 0.3; } to { opacity: 0.3; } }
@@ -1005,6 +1005,27 @@ struct CSSAnimationEngineTests {
         #expect(style["animation-composition"] == "add, accumulate")
         let (rules, _) = sheet.cssAnimations(for: node, style: style)
         #expect(rules.map(\.composition) == [.add, .accumulate, .add])
+        let first = try #require(rules.first)
+        #expect(first.sampleProperty("opacity", elapsed: 0.5, underlying: "0.4").value == "0.4")
+        #expect(first.sampleOpacity(elapsed: 0.5, underlying: 0.4).opacity == 0.4)
+
+        // Combine each endpoint before extrapolation so the intermediate effect is never clamped early.
+        let size = CSSAnimationEffect(
+            name: "size",
+            properties: [
+                "background-size": [
+                    CSSKeyframeStop(offset: 0, value: "200px 50px"),
+                    CSSKeyframeStop(offset: 1, value: "60px 30px"),
+                ]
+            ],
+            duration: 1,
+            timing: .linear,
+            effectTiming: try #require(TimingFunction.parse("linear(0, 1.5 50%, 1)")),
+            composition: .add
+        )
+        #expect(
+            size.sampleProperty("background-size", elapsed: 0.5, underlying: "40px 15px").value == "30px 35px"
+        )
 
         // Numbers, lengths/percentages, and colors.
         #expect(

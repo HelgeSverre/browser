@@ -95,6 +95,9 @@ struct OpacityTimingTests {
         animation.direction = .reverse
         #expect(animation.sampleOpacity(elapsed: 2, underlying: 1).opacity == 0)
         #expect(TimingFunction.parse("steps(3, jump-none)")?.value(at: 0.5) == 0.5)
+        let steps = try #require(TimingFunction.parse("steps(4, end)"))
+        #expect(steps.value(at: -0.25) == -0.25)
+        #expect(steps.value(at: 1.25) == 1.25)
         #expect(TimingFunction.parse("steps(1, jump-none)") == nil)
         #expect(TimingFunction.parse("steps(2.0)") == nil)
     }
@@ -111,6 +114,13 @@ struct OpacityTimingTests {
     @Test func transitionsClampOvershootAndKeepOldValueDuringDelay() throws {
         #expect(TimingFunction.parse("cubic-bezier(0, 1, 2, 1)") == nil)
         let curve = try #require(TimingFunction.parse("cubic-bezier(0, 2, 1, 2)"))
+        // An overshooting effect can feed out-of-range progress to its keyframe easing.
+        let symmetric = try #require(TimingFunction.parse("cubic-bezier(.25,.5,.75,.5)"))
+        #expect(symmetric.value(at: -0.25) == -0.5)
+        #expect(symmetric.value(at: 1.25) == 1.5)
+        let diagonal = try #require(TimingFunction.parse("cubic-bezier(0,0,1,1)"))
+        #expect(diagonal.value(at: -0.25) == -0.25)
+        #expect(diagonal.value(at: 1.25) == 1.25)
         let transition = CSSTransition(property: "opacity", duration: 1, delay: 1, timing: curve)
         let active = try #require(transition.start(from: "0.25", to: "1"))
         #expect(active.sample(elapsed: 0).value.flatMap(normalizedComponent) == 0.25)

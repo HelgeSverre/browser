@@ -86,7 +86,7 @@ package struct OpacitySample: Sendable, Equatable {
 }
 
 private func interpolateOpacity(from: Double, to: Double, progress: Double) -> Double {
-    if progress == 1 { return to }
+    if progress == 1 { return min(1, max(0, to)) }
     return min(1, max(0, from + (to - from) * progress))
 }
 
@@ -97,7 +97,10 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     package let properties: [String: [CSSKeyframeStop]]
     package let duration: Double
     package var delay: Double
+    /// CSS animation-timing-function is the fallback easing of each keyframe interval.
     package var timing: TimingFunction
+    /// Web Animations applies effect easing once, before selecting that interval.
+    package var effectTiming: TimingFunction
     package var iterations: Double
     package var direction: AnimationDirection
     package var fill: AnimationFill
@@ -113,6 +116,7 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         duration: Double,
         delay: Double = 0,
         timing: TimingFunction = .ease,
+        effectTiming: TimingFunction = .linear,
         iterations: Double = 1,
         direction: AnimationDirection = .normal,
         fill: AnimationFill = .none,
@@ -127,6 +131,7 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         self.duration = duration
         self.delay = delay
         self.timing = timing
+        self.effectTiming = effectTiming
         self.iterations = iterations
         self.direction = direction
         self.fill = fill
@@ -201,6 +206,7 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             duration: 1,
             delay: 0,
             timing: timing,
+            effectTiming: effectTiming,
             iterations: iterations.isFinite && iterations > 0 ? iterations : 1,
             direction: direction,
             fill: .both,
@@ -262,8 +268,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             fraction = 1
         }
         let reversed = direction.isReversed(iteration: iteration)
-        let iterationProgress = reversed ? 1 - fraction : fraction
         let beforeFlag = reversed ? after : before
+        let iterationProgress = effectTiming.value(at: reversed ? 1 - fraction : fraction, before: beforeFlag)
 
         let activeTime: Double
         if before {
@@ -332,67 +338,38 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         let usesUnderlying =
             interval.usesUnderlying || interval.fromComposite != .replace
             || interval.toComposite != .replace
+        // Web Animations §5.3. Combine each endpoint with the underlying value
+        // before interpolation, even when the composite modes are equal.
+        func endpoint(_ raw: String, _ operation: AnimationComposition) -> String {
+            let value = isFontSize ? context.computedFontSize(raw) : raw
+            return CSSInterpolation.composite(
+                property: canonical,
+                underlying: underlying,
+                effect: value,
+                operation: operation,
+                context: context
+            )
+        }
         let value: String
-        if interval.fromComposite == interval.toComposite {
-            let operation = interval.fromComposite
-            let effect: String
-            if operation != .replace || preserveTransformList, canonical == "transform",
-                let preserved = TransformInterpolation.interpolateCSSText(
-                    from: interval.from,
-                    to: interval.to,
-                    progress: interval.eased,
-                    context: context
+        if usesUnderlying, CSSInterpolation.isOpacity(canonical),
+            let from = normalizedComponent(interval.from), let to = normalizedComponent(interval.to),
+            let base = normalizedComponent(underlying)
+        {
+            // Preserve out-of-range sums until the final opacity is sampled.
+            value = CSSInterpolation.formatNumber(
+                interpolateOpacity(
+                    from: interval.fromComposite == .replace ? from : base + from,
+                    to: interval.toComposite == .replace ? to : base + to,
+                    progress: interval.eased
                 )
-            {
-                effect = preserved
-            } else {
-                effect = CSSInterpolation.interpolate(
-                    property: canonical,
-                    from: isFontSize ? context.computedFontSize(interval.from) : interval.from,
-                    to: isFontSize ? context.computedFontSize(interval.to) : interval.to,
-                    progress: interval.eased,
-                    context: context
-                )
-            }
-            value =
-                operation == .replace
-                ? effect
-                : CSSInterpolation.composite(
-                    property: canonical,
-                    underlying: underlying,
-                    effect: effect,
-                    operation: operation,
-                    context: context
-                )
+            )
         } else {
-            // Web Animations 1 §5.3.4: when endpoints differ in composite mode,
-            // composite each endpoint against the underlying value before interpolating.
-            let fromRaw = isFontSize ? context.computedFontSize(interval.from) : interval.from
-            let toRaw = isFontSize ? context.computedFontSize(interval.to) : interval.to
-            let resolvedFrom =
-                interval.fromComposite == .replace
-                ? fromRaw
-                : CSSInterpolation.composite(
-                    property: canonical,
-                    underlying: underlying,
-                    effect: fromRaw,
-                    operation: interval.fromComposite,
-                    context: context
-                )
-            let resolvedTo =
-                interval.toComposite == .replace
-                ? toRaw
-                : CSSInterpolation.composite(
-                    property: canonical,
-                    underlying: underlying,
-                    effect: toRaw,
-                    operation: interval.toComposite,
-                    context: context
-                )
+            let from = endpoint(interval.from, interval.fromComposite)
+            let to = endpoint(interval.to, interval.toComposite)
             if preserveTransformList, canonical == "transform",
                 let preserved = TransformInterpolation.interpolateCSSText(
-                    from: resolvedFrom,
-                    to: resolvedTo,
+                    from: from,
+                    to: to,
                     progress: interval.eased,
                     context: context
                 )
@@ -401,8 +378,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             } else {
                 value = CSSInterpolation.interpolate(
                     property: canonical,
-                    from: resolvedFrom,
-                    to: resolvedTo,
+                    from: from,
+                    to: to,
                     progress: interval.eased,
                     context: context
                 )
@@ -437,18 +414,11 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         let usesUnderlying =
             interval.usesUnderlying || interval.fromComposite != .replace
             || interval.toComposite != .replace
-        let opacity: Double
-        if interval.fromComposite == interval.toComposite {
-            let effect = interpolateOpacity(from: from, to: to, progress: interval.eased)
-            opacity = interval.fromComposite == .replace ? effect : underlying + effect
-        } else {
-            let resolvedFrom = interval.fromComposite == .replace ? from : underlying + from
-            let resolvedTo = interval.toComposite == .replace ? to : underlying + to
-            opacity =
-                interval.eased == 1
-                ? resolvedTo
-                : resolvedFrom + (resolvedTo - resolvedFrom) * interval.eased
-        }
+        let opacity = interpolateOpacity(
+            from: interval.fromComposite == .replace ? from : underlying + from,
+            to: interval.toComposite == .replace ? to : underlying + to,
+            progress: interval.eased
+        )
         return OpacitySample(
             opacity: opacity,
             needsFrame: timingSample.needsFrame,
@@ -473,46 +443,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             before: timingSample.beforeFlag,
             underlying: underlying
         )
-        if interval.fromComposite == interval.toComposite {
-            let operation = interval.fromComposite
-            if operation == .replace {
-                let result = TransformInterpolation.interpolate(
-                    from: interval.from,
-                    to: interval.to,
-                    progress: interval.eased,
-                    context: context
-                )
-                let text =
-                    TransformInterpolation.interpolateCSSText(
-                        from: interval.from,
-                        to: interval.to,
-                        progress: interval.eased,
-                        context: context
-                    ) ?? result?.cssText ?? "none"
-                return (result, text, timingSample.needsFrame, interval.usesUnderlying)
-            }
-            let effectText =
-                TransformInterpolation.interpolateCSSText(
-                    from: interval.from,
-                    to: interval.to,
-                    progress: interval.eased,
-                    context: context
-                ) ?? "none"
-            let composedText =
-                TransformInterpolation.compositeCSSText(
-                    underlying: underlying,
-                    effect: effectText,
-                    operation: operation,
-                    context: context
-                ) ?? effectText
-            let result = TransformInterpolation.composite(
-                underlying: underlying,
-                effect: effectText,
-                operation: operation,
-                context: context
-            )
-            return (result, composedText, timingSample.needsFrame, true)
-        }
+        let usesUnderlying =
+            interval.usesUnderlying || interval.fromComposite != .replace || interval.toComposite != .replace
         let resolvedFrom =
             interval.fromComposite == .replace
             ? interval.from
@@ -544,7 +476,7 @@ package struct CSSAnimationEffect: Equatable, Sendable {
                 progress: interval.eased,
                 context: context
             ) ?? result?.cssText ?? "none"
-        return (result, text, timingSample.needsFrame, true)
+        return (result, text, timingSample.needsFrame, usesUnderlying)
     }
 
     private func resolveInterval(
@@ -566,7 +498,9 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             let composite = last.composite ?? composition
             return (last.value, last.value, composite, composite, 1, false)
         }
-        let next = timingIntervalEnd(stops) { $0.offset > progress || $0.offset == 1 }
+        // Easing may overshoot either end. Extrapolate using the first real
+        // interval when a keyframe already covers the start of the effect.
+        let next = timingIntervalEnd(stops) { $0.offset > max(0, progress) || $0.offset == 1 }
         let from = next == 0 ? CSSKeyframeStop(offset: 0, value: underlying) : stops[next - 1]
         let to = next == stops.count ? CSSKeyframeStop(offset: 1, value: underlying) : stops[next]
         // Implicit endpoints synthesized from the underlying value already equal it,

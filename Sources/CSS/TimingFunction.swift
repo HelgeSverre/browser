@@ -187,9 +187,23 @@ package enum TimingFunction: Equatable, Sendable {
             if before && scaled == step { step -= 1 }
             if position == .start || position == .both { step += 1 }
             let jumps = count + (position == .both ? 1 : position == .none ? -1 : 0)
-            return min(1, max(0, step / jumps))
+            // CSS Easing §2.3.1 clamps only on the side where the input is in range.
+            if progress >= 0 { step = max(0, step) }
+            if progress <= 1 { step = min(jumps, step) }
+            return step / jumps
         case .cubicBezier(let x1, let y1, let x2, let y2):
             if progress == 0 || progress == 1 { return progress }
+            // CSS Easing §2.2.1 extends the curve along its endpoint tangents.
+            if progress < 0 {
+                if x1 > 0 { return progress * y1 / x1 }
+                if x2 > 0 { return progress * y2 / x2 }
+                return 0
+            }
+            if progress > 1 {
+                if x2 < 1 { return 1 + (progress - 1) * (1 - y2) / (1 - x2) }
+                if x1 < 1 { return 1 + (progress - 1) * (1 - y1) / (1 - x1) }
+                return 1
+            }
             func cubic(_ t: Double, _ a: Double, _ b: Double) -> Double {
                 let s = 1 - t
                 return 3 * s * t * (s * a + t * b) + t * t * t
