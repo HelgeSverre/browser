@@ -2138,6 +2138,66 @@ public struct StyleSheet: Sendable {
         )
     }
 
+    /// A custom property can change after the base cascade was cached. Recompute its
+    /// direct consumers from winning declarations, preserving any effects on those
+    /// longhands themselves. Never write the samples back into the base cascade.
+    package func animatedVariableOverrides(
+        for node: Node,
+        pseudoElement: String?,
+        sampled style: ComputedStyle,
+        animated: Set<String>,
+        inheriting parent: ComputedStyle,
+        containers: [ContainerSnapshot],
+        rootFontSize: Double
+    ) -> [String: String] {
+        let matched = match(node, pseudoElement: pseudoElement)
+        let sheet = matched.scope.flatMap { shadowSheets[$0] } ?? self
+        var candidates = sheet.cascadeCandidates(
+            for: matched,
+            containers: containers,
+            rootFontSize: rootFontSize
+        )
+        if let resets = candidates.removeValue(forKey: "all") {
+            sheet.applyAll(resets, to: &candidates, inheriting: parent)
+        }
+        let deferred = candidates.compactMap { name, choices -> Declaration? in
+            guard !name.hasPrefix("--"), !animated.contains(name),
+                let winner = Candidate.winner(choices), winner.declaration.hasSubstitution,
+                !winner.declaration.value.referencedCustomProperties.isDisjoint(with: animated),
+                name != "overlay" || winner.origin == .userAgent
+            else { return nil }
+            return winner.declaration
+        }
+        guard !deferred.isEmpty else { return [:] }
+        var result = style
+        var needingElement: [String] = []
+        sheet.resolveVariables(
+            deferred,
+            in: &result,
+            inheriting: parent,
+            needingElement: &needingElement,
+            rollback: SubstitutedRollback { candidates[$0] ?? [] }
+        )
+        if !needingElement.isEmpty {
+            let element = sheet.elementContext(
+                for: result,
+                inheriting: parent,
+                containers: containers,
+                rootFontSize: rootFontSize,
+                treeCount: matched.treeCount
+            )
+            for name in needingElement { element.compute(name, in: &result) }
+        }
+        var overrides: [String: String] = [:]
+        for declaration in deferred {
+            let name = declaration.name
+            if result[name] != style[name] {
+                overrides[name] = result[name] ?? CSSInterpolation.initialValue(for: name)
+            }
+        }
+        return overrides
+    }
+
     private func resolveVariables(
         _ deferred: [Declaration],
         in result: inout ComputedStyle,
@@ -2174,7 +2234,15 @@ public struct StyleSheet: Sendable {
                     if expansions[pending] == nil {
                         expansions[pending] =
                             resolver.substituting(declaration.value).map {
-                                CSSParser.expand(name: shorthand, value: $0, important: declaration.important)
+                                let expanded = CSSParser.expand(
+                                    name: shorthand,
+                                    value: $0,
+                                    important: declaration.important
+                                )
+                                // One invalid component invalidates the entire pending shorthand.
+                                return expanded.allSatisfy {
+                                    CSSPropertyValue.normalized($0.value, for: $0.name) != nil
+                                } ? expanded : []
                             } ?? []
                     }
                     let longhand = expansions[pending]?.first { $0.name == name }

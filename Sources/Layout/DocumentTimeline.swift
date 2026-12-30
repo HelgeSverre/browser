@@ -1633,10 +1633,8 @@ package final class DocumentTimeline {
             }
         }
 
-        let mt = next.sampleMainThreadOverrides(at: time)
-        noteStacking(mt.overrides)
         let applied = box.applyAnimatedStyle(
-            mt.overrides,
+            boxOverrides(for: next, at: time, box: box, parent: parent, sheet: sheet),
             parent: parent,
             fonts: fonts,
             sheet: sheet
@@ -1802,6 +1800,32 @@ package final class DocumentTimeline {
     /// Whether an effect may have given a box a stacking level that its own style does not have.
     private(set) var changesStacking = false
 
+    private func boxOverrides(
+        for state: State,
+        at time: Instant,
+        box: Box,
+        parent: Box?,
+        sheet: StyleSheet?
+    ) -> [String: String] {
+        var overrides = state.sampleMainThreadOverrides(at: time).overrides
+        if let sheet, let node = state.node, overrides.keys.contains(where: { $0.hasPrefix("--") }) {
+            var sampled = box.cascadedStyle
+            for (name, value) in overrides { sampled[name] = value }
+            let dependent = sheet.animatedVariableOverrides(
+                for: node,
+                pseudoElement: state.pseudo,
+                sampled: sampled,
+                animated: Set(overrides.keys),
+                inheriting: parent?.cascadedStyle ?? [:],
+                containers: box.ancestorContainers,
+                rootFontSize: box.rootFontSize
+            )
+            overrides.merge(dependent) { direct, _ in direct }
+        }
+        noteStacking(overrides)
+        return overrides
+    }
+
     private func noteStacking(_ overrides: [String: String]) {
         if !changesStacking, overrides.keys.contains(where: ComputedStyle.stackingProperties.contains) {
             changesStacking = true
@@ -1915,9 +1939,8 @@ package final class DocumentTimeline {
                     transformChanged: hadTransform != (box.transformEffect != nil),
                     on: box
                 )
-                let mt = state.sampleMainThreadOverrides(at: time)
-                noteStacking(mt.overrides)
-                applyMainThread(mt.overrides, to: box, parent: parent)
+                let overrides = boxOverrides(for: state, at: time, box: box, parent: parent, sheet: sheet)
+                applyMainThread(overrides, to: box, parent: parent)
             } else if box.opacityEffect != nil || box.transformEffect != nil
                 || !box.animatedBaseStyle.isEmpty
             {
@@ -2126,7 +2149,14 @@ package final class DocumentTimeline {
         recomputeLifecycleEventDeadline(at: time)
     }
 
-    package func computedStyle(for node: Node, pseudo: String?, base: ComputedStyle) -> ComputedStyle {
+    package func computedStyle(
+        for node: Node,
+        pseudo: String?,
+        base: ComputedStyle,
+        sheet: StyleSheet? = nil,
+        inheriting parent: @autoclosure () -> ComputedStyle? = nil,
+        containers: @autoclosure () -> [ContainerSnapshot] = []
+    ) -> ComputedStyle {
         let key = Target(node, pseudo: pseudo)
         guard let state = states[key], state.node === node, state.hasAnyEffects else { return base }
         let time = now()
@@ -2193,6 +2223,18 @@ package final class DocumentTimeline {
             for (name, value) in transition.modalDefaults where !props.contains(name) {
                 result[name] = value
             }
+        }
+        if let sheet, props.contains(where: { $0.hasPrefix("--") && result[$0] != base[$0] }) {
+            let dependent = sheet.animatedVariableOverrides(
+                for: node,
+                pseudoElement: pseudo,
+                sampled: result,
+                animated: props,
+                inheriting: parent() ?? [:],
+                containers: containers(),
+                rootFontSize: ctx.rootFontSize
+            )
+            for (name, value) in dependent { result[name] = value }
         }
         return result
     }

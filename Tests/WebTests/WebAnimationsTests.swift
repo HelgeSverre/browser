@@ -622,6 +622,88 @@ import Testing
         #expect(page.title == animated + "|10px 20px|5px 6px")
     }
 
+    @Test func animatedVariablesUpdateComputedAndUsedLonghands() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  div { position: relative; --space: 4px; left: var(--space); top: var(--missing, 6px);
+                        width: calc(30px + var(--space)); height: 10px }
+                  @keyframes shift { from { --space: 20px } to { --space: 100px } }
+                </style>
+                <div></div>
+                <script>
+                  const box = document.querySelector('div'), samples = [];
+                  function read() {
+                    const style = getComputedStyle(box), bounds = box.getBoundingClientRect();
+                    samples.push([style.left, style.width, style.top, bounds.x, bounds.width].join());
+                  }
+                  function sample(effect) {
+                    effect.pause();
+                    for (const time of [250, 750]) {
+                      effect.currentTime = time;
+                      read();
+                    }
+                    effect.cancel();
+                    read();
+                  }
+                  read();
+                  sample(box.animate({'--space': ['20px', '100px']}, 1000));
+                  CSS.registerProperty({ name:'--space', syntax:'<length>', inherits:false, initialValue:'0px' });
+                  box.style.animation = 'shift 1s linear paused';
+                  sample(box.getAnimations()[0]);
+                  document.title = samples.join('|');
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        let expected = [4, 20, 100, 4, 40, 80, 4].map { "\($0)px,\($0 + 30)px,6px,\($0),\($0 + 30)" }
+        #expect(page.title == expected.joined(separator: "|"))
+    }
+
+    @Test func animatedVariablesRespectWinningLonghandsAndOtherEffects() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  div { --gap: 7px; margin: var(--gap); margin-left: 2px; padding: var(--gap) }
+                </style>
+                <div></div>
+                <script>
+                  const box = document.querySelector('div'), samples = [];
+                  function read() {
+                    const style = getComputedStyle(box);
+                    samples.push(style.marginLeft, style.marginRight, style.paddingTop);
+                  }
+                  const gap = box.animate({'--gap': ['14px', '9px red']}, 1000);
+                  gap.pause();
+                  gap.currentTime = 250;
+                  const padding = box.animate({paddingTop: ['20px', '40px']}, 1000);
+                  padding.pause();
+                  padding.currentTime = 500;
+                  read();
+                  padding.cancel();
+                  read();
+                  gap.currentTime = 750;
+                  read();
+                  gap.cancel();
+                  read();
+                  document.title = samples.join();
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "2px,14px,30px,2px,14px,14px,2px,0px,0px,2px,7px,7px")
+    }
+
     @Test func registeredLengthsInterpolateWhileUnregisteredPropertiesRemainDiscrete() async throws {
         let page = Page(
             html: """

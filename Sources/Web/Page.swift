@@ -363,12 +363,26 @@ public final class Page {
         let sheet = styleSheet
         let hasQueries = sheet.hasContainerQueries
         let id = DocumentTimeline.Target(node, pseudo: pseudoElement)
+        var parentStyle: ComputedStyle?
+        func sampled(_ base: ComputedStyle) -> ComputedStyle {
+            return timeline.computedStyle(
+                for: node,
+                pseudo: pseudoElement,
+                base: base,
+                sheet: sheet,
+                inheriting: parentStyle
+                    ?? (pseudoElement == nil ? node.flatTreeParent : node).flatMap {
+                        computedStyles[.init($0, pseudo: nil)]
+                    },
+                containers: hasQueries
+                    ? clientGeometry?.containerSnapshots(for: node, pseudoElement: pseudoElement) ?? [] : []
+            )
+        }
         if !hasQueries, let cached = computedStyles[id] {
-            return timeline.computedStyle(for: node, pseudo: pseudoElement, base: cached)
+            return sampled(cached)
         }
         var usesContainers = hasQueries
         var inherited: ComputedStyle = [:]
-        var parentStyle: ComputedStyle?
         var hiddenRoot: Node?
         let viewportSize = clientGeometry?.viewport?.size ?? .zero
         func resolveInheritedLengths(
@@ -501,7 +515,7 @@ public final class Page {
                 timeline.discardSubtree(hiddenRoot)
             }
             // Hiding removes CSS effects but script-created animations still apply.
-            return timeline.computedStyle(for: node, pseudo: pseudoElement, base: inherited)
+            return sampled(inherited)
         }
         timeline.updateStyle(
             for: node,
@@ -511,7 +525,7 @@ public final class Page {
             parentStyle: parentStyle,
             viewport: clientGeometry?.viewport?.size ?? .zero
         )
-        return timeline.computedStyle(for: node, pseudo: pseudoElement, base: inherited)
+        return sampled(inherited)
     }
 
     /// Flush pending style updates into `DocumentTimeline` before `getAnimations()`.
