@@ -272,10 +272,14 @@ extension Box {
                     }
                     if !box.isInlineContainer {
                         // CSSOM View measures the padding edge before transforms.
-                        let padding = local.inset(by: box.border).size
+                        let gutters = box.scrollbarGutters
+                        let padding = local.inset(by: box.border).inset(by: gutters).size
                         boxes[id]?.used = box.used
                         boxes[id]?.isAbsolutelyPositioned = box.outOfFlow
-                        boxes[id]?.borderOffset = CGPoint(x: box.border.left, y: box.border.top)
+                        boxes[id]?.borderOffset = CGPoint(
+                            x: box.border.left + gutters.left,
+                            y: box.border.top + gutters.top
+                        )
                         boxes[id]?.size = box.node === viewportElement ? viewport : padding
                         boxes[id]?.scrollSize = CGSize(
                             width: padding.width + box.scrollableExtent.width,

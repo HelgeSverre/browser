@@ -358,6 +358,11 @@ extension Engine {
             let cascaded = cascadedStyle(for: box.node, parent: styleParent, pseudoElement: box.pseudoElement)
             if !box.hasViewportTypography, hasViewportTypography(cascaded) { return false }
             let updated = resolvedFontSize(in: cascaded, parent: styleParent)
+            if box.overflow.allowsWheelY,
+                VerticalScrollbar(box: box, style: updated, sheet: sheet) != box.scrollbarState?.vertical
+            {
+                return false
+            }
 
             // A document-wide selector or animation can rule out direct lookup.
             // Continue checking the whole cascade, including hidden children and
@@ -1087,7 +1092,9 @@ extension Engine {
             if let cw = nodeStyle["column-width"], !cw.isEmpty, cw != "auto" { return nil }
         }
 
-        if isClient, scrollbarStyle == .classic, Overflow(style: nodeStyle, node: node).scrollable {
+        if isClient, scrollbarStyle == .classic || sheet.hasPseudoElementRules("-webkit-scrollbar"),
+            Overflow(style: nodeStyle, node: node).scrollable
+        {
             return nil
         }
 

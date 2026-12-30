@@ -12,6 +12,10 @@ struct ChromeCDPCapture {
         "classic-scrollbars",
         help: "Disable overlay scrollbars."
     )
+    private static let showScrollbarsOption = Flag(
+        "show-scrollbars",
+        help: "Keep scrollbars visible for fixtures that measure their layout and paint."
+    )
     private static let clientRectsOption = Flag(
         "client-rects",
         help: "Include DOM client rectangles for rendered elements with a class."
@@ -44,6 +48,7 @@ struct ChromeCDPCapture {
         parameters: [
             scaleOption,
             classicOption,
+            showScrollbarsOption,
             clientRectsOption,
             fixtureArgument,
             screenshotArgument,
@@ -97,13 +102,14 @@ struct ChromeCDPCapture {
         }
         let screenshotURL = URL(fileURLWithPath: screenshotPath).standardizedFileURL
         let frameDumpURL = URL(fileURLWithPath: frameDumpPath).standardizedFileURL
-        let flags = [
+        var flags = [
             // Cross-origin frames can bypass CDP. Block network resolution for the whole profile too.
             "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
-            "--disable-gpu", "--hide-scrollbars", "--num-raster-threads=1",
+            "--disable-gpu", "--num-raster-threads=1",
             classic ? "--disable-features=OverlayScrollbar" : "--enable-features=OverlayScrollbar",
             "--force-prefers-reduced-motion", "--window-size=1280,900",
         ]
+        if !parsed[showScrollbarsOption] { flags.append("--hide-scrollbars") }
         try await ChromeDevToolsClient.withBrowser(arguments: flags, deviceScaleFactor: scale) { client in
             let sessionID = try await client.attachPage(width: width, height: height)
             try await capture(

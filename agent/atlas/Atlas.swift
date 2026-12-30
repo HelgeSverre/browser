@@ -73,10 +73,9 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
         || !fm.fileExists(atPath: dump.path)
     {
         if fm.fileExists(atPath: stamp.path) { try fm.removeItem(at: stamp) }
-        _ = try run(
-            out.appendingPathComponent("capture"),
-            [file.path, chrome.path, dump.path, String(width), String(height), "--client-rects"]
-        )
+        var args = [file.path, chrome.path, dump.path, String(width), String(height), "--client-rects"]
+        if page.html.contains(#"<meta name="show-scrollbars">"#) { args.append("--show-scrollbars") }
+        _ = try run(out.appendingPathComponent("capture"), args)
         try key.write(to: stamp, atomically: true, encoding: .utf8)
     }
     let trace = try run(

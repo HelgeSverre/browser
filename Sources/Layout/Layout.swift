@@ -333,6 +333,7 @@ final class Box {
     var ignoresContentHeight = false
     var flowOffsetY = 0.0
     let overflow: Overflow
+    var scrollbarState: ScrollbarState?
     let baseContainment: SizeContainment
     let contentVisibility: ContentVisibility
     var isAutoSkipped = false
@@ -2475,6 +2476,11 @@ final class Engine {
                 return false
             }
             let updated = resolvedFontSize(in: cascaded, parent: parent)
+            if box.overflow.allowsWheelY,
+                VerticalScrollbar(box: box, style: updated, sheet: sheet) != box.scrollbarState?.vertical
+            {
+                return false
+            }
             if updated != box.cascadedStyle {
                 styleChanged = true
                 let changed = updated.changedNames(from: box.cascadedStyle)
@@ -2667,6 +2673,11 @@ final class Engine {
         {
             return
         }
+        if box.overflow.allowsWheelY, sheet.hasPseudoElementRules("-webkit-scrollbar") {
+            let vertical = VerticalScrollbar(box: box, style: box.style, sheet: sheet)
+            if vertical != nil && box.scrollbarState == nil { box.scrollbarState = ScrollbarState() }
+            box.scrollbarState?.vertical = vertical
+        }
         if overrides == nil && !box.style.hasDeclaredMargin {
             box.margin = Edges()
         } else {
@@ -2803,8 +2814,8 @@ final class Engine {
         recentFontCascades.removeAll(keepingCapacity: true)
         clearLayoutMeasurements()
         if capitalizesText { markWordStarts(in: root) }
-        layout(root, width: viewport.width, height: viewport.height)
         root.propagateOverflowToViewport(offsets: scrollOffsets)
+        layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
         positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
         clearLayoutMeasurements()
@@ -2849,23 +2860,26 @@ final class Engine {
         defer { definiteHeight.value = outerHeight }
         definiteHeight.value = height
         prepare(box, width: width, overrides: overrides)
-        box.overflowExtent = .zero
-        box.startOverflow = 0
-        box.flowOffsetY = 0
-        box.ellipsized = nil
-        box.columnRules.removeAll(keepingCapacity: true)
-        box.framesetRules.removeAll(keepingCapacity: true)
-        box.columnFragments = nil
-        box.legendLayout = nil
-        box.firstLineBaseline = nil
-        box.lines.removeAll(keepingCapacity: true)
-        box.textStrokes.removeAll(keepingCapacity: true)
-        box.emphasisMarks.removeAll(keepingCapacity: true)
-        box.textSources.removeAll(keepingCapacity: true)
-        box.interactionFragments.removeAll(keepingCapacity: true)
-        box.decoratedInlines.removeAll(keepingCapacity: true)
-        box.inlineLayers.removeAll(keepingCapacity: true)
-        box.unshiftedBaselines = nil
+        func clearFragments() {
+            box.overflowExtent = .zero
+            box.startOverflow = 0
+            box.flowOffsetY = 0
+            box.ellipsized = nil
+            box.columnRules.removeAll(keepingCapacity: true)
+            box.framesetRules.removeAll(keepingCapacity: true)
+            box.columnFragments = nil
+            box.legendLayout = nil
+            box.firstLineBaseline = nil
+            box.lines.removeAll(keepingCapacity: true)
+            box.textStrokes.removeAll(keepingCapacity: true)
+            box.emphasisMarks.removeAll(keepingCapacity: true)
+            box.textSources.removeAll(keepingCapacity: true)
+            box.interactionFragments.removeAll(keepingCapacity: true)
+            box.decoratedInlines.removeAll(keepingCapacity: true)
+            box.inlineLayers.removeAll(keepingCapacity: true)
+            box.unshiftedBaselines = nil
+        }
+        clearFragments()
         func prop(_ key: String) -> String {
             overrides?.string(for: key, in: box.style) ?? box[key]
         }
@@ -2970,13 +2984,13 @@ final class Engine {
             if let keywordMin { outer = max(outer, keywordMin) }
         }
         if box.isTable { outer = max(outer, minimumTableWidth(of: box, width: available)) }
-        let w = max(0, outer - extra.width)
+        let inner = max(0, outer - extra.width)
         if parent != nil {
             // CSS 2 §10.3.3: resolve auto margins before positioning descendants.
             let leftAuto = overrides == nil ? box.style.isAutoMarginLeft : prop("margin-left") == "auto"
             let rightAuto = overrides == nil ? box.style.isAutoMarginRight : prop("margin-right") == "auto"
             if leftAuto || rightAuto {
-                let remaining = max(0, available - w - extra.width)
+                let remaining = max(0, available - inner - extra.width)
                 if leftAuto {
                     box.margin.left = rightAuto ? (remaining / 2).layoutUnit() : remaining
                     box.preparedState = nil
@@ -2997,88 +3011,119 @@ final class Engine {
             ?? (heightKeyword == nil || heightKeyword == .stretch ? ratio?.height(forWidth: outer) : nil)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
         let empty = box.containment == .both ? emptyHeight(of: box) : nil
-        if box.isQueryContainer {
-            let actualHeight = empty.map { h ?? max(minimum, min($0, maximum)) }
-            resizeContainer(box, to: (width: w, height: actualHeight))
-        }
-        if box.isPercentageColumnBarrier { percentageColumnBarriers += 1 }
-        defer { if box.isPercentageColumnBarrier { percentageColumnBarriers -= 1 } }
-        let flowButton = box.isFlowButton
-        // CSS 2 §10.1 & §10.5: the root element's containing block is the
-        // initial containing block, whose dimensions match the viewport.
-        let childHeight = box.node.tag == "#document" ? height : h
-        definiteHeight.value = box.isGrid || box.isTable ? nil : childHeight
-        var natural = 0.0
-        if box.skipsContents {
-            natural = empty ?? 0
-        } else if box.node.tag == "#text" {
-            var lines: InlineLines?
-            natural = inline([.box(box, nil)], in: box, y: 0, width: w, lines: &lines)
-        } else if box.isReplaced {
-            natural = h ?? box.embeddedViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
-        } else if let size = box.nativeControlSize {
-            natural = size.height
-        } else if box.usesTextControl {
-            natural =
-                box.usesContentFieldSizing ? box.textControlContentHeight(width: w) : box.textControlHeight
-        } else if box.select != nil, box.node.isListBox {
-            natural = box.layoutListBox(width: w)
-        } else if box.isGrid {
-            natural = grid(box, width: w, height: h, heightLimits: minimum...maximum)
-        } else if box.isFlex {
-            natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
-        } else if box.isTable {
-            natural = table(
-                box,
-                width: w,
-                height: h,
-                heightLimits: minimum...maximum,
-                heightCoversCaptions: forcedHeight != nil || ownHeight == nil && stretchHeight != nil
-            )
-        } else if box.isFrameset {
-            natural = frameset(box, width: w, height: h)
-        } else if box.isMultiColumn {
-            natural = multiColumn(box, width: w, height: h)
-        } else {
-            natural = blockWithFloats(box, width: w, height: childHeight, parent: flowButton ? nil : parent)
-            if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
-                natural = box.lineHeight
+        // A custom automatic bar depends on the height of the contents.
+        // Narrow only this formatting context and reuse the decision when
+        // nested scrollers are measured again during the same layout pass.
+        let bar = box.scrollbarState
+        var reserve = bar?.overflowGeneration == prepareGeneration
+        while true {
+            var w = inner
+            if bar?.vertical != nil {
+                let gutters = Scrollbar.reservedGutters(
+                    for: box,
+                    style: scrollbarStyle,
+                    overflowsX: false,
+                    overflowsY: reserve
+                )
+                w = max(0, w - gutters.horizontal)
             }
+            if box.isQueryContainer {
+                let actualHeight = empty.map { h ?? max(minimum, min($0, maximum)) }
+                resizeContainer(box, to: (width: w, height: actualHeight))
+            }
+            if box.isPercentageColumnBarrier { percentageColumnBarriers += 1 }
+            defer { if box.isPercentageColumnBarrier { percentageColumnBarriers -= 1 } }
+            let flowButton = box.isFlowButton
+            // CSS 2 §10.1 & §10.5: the root element's containing block is the
+            // initial containing block, whose dimensions match the viewport.
+            let childHeight = box.node.tag == "#document" ? height : h
+            definiteHeight.value = box.isGrid || box.isTable ? nil : childHeight
+            var natural = 0.0
+            if box.skipsContents {
+                natural = empty ?? 0
+            } else if box.node.tag == "#text" {
+                var lines: InlineLines?
+                natural = inline([.box(box, nil)], in: box, y: 0, width: w, lines: &lines)
+            } else if box.isReplaced {
+                natural = h ?? box.embeddedViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
+            } else if let size = box.nativeControlSize {
+                natural = size.height
+            } else if box.usesTextControl {
+                natural =
+                    box.usesContentFieldSizing
+                    ? box.textControlContentHeight(width: w) : box.textControlHeight
+            } else if box.select != nil, box.node.isListBox {
+                natural = box.layoutListBox(width: w)
+            } else if box.isGrid {
+                natural = grid(box, width: w, height: h, heightLimits: minimum...maximum)
+            } else if box.isFlex {
+                natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
+            } else if box.isTable {
+                natural = table(
+                    box,
+                    width: w,
+                    height: h,
+                    heightLimits: minimum...maximum,
+                    heightCoversCaptions: forcedHeight != nil || ownHeight == nil && stretchHeight != nil
+                )
+            } else if box.isFrameset {
+                natural = frameset(box, width: w, height: h)
+            } else if box.isMultiColumn {
+                natural = multiColumn(box, width: w, height: h)
+            } else {
+                natural = blockWithFloats(
+                    box,
+                    width: w,
+                    height: childHeight,
+                    parent: flowButton ? nil : parent
+                )
+                if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
+                    natural = box.lineHeight
+                }
+            }
+            let contentHeight = empty ?? natural
+            let minHeightKeyword = box.intrinsicKeyword(.minHeight, overrides: overrides)
+            let maxHeightKeyword = box.intrinsicKeyword(.maxHeight, overrides: overrides)
+            let keywordMinHeight = minHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
+            let keywordMaxHeight = maxHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
+            let effectiveMinimum = max(minimum, keywordMinHeight ?? 0)
+            let effectiveMaximum = min(maximum, keywordMaxHeight ?? .infinity)
+            var used = h ?? contentHeight
+            if specifiedHeight == nil, ratio != nil, !box.isReplaced,
+                !box.overflow.scrollable,
+                overrides == nil
+                    ? (box.style.boxDimension(.minHeight) == nil
+                        || box.style.boxDimension(.minHeight) == .auto)
+                        && box.style.boxLengthExtra(.minHeight) == nil
+                    : (prop("min-height").isEmpty || prop("min-height") == "auto")
+            {
+                used = max(used, contentHeight)
+            }
+            used =
+                box.isTable
+                ? natural : max(effectiveMinimum, min(used, max(effectiveMinimum, effectiveMaximum)))
+            let tableWidth = box.isTable ? (box.tableState?.layout?.width ?? w) : inner
+            box.frame.size = CGSize(width: tableWidth + extra.width, height: used + extra.height)
+            if isCell {
+                // A cell reports its free space here until the table aligns its content.
+                box.flowOffsetY = max(0, used - natural)
+            } else if let aligned = Self.blockAlignContentOffset(for: box, free: used - natural) {
+                box.flowOffsetY += aligned
+            } else if flowButton {
+                // HTML buttons center their anonymous flow box when it fits. Flex and
+                // grid buttons distribute the available space in their own layout.
+                box.flowOffsetY = max(0, (used - natural) / 2)
+            }
+            // A block that clamps its lines has reported where the rest of them end.
+            let bottom = max(natural, box.overflowExtent.height)
+            box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
+            guard let bar, let vertical = bar.vertical, vertical.width > 0,
+                box.overflow.y == .auto, box.overflowExtent.height > 0, w == inner, !reserve
+            else { break }
+            bar.overflowGeneration = prepareGeneration
+            reserve = true
+            clearFragments()
         }
-        let contentHeight = empty ?? natural
-        let minHeightKeyword = box.intrinsicKeyword(.minHeight, overrides: overrides)
-        let maxHeightKeyword = box.intrinsicKeyword(.maxHeight, overrides: overrides)
-        let keywordMinHeight = minHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
-        let keywordMaxHeight = maxHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
-        let effectiveMinimum = max(minimum, keywordMinHeight ?? 0)
-        let effectiveMaximum = min(maximum, keywordMaxHeight ?? .infinity)
-        var used = h ?? contentHeight
-        if specifiedHeight == nil, ratio != nil, !box.isReplaced,
-            !box.overflow.scrollable,
-            overrides == nil
-                ? (box.style.boxDimension(.minHeight) == nil || box.style.boxDimension(.minHeight) == .auto)
-                    && box.style.boxLengthExtra(.minHeight) == nil
-                : (prop("min-height").isEmpty || prop("min-height") == "auto")
-        {
-            used = max(used, contentHeight)
-        }
-        used =
-            box.isTable ? natural : max(effectiveMinimum, min(used, max(effectiveMinimum, effectiveMaximum)))
-        let tableWidth = box.isTable ? (box.tableState?.layout?.width ?? w) : w
-        box.frame.size = CGSize(width: tableWidth + extra.width, height: used + extra.height)
-        if isCell {
-            // A cell reports its free space here until the table aligns its content.
-            box.flowOffsetY = max(0, used - natural)
-        } else if let aligned = Self.blockAlignContentOffset(for: box, free: used - natural) {
-            box.flowOffsetY += aligned
-        } else if flowButton {
-            // HTML buttons center their anonymous flow box when it fits. Flex and
-            // grid buttons distribute the available space in their own layout.
-            box.flowOffsetY = max(0, (used - natural) / 2)
-        }
-        // A block that clamps its lines has reported where the rest of them end.
-        let bottom = max(natural, box.overflowExtent.height)
-        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 

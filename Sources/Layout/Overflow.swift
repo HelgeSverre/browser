@@ -315,12 +315,23 @@ extension Box {
         }
         let initialOverflowsX = overflowExtent.width > 0 || reachableStartOverflow > 0
         let initialOverflowsY = overflowExtent.height > 0
-        let gutters = Scrollbar.reservedGutters(
-            for: self,
-            style: offsets.scrollbarStyle,
-            overflowsX: initialOverflowsX,
-            overflowsY: initialOverflowsY
-        )
+        func reservation(overflowsX: Bool) -> Edges {
+            Scrollbar.reservedGutters(
+                for: self,
+                style: offsets.scrollbarStyle,
+                overflowsX: overflowsX,
+                overflowsY: initialOverflowsY
+            )
+        }
+        var gutters = reservation(overflowsX: initialOverflowsX)
+        // Custom vertical gutters were applied during child layout. A fixed
+        // child can fit the original width but overhang the narrower port.
+        if !initialOverflowsX, scrollbarState?.vertical != nil,
+            maxCornerX > max(0, used.width - gutters.horizontal)
+        {
+            overflowExtent.width = maxCornerX - max(0, used.width - gutters.horizontal)
+            gutters = reservation(overflowsX: true)
+        }
         setScrollbarGutters(gutters)
         if gutters.top > 0 || gutters.right > 0 || gutters.bottom > 0 || gutters.left > 0 {
             let innerUsed = CGSize(
@@ -332,9 +343,8 @@ extension Box {
                 textGeometry = field
                 overflowExtent = field.overflowExtent
             } else {
-                // Only expand overflow along axes that already overflowed or unconditionally
-                // reserve a track, so width:auto children laid out before gutter reservation
-                // do not invent spurious cross-axis scrollbars.
+                // Native gutters are reserved after laying out auto-width children.
+                // Don't create cross-axis overflow just from that reservation.
                 if initialOverflowsX {
                     overflowExtent.width += used.width - innerUsed.width
                 } else if overflow.x == .scroll {
