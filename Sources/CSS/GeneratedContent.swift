@@ -81,7 +81,39 @@ package enum GeneratedContent {
         }.joined(separator: " ")
     }
 
-    private enum AttrType {
+    /// A stand-alone typed attr() in a length or color declaration. Only
+    /// validated numeric and color tokens can come from the element.
+    struct AttributeValue: Sendable {
+        let name: String
+        fileprivate let type: AttrType
+        fileprivate let fallback: String?
+
+        static func parse(_ value: String, for property: String) -> Self? {
+            guard let first = value.utf8.first, first | 0x20 == UInt8(ascii: "a"),
+                isASCIIEqualIgnoringCase(value.utf8.prefix(5), "attr(")
+            else { return nil }
+            switch property {
+            case "width", "height", "min-width", "max-width", "min-height", "max-height",
+                "inline-size", "block-size", "min-inline-size", "max-inline-size", "min-block-size",
+                "max-block-size", "top", "right", "bottom", "left", "margin-top", "margin-right",
+                "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom",
+                "padding-left",
+                "color", "background-color", "border-top-color", "border-right-color", "border-bottom-color",
+                "border-left-color", "outline-color", "column-rule-color", "caret-color", "accent-color",
+                "text-emphasis-color":
+                var parser = Parser(value)
+                return parser.typedAttribute()
+            default:
+                return nil
+            }
+        }
+
+        func substituting(_ raw: String?) -> String? {
+            raw.flatMap(type.format) ?? fallback
+        }
+    }
+
+    fileprivate enum AttrType: Sendable {
         case string
         case unit(String)
         case syntax(String)
@@ -108,6 +140,8 @@ package enum GeneratedContent {
             case .string:
                 return raw
             case .unit(let unit):
+                // CSS Values 5 §8.7. An unknown unit selects the fallback.
+                guard unit == "%" || Self.validUnits.contains(unit) else { return nil }
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let number = cssNumber(trimmed) else { return nil }
                 return Self.formatNumber(number) + unit
@@ -157,27 +191,8 @@ package enum GeneratedContent {
         }
 
         private static func parseDimension(_ text: String) -> (number: Double, unit: String)? {
-            guard !text.isEmpty else { return nil }
-            var index = text.startIndex
-            if text[index] == "+" || text[index] == "-" {
-                index = text.index(after: index)
-            }
-            var digits = false
-            while index < text.endIndex, text[index].isNumber {
-                digits = true
-                index = text.index(after: index)
-            }
-            if index < text.endIndex, text[index] == "." {
-                let afterDot = text.index(after: index)
-                guard afterDot < text.endIndex, text[afterDot].isNumber else { return nil }
-                index = afterDot
-                while index < text.endIndex, text[index].isNumber {
-                    digits = true
-                    index = text.index(after: index)
-                }
-            }
-            guard digits, let number = cssNumber(String(text[..<index])) else { return nil }
-            return (number, String(text[index...]).lowercased())
+            guard let number = numberPrefix(text) else { return nil }
+            return (number.value, String(text[number.end...]).asciiLowercased)
         }
     }
 
@@ -340,7 +355,25 @@ package enum GeneratedContent {
             return fallback ?? .text("")
         }
 
-        private mutating func parseAttrType() -> AttrType? {
+        mutating func typedAttribute() -> AttributeValue? {
+            guard take("attr(") else { return nil }
+            skipWhitespace()
+            guard let raw = identifier(), let name = cssIdentifier(raw) else { return nil }
+            skipWhitespace()
+            guard let type = parseAttrType(inDeclaration: true) else { return nil }
+            switch type {
+            case .unit, .syntax("<number>"), .syntax("<integer>"), .syntax("<color>"),
+                .syntax("<length>"), .syntax("<percentage>"), .syntax("<length-percentage>"):
+                break
+            default: return nil
+            }
+            skipWhitespace()
+            let fallback = take(",") ? argument(throughCommas: true) : nil
+            guard take(")"), position == input.count else { return nil }
+            return AttributeValue(name: name, type: type, fallback: fallback)
+        }
+
+        private mutating func parseAttrType(inDeclaration: Bool = false) -> AttrType? {
             if take("type(") {
                 skipWhitespace()
                 let syntax: String
@@ -357,6 +390,10 @@ package enum GeneratedContent {
             }
             if take("%") { return .unit("%") }
             guard let token = identifier()?.lowercased() else { return nil }
+            if inDeclaration {
+                guard token != "raw-string", cssIdentifier(token) != nil else { return nil }
+                return token == "number" ? .syntax("<number>") : .unit(token)
+            }
             switch token {
             case "string", "raw-string": return .string
             case "number": return .syntax("<number>")

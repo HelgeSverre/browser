@@ -664,6 +664,58 @@ import Web
         #expect(page.title == "20px|28px|2|6|rgb(0, 0, 255)|solid|28|14.5|22.4")
     }
 
+    @Test func typedAttributeValuesFollowTheirOwnElementAndFallback() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body { margin:0; font-size:10px; color:purple }
+                  div { width:80px; width:attr(data-width px, 12px);
+                    margin-left:attr(data-gap type(<length>), 1px);
+                    color:blue; color:attr(data-ink type(<color>), red) }
+                </style>
+                <div data-width=36 data-gap=2em data-ink=lime></div>
+                <div data-width=28 data-gap=3px data-ink="#112233"></div>
+                <aside style="width:attr(data-size em, 1em)"></aside>
+                <script>
+                  const [a, b] = document.querySelectorAll('div');
+                  const c = document.querySelector('aside'), style = getComputedStyle(a);
+                  const log = [];
+                  function read() {
+                    log.push(style.width, a.offsetWidth, a.offsetLeft, style.color,
+                             b.offsetWidth, b.offsetLeft, getComputedStyle(b).color, c.offsetWidth);
+                  }
+                  read();
+                  a.setAttribute('data-width','44');
+                  a.setAttribute('data-gap','wrong');
+                  a.setAttribute('data-ink','purple');
+                  c.setAttribute('data-size','3');
+                  read();
+                  a.removeAttribute('data-width');
+                  a.removeAttribute('data-gap');
+                  a.setAttribute('data-ink','wrong');
+                  c.removeAttribute('data-size');
+                  read();
+                  log.push(CSS.supports('width','attr(data-width px, 12px)'),
+                           CSS.supports('color','attr(data-ink type(<color>), red)'));
+                  document.title = log.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 160))
+        )
+        #expect(page.diagnostics.isEmpty)
+        let peer = "28|3|rgb(17, 34, 51)"
+        #expect(
+            page.title == "36px|36|20|rgb(0, 255, 0)|\(peer)|10|"
+                + "44px|44|1|rgb(128, 0, 128)|\(peer)|30|"
+                + "12px|12|1|rgb(255, 0, 0)|\(peer)|10|true|true"
+        )
+    }
+
     @Test func computedPseudoStylesInheritFromTheirOriginAndStayLive() async throws {
         let page = Page(
             html: #"""

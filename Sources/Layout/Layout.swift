@@ -2094,6 +2094,7 @@ final class Engine {
         rules: StyleSheet.MatchedRules,
         siblings: SiblingStyles? = nil
     ) -> ComputedStyle {
+        if !rules.valueAttributes.isEmpty { generatedAttributes.formUnion(rules.valueAttributes) }
         var style: ComputedStyle
         if let cached = siblings?.lookup(rules) {
             style = cached
