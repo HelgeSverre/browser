@@ -84,23 +84,25 @@ final class JSNameTable {
     private struct Key: Equatable {
         var word0: UInt64 = 0
         var word1: UInt64 = 0
-        let count: UInt32
-        let hash: UInt32
+        let count: Int
+
+        // Derive the slot from the two stored words so the key can keep the full source length.
+        @inline(__always)
+        var hash: Int {
+            var mixed = (word0 ^ UInt64(truncatingIfNeeded: count)) &* 0x9e37_79b9_7f4a_7c15
+            mixed = (mixed ^ (mixed >> 32) ^ word1) &* 0xff51_afd7_ed55_8ccd
+            return Int(truncatingIfNeeded: mixed ^ (mixed >> 32))
+        }
 
         var isShort: Bool { count <= 16 }
         var isASCII: Bool { (word0 | word1) & 0x8080_8080_8080_8080 == 0 }
 
-        @inline(__always)
-        static func == (lhs: Key, rhs: Key) -> Bool {
-            lhs.count == rhs.count && lhs.word0 == rhs.word0 && lhs.word1 == rhs.word1
-        }
-
         /// `bytes` must have at least 16 readable bytes behind the name.
         @inline(__always)
         init(_ bytes: UnsafePointer<UInt8>, count: Int) {
+            self.count = count
             let raw = UnsafeRawPointer(bytes)
             if count <= 16 {
-                self.count = UInt32(truncatingIfNeeded: count)
                 var w0 = UInt64(littleEndian: raw.loadUnaligned(as: UInt64.self))
                 var w1: UInt64 = 0
                 if count > 8 {
@@ -112,8 +114,6 @@ final class JSNameTable {
                 word0 = w0
                 word1 = w1
             } else {
-                precondition(count <= Int(UInt32.max))
-                self.count = UInt32(count)
                 var value: UInt64 = 0xcbf2_9ce4_8422_2325
                 var offset = 0
                 while offset + 8 <= count {
@@ -132,9 +132,6 @@ final class JSNameTable {
                 word0 = value
                 word1 = UInt64(littleEndian: raw.loadUnaligned(as: UInt64.self))
             }
-            var mixed = (word0 ^ UInt64(truncatingIfNeeded: count)) &* 0x9e37_79b9_7f4a_7c15
-            mixed = (mixed ^ (mixed >> 32) ^ word1) &* 0xff51_afd7_ed55_8ccd
-            hash = UInt32(truncatingIfNeeded: mixed ^ (mixed >> 32))
         }
     }
 
@@ -175,7 +172,7 @@ final class JSNameTable {
                 let key = JSNameTable.withPadding(text) { Key($0, count: $1) }
                 (names + number).initialize(to: Name(key: key, text: text))
                 (strings + number).initialize(to: JSString(text))
-                JSNameTable.place(number, hash: Int(key.hash), in: slots, mask: Self.mask)
+                JSNameTable.place(number, hash: key.hash, in: slots, mask: Self.mask)
             }
             self.names = UnsafePointer(names)
             self.strings = UnsafePointer(strings)
@@ -228,7 +225,7 @@ final class JSNameTable {
     /// The name with the UTF-8 at `bytes`, which has at least 16 readable bytes behind the name.
     func intern(_ bytes: UnsafePointer<UInt8>, count: Int) -> JSName {
         let key = Key(bytes, count: count)
-        let hash = Int(key.hash)
+        let hash = key.hash
         var unusedSlot = 0
         if let index = Self.find(
             key,
@@ -276,7 +273,7 @@ final class JSNameTable {
             }
             own = larger
         }
-        let text = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(key.count)), as: UTF8.self)
+        let text = String(decoding: UnsafeBufferPointer(start: bytes, count: key.count), as: UTF8.self)
         own.initializeElement(at: ownCount, to: Name(key: key, text: text))
         ownCount += 1
         if ownCount > 8, ownCount * 2 > slots.count {
@@ -287,7 +284,7 @@ final class JSNameTable {
             let mask = count - 1
             let places = slots.baseAddress.unsafelyUnwrapped
             for index in 0..<ownCount {
-                Self.place(index, hash: Int(own[index].key.hash), in: places, mask: mask)
+                Self.place(index, hash: own[index].key.hash, in: places, mask: mask)
             }
         } else if let emptySlot {
             slots[emptySlot] = UInt32(ownCount)
@@ -328,7 +325,7 @@ final class JSNameTable {
 
     /// Whether the text of a name is `bytes`, for a length that is already known to be the same.
     private static func hasText(_ name: UnsafePointer<Name>, _ bytes: UnsafePointer<UInt8>) -> Bool {
-        let count = Int(name.pointee.key.count)
+        let count = name.pointee.key.count
         return name.pointee.text.utf8.withContiguousStorageIfAvailable { storage in
             guard storage.count == count, let stored = storage.baseAddress else { return false }
             let lhs = UnsafeRawPointer(stored)
