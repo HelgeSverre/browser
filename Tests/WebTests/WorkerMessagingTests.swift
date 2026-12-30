@@ -191,7 +191,7 @@ struct WorkerMessagingTests {
             const bytes = new Uint8Array([1, 2]);
             const first = bytes.buffer;
             const second = new ArrayBuffer(1);
-            const data = new DataView(first);
+            const data = new DataView(first, 1);
             const marker = new Error('getter');
             const throwing = { get value() { throw marker; } };
             function rejected(value, transfer) {
@@ -220,6 +220,10 @@ struct WorkerMessagingTests {
             ).description == "DataCloneError"
         )
         #expect(try context.evaluate("second.detached && bytes[1] === 2").description == "true")
+        #expect(
+            try context.evaluate("data.byteOffset === 1 && data.byteLength === 1 && data.getUint8(0) === 2")
+                .description == "true"
+        )
         #expect(try context.evaluate("rejected(null, [first, second])").description == "DataCloneError")
         #expect(try context.evaluate("rejected(throwing, [first, second])").description == "getter")
         #expect(
@@ -232,7 +236,15 @@ struct WorkerMessagingTests {
             ).description == "true"
         )
         #expect(try context.evaluate("rejected(data, [])").description == "DataCloneError")
-        #expect(throws: JSError.self) { try context.evaluate("data.byteLength") }
+        #expect(
+            try context.evaluate("Object.is(data.byteLength, 0) && Object.is(data.byteOffset, 0)").description
+                == "true"
+        )
+        #expect(
+            try context.evaluate(
+                "(() => { try { data.getUint8(0); } catch (e) { return e instanceof TypeError; } })()"
+            ).description == "true"
+        )
     }
 
     @Test func transfersBackingStorageAcrossTheWorkerBoundaryInBothDirections() async throws {
