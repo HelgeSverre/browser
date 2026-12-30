@@ -1542,7 +1542,7 @@ struct DOMRectTests {
         )
         #expect(trace.count == 5)
 
-        // Replacing a text node with an element must still fall back to full layout.
+        // Replacing a text node with an element must not use text-only reflow.
         _ = try context.evaluate(
             """
             const child = document.createElement('span');
@@ -1552,7 +1552,7 @@ struct DOMRectTests {
             """
         )
         #expect(trace.count == 6)
-        #expect(trace.entries[5].kind == .full)
+        #expect(trace.entries[5].kind == .flow || trace.entries[5].kind == .full)
     }
 
     @Test func nonStructuralAttributesSkipInvalidationUnlessSelectedAndClassNameReusesGeometry() async throws
@@ -1635,5 +1635,227 @@ struct DOMRectTests {
         ).description
         #expect(afterDataSelector == "70")
         #expect(trace.count == 4)
+    }
+
+    @Test func childListHiddenAndVisibleMutationsReuseLayoutSafely() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin: 0 }
+                #list > div { height: 20px }
+                #scratch > div { height: 30px }
+                .hidden { display: none }
+                </style>
+                <div id="list"><div>a</div><div>b</div></div>
+                <div id="scratch"></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 240, height: 120)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        // Establish initial presented layout (retain it because ClientGeometry holds a weak ref).
+        let kept = page.makeLayout(viewport: CGSize(width: 240, height: 120))
+        defer { _ = kept.contentHeight }
+        _ = kept.paint(scroll: 0)
+        let before = trace.entries.count
+
+        // Appending and removing display:none elements and scripts must not trigger full rebuild or reflow.
+        let h0 = try context.evaluate("document.documentElement.scrollHeight;").description
+        #expect(h0 == "120")
+        #expect(trace.entries.dropFirst(before).isEmpty, "after h0: \(trace.entries.dropFirst(before))")
+
+        let h1 = try context.evaluate(
+            """
+            const frame = document.createElement('iframe');
+            frame.style.display = 'none';
+            document.body.appendChild(frame);
+            document.documentElement.scrollHeight;
+            """
+        ).description
+        #expect(h1 == "120")
+        #expect(trace.entries.dropFirst(before).isEmpty, "after h1 iframe: \(trace.entries.dropFirst(before))")
+
+        let h2 = try context.evaluate(
+            """
+            const probe = document.createElement('div');
+            probe.className = 'hidden';
+            document.body.appendChild(probe);
+            document.documentElement.scrollHeight;
+            """
+        ).description
+        #expect(h2 == "120")
+        #expect(trace.entries.dropFirst(before).isEmpty, "after h2 div.hidden: \(trace.entries.dropFirst(before))")
+
+        let h3 = try context.evaluate(
+            """
+            const script = document.createElement('script');
+            document.head.appendChild(script);
+            document.documentElement.scrollHeight;
+            """
+        ).description
+        #expect(h3 == "120")
+        #expect(trace.entries.dropFirst(before).isEmpty, "after h3 script: \(trace.entries.dropFirst(before))")
+
+        let h4 = try context.evaluate(
+            """
+            frame.remove();
+            probe.remove();
+            script.remove();
+            document.documentElement.scrollHeight;
+            """
+        ).description
+        #expect(h4 == "120")
+        #expect(trace.entries.dropFirst(before).isEmpty, "after h4 remove: \(trace.entries.dropFirst(before))")
+
+        // Insert-and-remove before reading geometry is also a no-op.
+        let probeHeights = try context.evaluate(
+            """
+            const temp = document.createElement('div');
+            document.documentElement.appendChild(temp);
+            temp.remove();
+            document.documentElement.scrollHeight;
+            """
+        ).description
+        #expect(probeHeights == "120")
+        #expect(trace.entries.dropFirst(before).isEmpty)
+
+        // Appending and removing visible elements uses localized block-reflow instead of full rebuild.
+        let visibleHeights = try context.evaluate(
+            """
+            const scratch = document.getElementById('scratch');
+            const items = [];
+            for (let i = 0; i < 5; i++) {
+                const d = document.createElement('div');
+                d.textContent = 'row ' + i;
+                scratch.appendChild(d);
+                items.push(d);
+            }
+            const hAdded = document.documentElement.scrollHeight;
+            for (const d of items) d.remove();
+            const hRemoved = document.documentElement.scrollHeight;
+            [hAdded, hRemoved].join(',');
+            """
+        ).description
+        #expect(visibleHeights == "190,120")
+        let afterVisible = Array(trace.entries.dropFirst(before))
+        #expect(!afterVisible.isEmpty)
+        #expect(afterVisible.allSatisfy { $0.kind == .flow })
+    }
+
+    @Test(arguments: [
+        (
+            "div.item:last-child { height: 50px }",
+            "const n = document.createElement('div'); n.style.display='none'; document.getElementById('box').appendChild(n);",
+            ".item",
+            "50,20"
+        ),
+        (
+            "div.item:last-child > span { display: block; height: 60px }",
+            "const n = document.createElement('div'); n.style.display='none'; document.getElementById('box').appendChild(n);",
+            ".item > span",
+            "60,18"
+        ),
+        (
+            "div.item:nth-child(2) { height: 55px }",
+            "const n = document.createElement('div'); n.style.display='none'; const box = document.getElementById('box'); box.insertBefore(n, box.firstChild);",
+            ".item",
+            "20,55"
+        ),
+        (
+            ".marker + .item { height: 70px }",
+            "const n = document.createElement('div'); n.className='marker'; n.style.display='none'; const box = document.getElementById('box'); box.insertBefore(n, box.firstChild);",
+            ".item",
+            "20,70"
+        ),
+        (
+            ".marker ~ .item { height: 75px }",
+            "const n = document.createElement('div'); n.className='marker'; n.style.display='none'; const box = document.getElementById('box'); box.insertBefore(n, box.firstChild);",
+            ".item",
+            "20,75"
+        ),
+        (
+            "#box:empty { height: 80px }",
+            "const n = document.createElement('div'); n.style.display='none'; const box = document.getElementById('box'); box.replaceChildren();",
+            "#box",
+            "20,80"
+        ),
+        (
+            "#wrap:has(.flag) .item { height: 85px }",
+            "const n = document.createElement('div'); n.className='flag'; n.style.display='none'; document.getElementById('box').appendChild(n);",
+            ".item",
+            "20,85"
+        ),
+    ])
+    func childListReuseRespectsStructuralAndRelativeSelectors(
+        css: String,
+        script: String,
+        selector: String,
+        expected: String
+    ) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin: 0 }
+                .item { height: 20px }
+                .item > span { display: block; height: 18px }
+                \(css)
+                </style>
+                <div id="wrap"><div id="box"><div class="item"><span>x</span></div></div></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 240, height: 160)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        let result = try context.evaluate(
+            """
+            const target = document.querySelector('\(selector)');
+            const h0 = target.getBoundingClientRect().height;
+            \(script)
+            const h1 = target.getBoundingClientRect().height;
+            [h0, h1].join(',');
+            """
+        ).description
+        #expect(result == expected)
+    }
+
+    @Test func insertingStyleElementInHeadOrBodyRebuildsStyles() async throws {
+        for target in ["document.head", "document.body"] {
+            let session = BrowserSession()
+            let page = Page(
+                html: """
+                    <!doctype html><style>
+                    body { margin: 0 }
+                    #box { height: 20px }
+                    </style>
+                    <div id="box"></div>
+                    """,
+                url: URL(string: "https://example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, viewport: .init(size: CGSize(width: 240, height: 160)))
+            _ = page.makeLayout(viewport: CGSize(width: 240, height: 160)).paint(scroll: 0)
+            let context = try #require(try page.scriptRealm(using: session)).context
+
+            let heights = try context.evaluate(
+                """
+                const box = document.getElementById('box');
+                const h0 = box.getBoundingClientRect().height;
+                const s = document.createElement('style');
+                s.textContent = '#box { height: 64px }';
+                \(target).appendChild(s);
+                const h1 = box.getBoundingClientRect().height;
+                [h0, h1].join(',');
+                """
+            ).description
+            #expect(heights == "20,64")
+        }
     }
 }

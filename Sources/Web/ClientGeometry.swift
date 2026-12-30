@@ -155,6 +155,15 @@ final class ClientGeometry {
     /// when LayoutEngine can recreate the exact single unclipped region.
     private var retainedHitRegions: [HitRegion]?
     private var retainedHitNodes: [ObjectIdentifier: Node]?
+    private struct WeakNode {
+        weak var node: Node?
+    }
+    private weak var childListPresentedCandidate: LayoutEngine?
+    private var childListMeasurementCandidate: LayoutEngine?
+    private var dirtyChildParents: [WeakNode] = []
+    private var dirtyChildParentIDs: Set<ObjectIdentifier> = []
+    private var headStyleOwners: (head: WeakNode, ids: Set<ObjectIdentifier>)?
+    private var bodyStyleOwners: (body: WeakNode, ids: Set<ObjectIdentifier>)?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     /// A script can measure a frame before the embedding page first paints it.
@@ -318,11 +327,16 @@ final class ClientGeometry {
         measurement = nil
         presentedCandidate = nil
         measurementCandidate = nil
+        childListPresentedCandidate = nil
+        childListMeasurementCandidate = nil
+        dirtyChildParents.removeAll(keepingCapacity: true)
+        dirtyChildParentIDs.removeAll(keepingCapacity: true)
         retainedBoxes = nil
         retainedHitRegions = nil
         retainedHitNodes = nil
         textChange = nil
         self.layout = layout
+        recordHeadStyleOwners(from: layout)
         awaitsPresentation = false
         needsObserverSample = false
         self.viewport = viewport
@@ -364,6 +378,10 @@ final class ClientGeometry {
         // damage classification proves the change is paint-only or out-of-flow
         // repositioning.
         if reason == "style-attribute", parent == nil, textChange == nil {
+            childListPresentedCandidate = nil
+            childListMeasurementCandidate = nil
+            dirtyChildParents.removeAll(keepingCapacity: true)
+            dirtyChildParentIDs.removeAll(keepingCapacity: true)
             if let currentPresented {
                 presentedCandidate = currentPresented
                 measurementCandidate = nil
@@ -391,9 +409,6 @@ final class ClientGeometry {
         }
         presentedCandidate = nil
         measurementCandidate = nil
-        retainedBoxes = nil
-        retainedHitRegions = nil
-        retainedHitNodes = nil
         styleMutation = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
@@ -408,11 +423,54 @@ final class ClientGeometry {
                             && child.children.allSatisfy { $0.tag == "#text" })
                 })
             {
+                childListPresentedCandidate = nil
+                childListMeasurementCandidate = nil
+                dirtyChildParents.removeAll(keepingCapacity: true)
+                dirtyChildParentIDs.removeAll(keepingCapacity: true)
+                retainedBoxes = nil
+                retainedHitRegions = nil
+                retainedHitNodes = nil
                 textChange = (parent, previous)
                 isFullyInvalidated = false
                 return
             }
         }
+        // Retain the existing box tree across child-list mutations so hidden
+        // insertions/removals avoid layout and visible splices reuse unaffected
+        // sibling subtrees and styles. The style-attribute path above stays isolated.
+        if reason == "child-list", let parent, textChange == nil, parent.isElement,
+            !parent.isInsideStyleElement, parent.root(composed: false).tag == "#document",
+            let candidate = currentPresented ?? currentMeasurement
+                ?? childListPresentedCandidate ?? childListMeasurementCandidate
+        {
+            if childListPresentedCandidate == nil && childListMeasurementCandidate == nil {
+                if let currentPresented {
+                    childListPresentedCandidate = currentPresented
+                    childListMeasurementCandidate = nil
+                } else {
+                    childListPresentedCandidate = nil
+                    childListMeasurementCandidate = currentMeasurement
+                }
+                retainedBoxes = currentBoxes
+                retainedHitRegions = currentHitRegions
+                retainedHitNodes = currentHitNodes
+            }
+            let parentID = ObjectIdentifier(parent)
+            if dirtyChildParentIDs.insert(parentID).inserted {
+                dirtyChildParents.append(WeakNode(node: parent))
+            }
+            _ = candidate
+            measurement = nil
+            isFullyInvalidated = false
+            return
+        }
+        childListPresentedCandidate = nil
+        childListMeasurementCandidate = nil
+        dirtyChildParents.removeAll(keepingCapacity: true)
+        dirtyChildParentIDs.removeAll(keepingCapacity: true)
+        retainedBoxes = nil
+        retainedHitRegions = nil
+        retainedHitNodes = nil
         textChange = nil
         measurement = nil
         isFullyInvalidated = !hasResizeObservers && trace == nil
@@ -421,6 +479,43 @@ final class ClientGeometry {
     private static func isOrdinaryContent(_ node: Node) -> Bool {
         node.namespace == .html && node.shadowRoot == nil && !node.isListedControl
             && !node.isStyleSheetOwner && !["script", "slot", "option"].contains(node.tag)
+    }
+
+    private func recordHeadStyleOwners(from layout: LayoutEngine) {
+        let rootNode = layout.documentElement
+        let html = rootNode.tag == "#document" ? rootNode.firstElementChild : rootNode
+        if let head = html?.children.first(where: { $0.tag == "head" }) {
+            let ids = Set(
+                head.flatTreeChildren.filter(\.containsStyleSheetAffectingNode).map(ObjectIdentifier.init)
+            )
+            headStyleOwners = (WeakNode(node: head), ids)
+        } else {
+            headStyleOwners = nil
+        }
+        if let body = html?.children.first(where: { $0.tag == "body" }) {
+            let ids = Set(
+                body.flatTreeChildren.filter(\.containsStyleSheetAffectingNode).map(ObjectIdentifier.init)
+            )
+            bodyStyleOwners = (WeakNode(node: body), ids)
+        } else {
+            bodyStyleOwners = nil
+        }
+    }
+
+    private func styleOwnersUnchanged(for parent: Node) -> Bool {
+        let snapshot: (WeakNode, Set<ObjectIdentifier>)?
+        if parent.tag == "head" {
+            snapshot = headStyleOwners.map { ($0.head, $0.ids) }
+        } else if parent.tag == "body" {
+            snapshot = bodyStyleOwners.map { ($0.body, $0.ids) }
+        } else {
+            return true
+        }
+        guard let (weakParent, ids) = snapshot, weakParent.node === parent else { return false }
+        let current = Set(
+            parent.flatTreeChildren.filter(\.containsStyleSheetAffectingNode).map(ObjectIdentifier.init)
+        )
+        return current == ids
     }
 
     /// Publish fresh measurements to image load handlers even if the next
@@ -622,6 +717,41 @@ final class ClientGeometry {
                 refreshScrollTimelines(in: measurement)
                 return measurement
             }
+            if change.parent.isElement, !change.parent.isInsideStyleElement,
+                change.parent.root(composed: false).tag == "#document",
+                styleOwnersUnchanged(for: change.parent)
+            {
+                let start = trace.map { _ in ContinuousClock.now }
+                switch measurement.updateForChildListChanges(
+                    parents: [change.parent],
+                    isStylesheetAffecting: { $0.containsStyleSheetAffectingNode }
+                ) {
+                case .unchanged:
+                    isFullyInvalidated = false
+                    if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                    return measurement
+                case .reflow:
+                    isFullyInvalidated = false
+                    boxes = nil
+                    cachedHitRegions = nil
+                    cachedHitNodes = nil
+                    if let start, let trace {
+                        trace.record(
+                            .init(
+                                duration: start.duration(to: .now),
+                                triggers: pendingTriggers,
+                                reader: reader,
+                                kind: .flow
+                            )
+                        )
+                    }
+                    pendingTriggers.removeAll(keepingCapacity: true)
+                    refreshScrollTimelines(in: measurement)
+                    return measurement
+                case .paintOnly, .repositionedOutOfFlow, .rebuild:
+                    break
+                }
+            }
             self.measurement = nil
         }
         if let candidate = presentedCandidate ?? measurementCandidate {
@@ -693,6 +823,65 @@ final class ClientGeometry {
                 break
             }
         }
+        if let candidate = childListPresentedCandidate ?? childListMeasurementCandidate {
+            let wasPresented = candidate === childListPresentedCandidate
+            let savedBoxes = retainedBoxes
+            let savedHitRegions = retainedHitRegions
+            let savedHitNodes = retainedHitNodes
+            let rawParents = dirtyChildParents
+            childListPresentedCandidate = nil
+            childListMeasurementCandidate = nil
+            dirtyChildParents.removeAll(keepingCapacity: true)
+            dirtyChildParentIDs.removeAll(keepingCapacity: true)
+            retainedBoxes = nil
+            retainedHitRegions = nil
+            retainedHitNodes = nil
+            let parents = rawParents.compactMap(\.node)
+            if parents.count == rawParents.count,
+                !parents.isEmpty,
+                parents.allSatisfy({
+                    $0.isElement && !$0.isInsideStyleElement
+                        && $0.root(composed: false).tag == "#document"
+                        && styleOwnersUnchanged(for: $0)
+                })
+            {
+                let start = trace.map { _ in ContinuousClock.now }
+                switch candidate.updateForChildListChanges(
+                    parents: parents,
+                    isStylesheetAffecting: { $0.containsStyleSheetAffectingNode }
+                ) {
+                case .unchanged:
+                    if wasPresented { layout = candidate } else { measurement = candidate }
+                    isFullyInvalidated = false
+                    boxes = savedBoxes
+                    cachedHitRegions = savedHitRegions
+                    cachedHitNodes = savedHitNodes
+                    if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                    return candidate
+                case .reflow:
+                    if wasPresented { layout = candidate } else { measurement = candidate }
+                    isFullyInvalidated = false
+                    boxes = nil
+                    cachedHitRegions = nil
+                    cachedHitNodes = nil
+                    if let start, let trace {
+                        trace.record(
+                            .init(
+                                duration: start.duration(to: .now),
+                                triggers: pendingTriggers,
+                                reader: reader,
+                                kind: .flow
+                            )
+                        )
+                    }
+                    pendingTriggers.removeAll(keepingCapacity: true)
+                    refreshScrollTimelines(in: candidate)
+                    return candidate
+                case .paintOnly, .repositionedOutOfFlow, .rebuild:
+                    break
+                }
+            }
+        }
         guard let viewport = resolveViewport() else { return nil }
         // Consecutive script reads and writes can share a synchronous measurement
         // until a style change, resize or real paint replaces it.
@@ -720,6 +909,7 @@ final class ClientGeometry {
         }
         if let measurement {
             hasLaidOut = true
+            recordHeadStyleOwners(from: measurement)
             refreshScrollTimelines(in: measurement)
         }
         boxes = nil
