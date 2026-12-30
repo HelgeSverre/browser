@@ -27,6 +27,29 @@ struct TextEncodingTests {
         #expect(result == "�\"\0�|TypeError|A|�0� ")
     }
 
+    @Test func fatalStreamErrorsResetTheDecoderAfterArgumentConversion() throws {
+        let result = try evaluateString(
+            """
+            (() => {
+                const d = new TextDecoder("iso-2022-jp", {fatal: true});
+                const chunk = (...bytes) => d.decode(Uint8Array.of(...bytes), {stream: true});
+                chunk(27, 40, 74); // Enter Roman mode, where byte 92 means the yen sign.
+                try { d.decode({}); } catch {}
+                const before = chunk(92);
+                let error;
+                try { chunk(0x80); } catch (e) { error = e.name; }
+                const after = chunk(92);
+                const utf = new TextDecoder("utf-8", {fatal: true});
+                utf.decode(Uint8Array.of(65), {stream: true});
+                try { utf.decode(Uint8Array.of(255), {stream: true}); } catch {}
+                const fresh = utf.decode(Uint8Array.of(239, 187, 191, 66));
+                return [before, error, after.charCodeAt(0), fresh].join("|");
+            })()
+            """
+        )
+        #expect(result == "¥|TypeError|92|B")
+    }
+
     @Test func documentEncodingSelectionAndQueryFallback() throws {
         let url = URL(string: "https://example.org/")!
         let prefix = Data(

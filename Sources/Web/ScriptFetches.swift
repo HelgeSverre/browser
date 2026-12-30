@@ -424,13 +424,17 @@ final class ScriptFetches {
     /// A buffered response is ready immediately but is still delivered as a
     /// networking task, so a synchronous abort can cancel it.
     func enqueueLocal(
-        _ response: Response,
+        _ response: Response?,
         for consumer: Consumer,
         client: URL? = nil,
         initiatorType: String? = nil
     ) -> Int {
         nextID &+= 1
         consumers[nextID] = consumer
+        guard let response else {
+            inbox.post(Reply(id: nextID, delivery: .finished(success: false)), at: now())
+            return nextID
+        }
         if let client, let initiatorType {
             resourceRecords[nextID] = ResourceRecord(
                 url: response.url,
@@ -441,6 +445,9 @@ final class ScriptFetches {
             )
         }
         inbox.post(Reply(id: nextID, delivery: .head(response, nil)), at: now())
+        if case .stream = consumer {
+            inbox.post(Reply(id: nextID, delivery: .finished(success: true)), at: now())
+        }
         return nextID
     }
 
@@ -922,7 +929,13 @@ final class ScriptFetches {
                 }
             }
             if case .stream(let update) = consumers[reply.id] {
-                try update(.headers(head))
+                if head.data.isEmpty {
+                    try update(.headers(head))
+                } else {
+                    // Deliver a buffered body like a network chunk, keeping only metadata on the request.
+                    try update(.headers(head.withData(Data())))
+                    try update(.bytes(head.data))
+                }
             } else if case .promise(let promise, let owner) = consumers.removeValue(forKey: reply.id),
                 let response
             {
