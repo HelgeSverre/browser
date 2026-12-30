@@ -1295,8 +1295,140 @@ extension Array where Element == DrawCommand {
     }
 }
 
+enum FontMetricsBacking {
+    case system
+    case fontFile(FontFile, FontFile.VariantKey)
+    case localOnly
+}
+
+struct FontTextMetricsSnapshot: @unchecked Sendable {
+    /// Resident-memory caps per font. Evicted or uncached entries remain valid
+    /// and are re-measured from CoreText on demand.
+    static let maxPlainWidths = 4096
+    static let maxSpacedWidths = 1024
+    static let maxKerningPairs = 1024
+    static let maxPlainFallbackFonts = 1024
+    static let maxSpacedFallbackFonts = 512
+
+    var coversASCII: Bool?
+    var hasSimpleASCII: Bool?
+    var asciiAdvances: [Double]?
+    var asciiSingleWidths: [Double]?
+    var plainWidths: [String: Double] = [:]
+    var spacedWidths: [Engine.SpacedTextKey: Double] = [:]
+    var kerningPairs: [String: Double] = [:]
+    var plainFallbackFonts: [String: [CTFont]] = [:]
+    var spacedFallbackFonts: [Engine.SpacedTextKey: [CTFont]] = [:]
+
+    mutating func merge(from incoming: Self) {
+        if coversASCII == nil { coversASCII = incoming.coversASCII }
+        if hasSimpleASCII == nil, let value = incoming.hasSimpleASCII {
+            hasSimpleASCII = value
+            asciiAdvances = incoming.asciiAdvances
+        }
+        if let incomingSingle = incoming.asciiSingleWidths {
+            if asciiSingleWidths == nil {
+                asciiSingleWidths = incomingSingle
+            } else {
+                for index in 32...126 where asciiSingleWidths![index].isNaN && !incomingSingle[index].isNaN {
+                    asciiSingleWidths![index] = incomingSingle[index]
+                }
+            }
+        }
+        Self.mergeDictionary(&plainWidths, from: incoming.plainWidths, limit: Self.maxPlainWidths)
+        Self.mergeDictionary(&spacedWidths, from: incoming.spacedWidths, limit: Self.maxSpacedWidths)
+        Self.mergeDictionary(&kerningPairs, from: incoming.kerningPairs, limit: Self.maxKerningPairs)
+        Self.mergeDictionary(
+            &plainFallbackFonts,
+            from: incoming.plainFallbackFonts,
+            limit: Self.maxPlainFallbackFonts
+        )
+        Self.mergeDictionary(
+            &spacedFallbackFonts,
+            from: incoming.spacedFallbackFonts,
+            limit: Self.maxSpacedFallbackFonts
+        )
+    }
+
+    private static func mergeDictionary<Key: Hashable, Value>(
+        _ target: inout [Key: Value],
+        from source: [Key: Value],
+        limit: Int
+    ) {
+        guard target.count < limit, !source.isEmpty else { return }
+        for (key, value) in source where target[key] == nil {
+            target[key] = value
+            if target.count >= limit { break }
+        }
+    }
+}
+
+/// Thread-safe bounded LRU store for immutable CoreText font metric snapshots.
+/// Entries keyed by `ObjectIdentifier(CTFont)` retain the font strongly so the
+/// pointer identity cannot alias while cached.
+final class FontTextMetricsLRU<Key: Hashable>: @unchecked Sendable {
+    private struct Entry {
+        var snapshot: FontTextMetricsSnapshot
+        /// Kept strongly alive for system-font `ObjectIdentifier` keys.
+        var font: CTFont?
+        var stamp: UInt64
+    }
+
+    private let lock = NSLock()
+    private let capacity: Int
+    private var entries: [Key: Entry] = [:]
+    private var nextStamp: UInt64 = 1
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+    }
+
+    func snapshot(for key: Key) -> FontTextMetricsSnapshot? {
+        lock.withLock {
+            guard var entry = entries[key] else { return nil }
+            entry.stamp = nextStamp
+            nextStamp &+= 1
+            entries[key] = entry
+            return entry.snapshot
+        }
+    }
+
+    func merge(_ incoming: FontTextMetricsSnapshot, for key: Key, font: CTFont?) {
+        lock.withLock {
+            let stamp = nextStamp
+            nextStamp &+= 1
+            if var existing = entries[key] {
+                existing.snapshot.merge(from: incoming)
+                existing.stamp = stamp
+                entries[key] = existing
+                return
+            }
+            if entries.count >= capacity,
+                let oldest = entries.min(by: { $0.value.stamp < $1.value.stamp })?.key
+            {
+                entries.removeValue(forKey: oldest)
+            }
+            var bounded = FontTextMetricsSnapshot()
+            bounded.merge(from: incoming)
+            entries[key] = Entry(snapshot: bounded, font: font, stamp: stamp)
+        }
+    }
+
+    var count: Int { lock.withLock { entries.count } }
+
+    func removeAll() {
+        lock.withLock { entries.removeAll() }
+    }
+}
+
+enum FontTextMetricsStore {
+    /// Resident-memory bound on distinct system fonts kept in the shared cache.
+    static let maxCachedSystemFonts = 128
+    static let shared = FontTextMetricsLRU<ObjectIdentifier>(capacity: maxCachedSystemFonts)
+}
+
 final class Engine {
-    struct SpacedTextKey: Hashable {
+    struct SpacedTextKey: Hashable, Sendable {
         let text: String
         let spacing: TextSpacing
     }
@@ -1316,6 +1448,7 @@ final class Engine {
         /// Keeps the font alive for the lifetime of this cache so its
         /// `ObjectIdentifier` cannot be reused.
         let font: CTFont
+        let backing: FontMetricsBacking
         let isCapitalized: Bool
         let isUnkerned: Bool
         let plainAttributes: CFDictionary?
@@ -1324,14 +1457,20 @@ final class Engine {
         private var hasSimpleASCIICached: Bool?
         private var asciiAdvances: [Double]?
         private var asciiSingleWidths: [Double]?
+        var hasUnsavedChanges = false
         var plainWidths: [String: Double] = [:]
         var spacedWidths: [SpacedTextKey: Double] = [:]
         var kerningPairs: [String: Double] = [:]
         var plainFallbackFonts: [String: [CTFont]] = [:]
         var spacedFallbackFonts: [SpacedTextKey: [CTFont]] = [:]
 
-        init(font: CTFont) {
+        init(
+            font: CTFont,
+            snapshot: FontTextMetricsSnapshot? = nil,
+            backing: FontMetricsBacking = .localOnly
+        ) {
             self.font = font
+            self.backing = backing
             let synthesis = fontSynthesis(of: font)
             isCapitalized = synthesis?.capitalScale != nil
             isUnkerned = synthesis?.disablesKerning == true
@@ -1353,6 +1492,31 @@ final class Engine {
             } else {
                 plainAttributes = NSDictionary(object: font, forKey: kCTFontAttributeName as NSString)
             }
+            if let snapshot {
+                coversASCIICached = snapshot.coversASCII
+                hasSimpleASCIICached = snapshot.hasSimpleASCII
+                asciiAdvances = snapshot.asciiAdvances
+                asciiSingleWidths = snapshot.asciiSingleWidths
+                plainWidths = snapshot.plainWidths
+                spacedWidths = snapshot.spacedWidths
+                kerningPairs = snapshot.kerningPairs
+                plainFallbackFonts = snapshot.plainFallbackFonts
+                spacedFallbackFonts = snapshot.spacedFallbackFonts
+            }
+        }
+
+        func snapshot() -> FontTextMetricsSnapshot {
+            FontTextMetricsSnapshot(
+                coversASCII: coversASCIICached,
+                hasSimpleASCII: hasSimpleASCIICached,
+                asciiAdvances: asciiAdvances,
+                asciiSingleWidths: asciiSingleWidths,
+                plainWidths: plainWidths,
+                spacedWidths: spacedWidths,
+                kerningPairs: kerningPairs,
+                plainFallbackFonts: plainFallbackFonts,
+                spacedFallbackFonts: spacedFallbackFonts
+            )
         }
 
         var coversASCII: Bool {
@@ -1361,6 +1525,7 @@ final class Engine {
             var glyphs = [CGGlyph](repeating: 0, count: chars.count)
             let covered = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count)
             coversASCIICached = covered
+            hasUnsavedChanges = true
             return covered
         }
 
@@ -1377,6 +1542,7 @@ final class Engine {
             if let cached = hasSimpleASCIICached { return cached }
             guard !isCapitalized, plainAttributes != nil else {
                 hasSimpleASCIICached = false
+                hasUnsavedChanges = true
                 return false
             }
             if let tables = CTFontCopyAvailableTables(font, []) {
@@ -1386,12 +1552,14 @@ final class Engine {
                     let tag = UInt32(truncatingIfNeeded: raw)
                     if Self.shapingTableTags.contains(tag) {
                         hasSimpleASCIICached = false
+                        hasUnsavedChanges = true
                         return false
                     }
                 }
             }
             guard coversASCII else {
                 hasSimpleASCIICached = false
+                hasUnsavedChanges = true
                 return false
             }
             var chars = (32...126).map { UniChar($0) }
@@ -1405,6 +1573,7 @@ final class Engine {
             }
             asciiAdvances = table
             hasSimpleASCIICached = true
+            hasUnsavedChanges = true
             return true
         }
 
@@ -1429,6 +1598,7 @@ final class Engine {
                 asciiSingleWidths = [Double](repeating: .nan, count: 128)
             }
             asciiSingleWidths![byte] = width
+            hasUnsavedChanges = true
         }
 
         func plainLine(_ text: String) -> CTLine {
@@ -1552,11 +1722,39 @@ final class Engine {
             lastFontMetrics = cached
             return cached
         }
-        let created = FontTextMetrics(font: font)
+        let backing = fonts.metricsBacking(for: font)
+        let snapshot: FontTextMetricsSnapshot?
+        switch backing {
+        case .system:
+            snapshot = FontTextMetricsStore.shared.snapshot(for: id)
+        case .fontFile(let file, let key):
+            snapshot = file.cachedMetrics(for: key)
+        case .localOnly:
+            snapshot = nil
+        }
+        let created = FontTextMetrics(font: font, snapshot: snapshot, backing: backing)
         fontTextMetrics[id] = created
         lastFontMetricsID = id
         lastFontMetrics = created
         return created
+    }
+
+    func flushTextMetrics() {
+        for (id, entry) in fontTextMetrics where entry.hasUnsavedChanges {
+            entry.hasUnsavedChanges = false
+            switch entry.backing {
+            case .system:
+                FontTextMetricsStore.shared.merge(entry.snapshot(), for: id, font: entry.font)
+            case .fontFile(let file, let key):
+                file.mergeMetrics(entry.snapshot(), for: key)
+            case .localOnly:
+                break
+            }
+        }
+    }
+
+    deinit {
+        flushTextMetrics()
     }
     var lineBreakCache: [LineBreakCacheKey: (breaks: [Int], autoHyphens: [Int])] = [:]
     private var recentFontCascades:
@@ -2586,6 +2784,7 @@ final class Engine {
         sticky = hasStickyBoxes ? StickyLayout(in: root, viewport: viewport) : nil
         timeline?.updateReferenceBoxes(root)
         requestPendingFonts()
+        flushTextMetrics()
     }
 
     func requestPendingFonts() {

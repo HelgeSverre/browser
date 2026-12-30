@@ -850,6 +850,14 @@ public final class LayoutEngine {
             if result.requiresPaintRebuild { needsRebuildForPaint = true }
             return .paintOnly
         case .reflow:
+            if result.relayoutInPlace {
+                guard !needsRebuildForPaint else { return .rebuild }
+                textIndex = nil
+                engine.layoutDocument(root)
+                hasUnpaintedStyleUpdates = true
+                if result.requiresPaintRebuild { needsRebuildForPaint = true }
+                return .reflow
+            }
             guard let inlineStyleTarget, classMutation == nil, !needsRebuildForPaint else { return .rebuild }
             textIndex = nil
             root = engine.reflow(root, rebuilding: [inlineStyleTarget])

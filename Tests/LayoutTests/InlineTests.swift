@@ -93,6 +93,90 @@ struct InlineTests {
         }
     }
 
+    @Test func fontTextMetricsReuseAcrossEnginesAndEnforceBounds() throws {
+        func makeEngine(fonts: FontBook = FontBook(fonts: [:])) -> Engine {
+            Engine(
+                viewport: CGSize(width: 240, height: 80),
+                sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 240),
+                images: [:],
+                fonts: fonts
+            )
+        }
+
+        // System fonts reuse cached metrics across distinct Engine instances.
+        let systemBook = FontBook(fonts: [:])
+        let sysFont = systemBook.font(family: "Helvetica", size: 17, weight: 400, italic: false)
+        let firstEngine = makeEngine(fonts: systemBook)
+        let expected = CTLineGetTypographicBounds(
+            CTLineCreateWithAttributedString(
+                attributedText("measurement", font: sysFont, spacing: TextSpacing())
+            ),
+            nil,
+            nil,
+            nil
+        )
+        let firstWidth = firstEngine.runWidth("measurement", font: sysFont, spacing: TextSpacing())
+        #expect(firstWidth == expected)
+        firstEngine.flushTextMetrics()
+
+        let secondEngine = makeEngine(fonts: systemBook)
+        let seeded = secondEngine.metrics(for: sysFont)
+        #expect(seeded.plainWidths["measurement"] == expected)
+        #expect(secondEngine.runWidth("measurement", font: sysFont, spacing: TextSpacing()) == expected)
+
+        // Local FontFile caches metrics across fresh FontBook/Engine instances
+        // keyed by variant properties rather than CTFont pointer identity.
+        let file = try #require(FontFile(localName: "Helvetica"))
+        let rule = FontFaceRule(family: "TestFace", descriptors: [])
+        let source = FontSource(rule: rule, file: file)
+        let pageBook1 = FontBook(sources: [source], viewportWidth: 240)
+        let pageFont1 = pageBook1.font(family: "TestFace", size: 18, weight: 400, italic: false)
+        let pageExpected = CTLineGetTypographicBounds(
+            CTLineCreateWithAttributedString(
+                attributedText("variant", font: pageFont1, spacing: TextSpacing())
+            ),
+            nil,
+            nil,
+            nil
+        )
+        let pageEngine1 = makeEngine(fonts: pageBook1)
+        #expect(pageEngine1.runWidth("variant", font: pageFont1, spacing: TextSpacing()) == pageExpected)
+        pageEngine1.flushTextMetrics()
+
+        let pageBook2 = FontBook(sources: [source], viewportWidth: 240)
+        let pageFont2 = pageBook2.font(family: "TestFace", size: 18, weight: 400, italic: false)
+        let pageEngine2 = makeEngine(fonts: pageBook2)
+        let pageSeeded = pageEngine2.metrics(for: pageFont2)
+        #expect(pageSeeded.plainWidths["variant"] == pageExpected)
+        #expect(pageEngine2.runWidth("variant", font: pageFont2, spacing: TextSpacing()) == pageExpected)
+
+        // LRU capacity evicts the oldest entry while keeping recent entries intact.
+        let lru = FontTextMetricsLRU<Int>(capacity: 2)
+        var s1 = FontTextMetricsSnapshot()
+        s1.plainWidths["a"] = 1
+        var s2 = FontTextMetricsSnapshot()
+        s2.plainWidths["b"] = 2
+        var s3 = FontTextMetricsSnapshot()
+        s3.plainWidths["c"] = 3
+        lru.merge(s1, for: 1, font: nil)
+        lru.merge(s2, for: 2, font: nil)
+        _ = lru.snapshot(for: 1)  // touch key 1 so key 2 becomes oldest
+        lru.merge(s3, for: 3, font: nil)
+        #expect(lru.count == 2)
+        #expect(lru.snapshot(for: 1)?.plainWidths["a"] == 1)
+        #expect(lru.snapshot(for: 2) == nil)
+        #expect(lru.snapshot(for: 3)?.plainWidths["c"] == 3)
+
+        // Per-font snapshot merge honors resident-memory caps.
+        var target = FontTextMetricsSnapshot()
+        var overflow = FontTextMetricsSnapshot()
+        for index in 0..<(FontTextMetricsSnapshot.maxPlainWidths + 50) {
+            overflow.plainWidths["w\(index)"] = Double(index)
+        }
+        target.merge(from: overflow)
+        #expect(target.plainWidths.count == FontTextMetricsSnapshot.maxPlainWidths)
+    }
+
     @Test(arguments: [61, 100])
     func inlinePaddingAndBackgroundAreSlicedAcrossLines(width: Int) throws {
         let wrapped = width == 61

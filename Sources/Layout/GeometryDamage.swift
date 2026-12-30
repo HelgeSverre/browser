@@ -81,6 +81,9 @@ extension Engine {
         /// Client geometry can translate its cached border rect without walking
         /// the rest of the box tree.
         var updatedOutOfFlowClientBox: (box: Box, oldOrigin: CGPoint)?
+        /// True when `update == .reflow` already applied the style diff in place
+        /// and only needs `layoutDocument(root)` without rebuilding boxes.
+        var relayoutInPlace = false
     }
 
     private struct GeometryRollbackEntry {
@@ -118,6 +121,7 @@ extension Engine {
         var rollback: [GeometryRollbackEntry] = []
         var changedBoxes: [(box: Box, parent: Box?)] = []
         var reflow = false
+        var relayoutInPlace = false
         var paintChanged = false
         var repositioned = false
         var transformedFixedBox = false
@@ -389,9 +393,11 @@ extension Engine {
                     return false
                 }
                 var insetChanges = Set<String>()
+                var gridTrackChanged = false
                 var localPaintRebuild = false
                 var hasPaintChange = false
                 if !onlyCustomProperties {
+                    let allowGridTrackRelayout = canRelayoutGridTracksInPlace(box, updated: updated)
                     for property in changed {
                         if isPaintOnlyForGeometry(property, on: box, needsPaintRebuild: &localPaintRebuild) {
                             hasPaintChange = true
@@ -403,6 +409,12 @@ extension Engine {
                         if property.hasPrefix("--"), !sheet.hasRegisteredProperties {
                             continue
                         }
+                        if allowGridTrackRelayout,
+                            property == "grid-template-columns" || property == "grid-template-rows"
+                        {
+                            gridTrackChanged = true
+                            continue
+                        }
                         if Self.outOfFlowInsetProperties.contains(property) {
                             insetChanges.insert(property)
                             continue
@@ -410,6 +422,7 @@ extension Engine {
                         return false
                     }
                 }
+                if gridTrackChanged, !insetChanges.isEmpty { return false }
 
                 if !insetChanges.isEmpty {
                     // Out-of-flow Place-only repositioning fast path.
@@ -527,7 +540,10 @@ extension Engine {
                         changedBoxes.append((box, styleParent))
                     }
                 } else {
-                    if !invalidatesScrollGeometry,
+                    if gridTrackChanged {
+                        relayoutInPlace = true
+                        invalidatesScrollGeometry = true
+                    } else if !invalidatesScrollGeometry,
                         changed.contains(where: { Self.scrollGeometryInvalidatingProperties.contains($0) }
                         )
                     {
@@ -537,7 +553,7 @@ extension Engine {
                     applyStyleDiff(to: box, parent: styleParent, updated: updated, changed: changed)
                     if hasPaintChange { paintChanged = true }
                     if localPaintRebuild { requiresPaintRebuild = true }
-                    if hasPaintChange || onlyCustomProperties,
+                    if hasPaintChange || onlyCustomProperties || gridTrackChanged,
                         box.isGenerated || box.pseudoElement != nil || box.node.isElement
                     {
                         changedBoxes.append((box, styleParent))
@@ -721,6 +737,15 @@ extension Engine {
 
         // layoutDocument updates the timeline after rebuilding the subtree.
         if reflow { return blockReflow }
+        if relayoutInPlace {
+            return GeometryStyleResult(
+                update: .reflow,
+                requiresPaintRebuild: requiresPaintRebuild,
+                invalidatesScrollGeometry: true,
+                effectsChanged: false,
+                relayoutInPlace: true
+            )
+        }
 
         if let timeline {
             switch timeline.updateChanged(changedBoxes, sheet: sheet, viewport: viewport, fonts: fonts) {
@@ -830,6 +855,26 @@ extension Engine {
             default: return false
             }
         }
+    }
+
+    /// Grid track changes can be laid out on the existing box tree once `visit`
+    /// confirms no descendant changed resolved standard properties or structure.
+    private func canRelayoutGridTracksInPlace(_ box: Box, updated: ComputedStyle) -> Bool {
+        guard box.isGrid, updated.displayKind == box.displayKind,
+            box.node.namespace == .html, box.node.isElement,
+            !box.isReplaced, !box.isTable, !box.displayKind.isTablePart,
+            box.select == nil, box.node.tag != "details", !box.node.isHTMLDialog,
+            box.backdrop == nil,
+            !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
+            !box.hasViewportTypography, !hasViewportTypography(updated),
+            updated["transition-duration"] == nil, updated["transition-delay"] == nil,
+            timeline?.needsBoxSync != true, box.inheritedAnimatedBaseStyle.isEmpty
+        else { return false }
+        if let targets = timeline?.animatedTargets, !targets.isEmpty {
+            let animated = Set(targets.map(\.element))
+            if animated.contains(ObjectIdentifier(box.node)) { return false }
+        }
+        return true
     }
 
     /// Computes a provably independent `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight`

@@ -47,6 +47,8 @@ struct VariationAxis {
 struct FontVariations {
     private var values: [String: Double] = [:]
 
+    var rawValues: [String: Double] { values }
+
     mutating func set(_ tag: String, to value: Double) { values[tag] = value }
 
     mutating func set(_ settings: [CSSFontSetting]) {

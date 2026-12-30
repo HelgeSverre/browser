@@ -621,12 +621,46 @@ struct UserActionInvalidationTests {
         #expect(varEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(varHost)) == .unchanged)
         #expect(varEngine.clientBoxes(scroll: 0)[ObjectIdentifier(varLeft)]?.rects.first?.width == 120)
 
-        // Changing a custom property that alters a resolved layout property rebuilds.
+        // Changing a custom property that alters only a grid container's track
+        // definition relayouts in place without skipping CSS relayout.
         varHost.setAttribute(
             "style",
             value: "display:grid;grid-template-columns:var(--col-w, 120px) 1fr;--col-w:160px;--unused:4px"
         )
-        #expect(varEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(varHost)) == .rebuild)
+        #expect(varEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(varHost)) == .reflow)
+        #expect(varEngine.clientBoxes(scroll: 0)[ObjectIdentifier(varLeft)]?.rects.first?.width == 160)
+
+        // When a descendant also resolves a changed custom property into a
+        // standard layout property, updateForGeometry falls back to rebuild.
+        let nestedDoc = HTMLParser.parse(
+            """
+            <main id="host" style="display:grid;grid-template-columns:var(--col-w, 120px) 1fr">
+              <div id="left" style="width:var(--col-w, 120px)">L</div>
+            </main>
+            """
+        )
+        let nestedHost = try #require(nestedDoc.descendants.first { $0["id"] == "host" })
+        let nestedLeft = try #require(nestedDoc.descendants.first { $0["id"] == "left" })
+        let nestedEngine = LayoutEngine(
+            nestedDoc,
+            css: "body { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        nestedHost.setAttribute(
+            "style",
+            value: "display:grid;grid-template-columns:var(--col-w, 120px) 1fr;--col-w:150px"
+        )
+        #expect(nestedEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(nestedHost)) == .rebuild)
+        let freshNested = LayoutEngine(
+            nestedDoc,
+            css: "body { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        #expect(freshNested.clientBoxes(scroll: 0)[ObjectIdentifier(nestedLeft)]?.rects.first?.width == 150)
     }
 
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {

@@ -356,6 +356,7 @@ extension Engine {
         if let cached = cache.kerningPairs[pair] { return cached }
         let value = pairKerning(pair, metrics: cache)
         cache.kerningPairs[pair] = value
+        cache.hasUnsavedChanges = true
         return value
     }
 
@@ -401,6 +402,7 @@ extension Engine {
             if let width = cache.plainWidths[text] { return width }
             if let simple = cache.simpleASCIIWidth(text) {
                 cache.plainWidths[text] = simple
+                cache.hasUnsavedChanges = true
                 return simple
             }
             let line = cache.plainLine(text)
@@ -409,6 +411,7 @@ extension Engine {
             if !Self.isPrintableASCII(text) {
                 cache.plainFallbackFonts[text] = Self.fallbackFonts(in: line, excluding: font)
             }
+            cache.hasUnsavedChanges = true
             return width
         }
         // Tracking adds advance after the single space grapheme, and word
@@ -430,6 +433,7 @@ extension Engine {
         if !Self.isPrintableASCII(text) {
             cache.spacedFallbackFonts[key] = Self.fallbackFonts(in: line, excluding: font)
         }
+        cache.hasUnsavedChanges = true
         return width
     }
 
@@ -454,6 +458,7 @@ extension Engine {
             let line = cache.plainLine(text)
             let fallbacks = Self.fallbackFonts(in: line, excluding: font)
             cache.plainFallbackFonts[text] = fallbacks
+            cache.hasUnsavedChanges = true
             return fallbacks
         }
         let key = SpacedTextKey(text: text, spacing: spacing)
@@ -463,6 +468,7 @@ extension Engine {
         let line = CTLineCreateWithAttributedString(attributed)
         let fallbacks = Self.fallbackFonts(in: line, excluding: font)
         cache.spacedFallbackFonts[key] = fallbacks
+        cache.hasUnsavedChanges = true
         return fallbacks
     }
 

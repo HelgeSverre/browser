@@ -1,6 +1,7 @@
 import CSS
 import CoreText
 import Foundation
+import Graphics
 
 /// A CSS rule may participate in matching before its file has been requested.
 /// Multiple rules can share a single decoded file.
@@ -51,10 +52,26 @@ package struct FontSource {
 }
 
 package final class FontFile {
+    struct VariantKey: Hashable, @unchecked Sendable {
+        let descriptor: ObjectIdentifier
+        let sizeBits: UInt64
+        let variations: [String: Double]
+        let details: FontDetails?
+        let ruleFeatures: [CSSFontSetting]
+        let language: String?
+        let synthesis: FontSynthesis
+        let isReduced: Bool
+    }
+
+    /// Resident-memory bound on cached metric snapshots per decoded font file.
+    /// Evicted variants remain valid and are simply re-measured on demand.
+    static let maxCachedVariants = 32
+
     package let data: Data
     let descriptors: [CTFontDescriptor]
     /// Whether the data contains a font.
     package var isValid: Bool { !descriptors.isEmpty }
+    private let metricsCache = FontTextMetricsLRU<VariantKey>(capacity: FontFile.maxCachedVariants)
 
     package init(_ data: Data) {
         self.data = data
@@ -69,6 +86,14 @@ package final class FontFile {
         guard let face = faces.first else { return nil }
         data = Data()
         descriptors = [face.descriptor]
+    }
+
+    func cachedMetrics(for key: VariantKey) -> FontTextMetricsSnapshot? {
+        metricsCache.snapshot(for: key)
+    }
+
+    func mergeMetrics(_ snapshot: FontTextMetricsSnapshot, for key: VariantKey) {
+        metricsCache.merge(snapshot, for: key, font: nil)
     }
 }
 
@@ -148,6 +173,17 @@ package final class FontCascade {
     private var asciiChoices: [Int]?
     /// The font of all text, if there is no choice.
     private let single: CTFont?
+
+    var loadedFonts: [CTFont] {
+        var result: [CTFont] = []
+        result.reserveCapacity(faces.count * 2)
+        for face in faces {
+            guard let styled = face.font else { continue }
+            result.append(styled.font)
+            if let reduced = styled.reduced { result.append(reduced) }
+        }
+        return result
+    }
 
     init(
         faces: [Face],
