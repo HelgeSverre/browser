@@ -1214,11 +1214,32 @@ struct InlineTests {
         #expect(first - second == 11)
         #expect(unitlessBaseline == second)
 
+        // A repeating ratio can land on the next layout unit after multiplication.
+        for scale in [1.0, 2.0] {
+            for (size, ratio, spacing) in [
+                (12, "calc(16 / 12)", 16.0), (18, "1.3333333", 24.0),
+                (18, "1.333333", 24.0 - 1 / (64 * scale)),
+            ] {
+                let lines = render("A<br>B", style: "font-size:\(size)px;line-height:\(ratio)", scale: scale)
+                let baseline = try #require(lines.runs.first?.origin.y)
+                #expect(try #require(lines.runs.last?.origin.y) - baseline == spacing)
+            }
+        }
+
         let retina = render("Text", style: "font:17px/20px system-ui", scale: 2)
         let run = try #require(retina.runs.first)
         let ascent = (CTFontGetAscent(run.font) * 2).rounded()
         let descent = (CTFontGetDescent(run.font) * 2).rounded()
         #expect(run.origin.y * 2 == ascent + floor((40 - ascent - descent) / 2))
+
+        // A deficit of one layout unit leaves no whole unit above the baseline.
+        // Two units leave one negative unit there, crossing a device pixel.
+        for units in 1...2 {
+            let height = (ascent + descent - Double(units) / 64) / 2
+            let tight = render("Text", style: "font:17px/\(height)px system-ui", scale: 2)
+            let y = try #require(tight.runs.first?.origin.y)
+            #expect(y * 2 == ascent - Double(units - 1))
+        }
     }
 
     @Test func fallbackFontsExpandNormalLineHeightWithoutChangingExplicitValues() throws {
