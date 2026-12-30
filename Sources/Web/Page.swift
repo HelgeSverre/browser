@@ -477,7 +477,15 @@ public final class Page {
                     )
                 }
                 rootFontSize = rootFontSize ?? inherited["font-size"] ?? "16px"
-                if hiddenRoot == nil, inherited["display"] == "none" {
+                if hiddenRoot == nil, inherited["display"] == "none",
+                    timeline.displayExitStyle(
+                        for: ancestor,
+                        base: inherited,
+                        sheet: sheet,
+                        parentStyle: parentStyle,
+                        viewport: viewportSize
+                    ) == nil
+                {
                     hiddenRoot = ancestor
                 }
             }
@@ -990,6 +998,7 @@ public final class Page {
             scale: viewport.scale,
             scrollbarStyle: viewport.scrollbarStyle,
             scrollOffsets: scrollOffsets,
+            timeline: timeline,
             visitedLink: visitedLink,
             imageProvider: imageProvider,
             canvasProvider: canvasProvider,

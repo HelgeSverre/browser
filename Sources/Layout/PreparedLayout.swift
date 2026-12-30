@@ -18,6 +18,7 @@ package final class PreparedLayout {
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
         scrollOffsets: ElementScrollOffsets,
+        timeline: DocumentTimeline? = nil,
         visitedLink: ((String) -> Bool)? = nil,
         imageProvider: LayoutEngine.ImageProvider? = nil,
         canvasProvider: LayoutEngine.CanvasProvider? = nil,
@@ -38,6 +39,7 @@ package final class PreparedLayout {
         )
         engine.scrollbarStyle = scrollbarStyle
         scrollOffsets.scrollbarStyle = scrollbarStyle
+        engine.timeline = timeline
         engine.visitedLink = visitedLink
         engine.imageProvider = imageProvider
         engine.canvasProvider = canvasProvider

@@ -234,8 +234,18 @@ final class PaintPass {
         // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
         // pseudo-elements after the root stacking context in activation order,
         // free of any ancestor clips, transforms or effects.
-        for element in root.node.topLayerElements {
+        let topLayer = root.node.renderedTopLayerElements { element in
+            guard let box = engine.topLayerBoxes[ObjectIdentifier(element)] else { return false }
+            return box.isTopLayer && box.displayKind != .none
+        }
+        for element in topLayer {
             guard let topBox = engine.topLayerBoxes[ObjectIdentifier(element)] else { continue }
+            // A closing modal is only painted. Its controls and backdrop must
+            // no longer intercept input intended for the document.
+            let exiting = !element.isInTopLayer
+            let previous = exiting ? interactions : nil
+            if exiting { interactions = InteractionGeometry(inlineOutlines: [], candidates: []) }
+            defer { if let previous { interactions = previous } }
             if let backdrop = topBox.backdrop {
                 visit(backdrop, at: .zero, in: viewportSpace, context: .root(canvas: canvas))
             }
