@@ -37,6 +37,49 @@ struct ResourceURLTests {
         #expect(CSSPropertyValue.normalized(#"linear-gradient(red, blue)"#, for: "background-image") != nil)
     }
 
+    @Test("resource URL scanning handles casing, comments, strings, boundaries, imports, and UTF-8 ranges")
+    func resourceURLScanningEdgeCases() {
+        let source =
+            "/* url(comment.png) image-set(\"comment-set.png\" 1x) */\n"
+            + ".s { content: \"url(double.png) \\\" url(after-esc.png) \\0a\nurl(after-hex-nl.png) \\\nurl(after-cont.png)\"; }\n"
+            + ".t { content: 'url(single.png)'; }\n"
+            + "@import url(first.css);\n"
+            + "@IMPORT   URL(\"second.css\");\n"
+            + ".u { background: UrL(mixed.png); }\n"
+            + ".bad { background: myurl(skip1.png); color: éurl(skip2.png); }\n"
+            + ".emoji::before { content: \"🎨\"; }\n"
+            + ".after-emoji { background: image-set(\"set1.png\" 1x); }\n"
+            + ".wk { background: -WEBKIT-IMAGE-SET('set2.png' 2x); }"
+        let imageURLs = cssImageResourceURLs(in: source)
+        #expect(imageURLs.map(\.value) == ["first.css", "second.css", "mixed.png", "set1.png", "set2.png"])
+        #expect(imageURLs.map(\.isImport) == [true, true, false, false, false])
+        #expect(
+            imageURLs.map { String(source[$0.range]) } == [
+                "url(first.css)",
+                #"URL("second.css")"#,
+                "UrL(mixed.png)",
+                #""set1.png""#,
+                "'set2.png'",
+            ]
+        )
+
+        let resourceURLs = cssResourceURLs(in: source)
+        #expect(resourceURLs.map(\.value) == ["first.css", "second.css", "mixed.png"])
+        #expect(resourceURLs.map(\.isImport) == [true, true, false])
+
+        // Fast-reject input without url( or image-set(.
+        let noURLs = ".box { color: red; background: linear-gradient(blue, green); width: 100%; }"
+        #expect(cssImageResourceURLs(in: noURLs).isEmpty)
+        #expect(cssResourceURLs(in: noURLs).isEmpty)
+
+        // Unterminated comment stops scanning cleanly.
+        #expect(
+            cssImageResourceURLs(in: "a { background: url(ok.png); } /* url(hidden.png)").map(\.value) == [
+                "ok.png"
+            ]
+        )
+    }
+
     @Test("image-set discovers bare string and url() candidates, filters types, and selects by resolution")
     func imageSetDiscoveryParsingAndSelection() throws {
         let source = """
