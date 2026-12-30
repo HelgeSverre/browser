@@ -765,12 +765,25 @@ import Testing
             pic.remove();
             out.push(window.hero === undefined);
 
+            const embed = document.createElement('embed');
+            embed.setAttribute('name', 'pluginBox');
+            const wrapper = document.createElement('div');
+            wrapper.appendChild(document.createTextNode('skip'));
+            wrapper.appendChild(embed);
+            document.body.appendChild(wrapper);
+            out.push(window.pluginBox === embed);
+
+            const nestedFrame = document.createElement('iframe');
+            nestedFrame.setAttribute('name', 'subframe');
+            wrapper.appendChild(nestedFrame);
+            out.push(window.length === 1, window.subframe !== undefined);
+
             document.title = out.join('|');
             """,
             in: page.console,
             session: session
         )
-        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true")
+        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true|true|true|true")
         #expect(page.document.namedAccessRevision > baseRevision)
     }
 }

@@ -507,7 +507,8 @@ struct DOMRectTests {
         ("parsed.body.className = 'wide'", true),
         ("shadow.firstChild.className = 'wide'", false),
         ("box.className = 'wide'", false),
-        ("box.textContent = 'longer text'", false),
+        // setTextContent preserves the provisional measurement for incremental text reflow.
+        ("box.textContent = 'longer text'", true),
         ("link.append(box)", false),
         ("box.append(link)", false),
     ])
@@ -1324,5 +1325,164 @@ struct DOMRectTests {
         ).description
         #expect(trace.count == 5)
         #expect(pctWidth == "120")
+    }
+
+    @Test func scriptTextContentAndChildTextReplacementUseIncrementalTextReflow() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; }
+                  #box { width: 120px; font: 16px sans-serif; }
+                </style>
+                <div id=box>initial</div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        // Initial layout.
+        _ = try context.evaluate(
+            "const box = document.querySelector('#box'); box.getBoundingClientRect().height;"
+        )
+        #expect(trace.count == 1)
+        #expect(trace.entries[0].kind == .full)
+
+        // Setting textContent from JS must use incremental text-reflow, not full layout.
+        _ = try context.evaluate("box.textContent = 'updated text'; box.getBoundingClientRect().height;")
+        #expect(trace.count == 2)
+        #expect(trace.entries[1].kind == .text)
+
+        // Updating textNode.nodeValue must also use incremental text-reflow.
+        _ = try context.evaluate("box.firstChild.nodeValue = 'edited'; box.getBoundingClientRect().height;")
+        #expect(trace.count == 3)
+        #expect(trace.entries[2].kind == .text)
+
+        // Replacing a text child via replaceChild must use incremental text-reflow.
+        _ = try context.evaluate(
+            "box.replaceChild(document.createTextNode('replaced'), box.firstChild); box.getBoundingClientRect().height;"
+        )
+        #expect(trace.count == 4)
+        #expect(trace.entries[3].kind == .text)
+
+        // Removing and appending a text child must use incremental text-reflow.
+        _ = try context.evaluate(
+            """
+            box.removeChild(box.firstChild);
+            box.appendChild(document.createTextNode('swapped'));
+            box.getBoundingClientRect().height;
+            """
+        )
+        #expect(trace.count == 5)
+        #expect(trace.entries[4].kind == .text)
+
+        // Disconnected textContent writes must not invalidate layout.
+        _ = try context.evaluate(
+            """
+            const detached = document.createElement('div');
+            detached.textContent = 'offscreen';
+            box.getBoundingClientRect().height;
+            """
+        )
+        #expect(trace.count == 5)
+
+        // Replacing a text node with an element must still fall back to full layout.
+        _ = try context.evaluate(
+            """
+            const child = document.createElement('span');
+            child.textContent = 'inner';
+            box.replaceChild(child, box.firstChild);
+            box.getBoundingClientRect().height;
+            """
+        )
+        #expect(trace.count == 6)
+        #expect(trace.entries[5].kind == .full)
+    }
+
+    @Test func nonStructuralAttributesSkipInvalidationUnlessSelectedAndClassNameReusesGeometry() async throws
+    {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; }
+                  #card { width: 100px; height: 40px; }
+                  #card.tinted { color: rgb(20, 40, 60); }
+                  #card.wider { width: 160px; }
+                  #card[aria-expanded="true"] { width: 140px; }
+                  #card[data-expanded="1"] { height: 70px; }
+                </style>
+                <div id=card>label</div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        let initial = try context.evaluate(
+            "const card = document.querySelector('#card'); const r0 = card.getBoundingClientRect(); r0.width + ',' + r0.height;"
+        ).description
+        #expect(initial == "100,40")
+        #expect(trace.count == 1)
+
+        // Unselected non-structural attributes must not trigger forced layouts or wipe inline styles.
+        let afterAttrs = try context.evaluate(
+            """
+            card.setAttribute('role', 'presentation');
+            card.setAttribute('aria-label', 'sample');
+            card.setAttribute('tabindex', '-1');
+            card.setAttribute('spellcheck', 'false');
+            card.setAttribute('autocorrect', 'off');
+            card.setAttribute('autocapitalize', 'none');
+            card.setAttribute('translate', 'no');
+            card.setAttribute('data-note', 'info');
+            const rAttrs = card.getBoundingClientRect();
+            rAttrs.width + ',' + rAttrs.height;
+            """
+        ).description
+        #expect(afterAttrs == "100,40")
+        #expect(trace.count == 1)
+
+        // A paint-only className or setAttribute('class', ...) change must skip full layout rebuild.
+        let afterPaintClass = try context.evaluate(
+            """
+            card.className = 'tinted';
+            const r1 = card.getBoundingClientRect();
+            card.setAttribute('class', '');
+            const r2 = card.getBoundingClientRect();
+            [r1.width, r1.height, r2.width, r2.height].join(',');
+            """
+        ).description
+        #expect(afterPaintClass == "100,40,100,40")
+        #expect(trace.count == 1)
+
+        // A layout-affecting className change must still rebuild accurately.
+        let afterWideClass = try context.evaluate(
+            "card.className = 'wider'; card.getBoundingClientRect().width;"
+        ).description
+        #expect(afterWideClass == "160")
+        #expect(trace.count == 2)
+
+        // Selector-matching aria-* and data-* attributes must still invalidate and update layout.
+        let afterAriaSelector = try context.evaluate(
+            "card.setAttribute('aria-expanded', 'true'); card.getBoundingClientRect().width;"
+        ).description
+        #expect(afterAriaSelector == "140")
+        #expect(trace.count == 3)
+
+        let afterDataSelector = try context.evaluate(
+            "card.setAttribute('data-expanded', '1'); card.getBoundingClientRect().height;"
+        ).description
+        #expect(afterDataSelector == "70")
+        #expect(trace.count == 4)
     }
 }

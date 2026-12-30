@@ -1350,6 +1350,8 @@ final class ScriptBridge {
             }
             styleAttributesChanged = true
             clientGeometry?.invalidate(reason: "style-attribute")
+        } else if name == "class" || name == "style" {
+            invalidateLayout(rendering: node, reason: "style-attribute")
         } else {
             invalidateLayout(rendering: node)
         }
@@ -1815,17 +1817,31 @@ extension Node {
     fileprivate func hasOnlyStyleEffects(for name: String) -> Bool {
         guard namespace == .html else { return false }
         if name.hasPrefix("data-") {
-            return !["base", "iframe", "link", "meta", "script", "style", "template"].contains(tag)
+            switch tag {
+            case "base", "iframe", "link", "meta", "script", "style", "template":
+                return false
+            default:
+                return true
+            }
+        }
+        if name.hasPrefix("aria-") {
+            return !(name == "aria-label" && tag == "select")
+        }
+        switch name {
+        case "role", "tabindex", "spellcheck", "autocorrect", "autocapitalize", "translate":
+            return true
+        default:
+            break
         }
         guard tag.utf8.contains(45), Node.isValidCustomElementName(tag),
-            !name.hasPrefix("on"), !name.hasPrefix("aria-")
+            !name.hasPrefix("on")
         else { return false }
         switch name {
         case "class", "style", "id", "name", "slot", "is", "part", "exportparts",
-            "hidden", "inert", "contenteditable", "tabindex", "autofocus", "disabled",
-            "dir", "lang", "title", "role", "width", "height",
+            "hidden", "inert", "contenteditable", "autofocus", "disabled",
+            "dir", "lang", "title", "width", "height",
             "colspan", "rowspan", "span",
-            "popover", "draggable", "accesskey", "translate", "form":
+            "popover", "draggable", "accesskey", "form":
             return false
         default: return true
         }
