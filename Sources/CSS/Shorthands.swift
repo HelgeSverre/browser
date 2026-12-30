@@ -513,11 +513,11 @@ extension CSSParser {
             output.append(declaration(name, normalized))
         case "background-clip", "background-origin", "mask-origin", "mask-clip",
             "-webkit-mask-origin", "-webkit-mask-clip", "-webkit-background-clip",
-            "-webkit-background-origin":
+            "-webkit-background-origin", "-webkit-mask-image", "-webkit-mask-repeat", "-webkit-mask-size":
             let canonical = name.hasPrefix("-webkit-") ? String(name.dropFirst("-webkit-".count)) : name
             guard let normalized = CSSPropertyValue.normalized(value, for: canonical) else { return }
             output.append(declaration(canonical, normalized))
-        case "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-repeat", "-webkit-background-size":
+        case "-webkit-background-size":
             output.append(declaration(String(name.dropFirst("-webkit-".count)), value))
         case "mask", "-webkit-mask":
             if expandPendingOrWide("mask", longhands: maskLonghands) { return }

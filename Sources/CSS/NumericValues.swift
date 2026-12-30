@@ -617,7 +617,10 @@ enum CSSPropertyValue {
             return normalizedContainerShorthand(input)
         case "background-clip", "background-origin", "mask-origin", "mask-clip":
             return normalizedLayerBoxes(input, for: name)
-        case "background-image", "mask-image":
+        case "mask-size", "mask-repeat", "mask-composite", "mask-mode", "-webkit-mask-size",
+            "-webkit-mask-repeat":
+            return normalizedMaskLayers(input, for: name)
+        case "background-image", "mask-image", "-webkit-mask-image":
             return normalizedBackgroundImages(input)
         case "border-image":
             guard let values = parseBorderImageShorthand(input) else { return nil }
