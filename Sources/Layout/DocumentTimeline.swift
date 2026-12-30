@@ -515,6 +515,7 @@ package final class DocumentTimeline {
         let handle: AnimationHandle
         let creationOrder: UInt64
         var rule: RunningCSSTransition
+        var modalDefaults: [String: String] = [:]
         var id: String = ""
         var startTime: Instant?
         var holdTime: Double?
@@ -944,6 +945,10 @@ package final class DocumentTimeline {
                 if let w = sample.wake {
                     wake = min(wake ?? w, w)
                 }
+            }
+
+            if overrides["overlay"] == "auto", let transition = transitions["overlay"] {
+                overrides.merge(transition.modalDefaults) { animated, _ in animated }
             }
 
             // Compute earliest finite active end among running main-thread animations/transitions
@@ -2005,6 +2010,30 @@ package final class DocumentTimeline {
         recomputeLifecycleEventDeadline(at: time)
     }
 
+    /// Resolve a possible display exit before a style read discards a hidden
+    /// subtree or a fresh layout omits it. Keep the unanimated cascade as the target.
+    package func displayExitStyle(
+        for node: Node,
+        base: ComputedStyle,
+        sheet: StyleSheet,
+        parentStyle: ComputedStyle?,
+        viewport: CGSize
+    ) -> ComputedStyle? {
+        let key = Target(node, pseudo: nil)
+        guard base["transition-behavior"] != nil, states[key]?.node === node else { return nil }
+        updateStyle(
+            for: node,
+            pseudo: nil,
+            style: base,
+            sheet: sheet,
+            parentStyle: parentStyle,
+            viewport: viewport
+        )
+        guard let state = states[key], isActiveDisplayExit(state, at: now()) else { return nil }
+        let active = computedStyle(for: node, pseudo: nil, base: base)
+        return active.displayKind == .none ? nil : active
+    }
+
     /// A synchronous computed style read may start or interrupt an effect before
     /// the next layout. Keep unanimated values in the style cache.
     package func updateStyle(
@@ -2160,6 +2189,11 @@ package final class DocumentTimeline {
             }
         }
 
+        if result["overlay"] == "auto", let transition = state.transitions["overlay"] {
+            for (name, value) in transition.modalDefaults where !props.contains(name) {
+                result[name] = value
+            }
+        }
         return result
     }
 
@@ -2231,8 +2265,10 @@ package final class DocumentTimeline {
                 if let displayRule = rawRules["display"], displayRule.allowDiscrete,
                     style.displayKind == .none
                 {
+                    // Later style reads and layout rebuilds see the already-hidden base.
                     let prevDisplay =
-                        (previous.baseStyle["display"] ?? CSSInterpolation.initialValue(for: "display"))
+                        (previous.transitions["display"]?.rule.from ?? previous.baseStyle["display"]
+                        ?? CSSInterpolation.initialValue(for: "display"))
                         .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     if Display(prevDisplay) != .none {
                         var companionStyle = style
@@ -2513,6 +2549,9 @@ package final class DocumentTimeline {
             handleIndex[anim.handle] = key
         }
 
+        if let overlay = transitions["overlay"], overlay.rule.to == "none", node.isHTMLDialog {
+            overlay.modalDefaults = sheet.modalExitDefaults(for: node, inheriting: parentStyle)
+        }
         let webAnimations = previous?.webAnimations ?? []
         let state = State(
             node: node,

@@ -216,7 +216,8 @@ package enum CSSInterpolation {
             return .gridTrackList
         case "visibility":
             return .visibility
-        case "display":
+        case "display", "overlay":
+            // Both retain the non-none endpoint through the entire open interval.
             return .display
         default:
             return .discrete
@@ -301,7 +302,7 @@ package enum CSSInterpolation {
             "offset-anchor", "rx", "ry", "aspect-ratio":
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
-            "box-shadow", "text-shadow", "clip-path", "offset-path", "object-view-box",
+            "box-shadow", "text-shadow", "clip-path", "offset-path", "object-view-box", "overlay",
             "max-width", "max-height", "perspective",
             "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
             "stroke", "stroke-dasharray", "border-top-style", "border-right-style",

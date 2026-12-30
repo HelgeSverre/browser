@@ -123,7 +123,7 @@ final class Box {
     enum Positioning { case `static`, relative, absolute, fixed, sticky }
     let positioning: Positioning
     var isTopLayer: Bool {
-        !isGenerated && (node.isModalDialog || node.isFullscreenElement || node.isPopoverOpen)
+        !isGenerated && (node.isInTopLayer || (node.isHTMLDialog && style["overlay"] == "auto"))
     }
     var backdrop: Box?
     var isFlex: Bool { displayKind.isFlex }
@@ -1096,7 +1096,9 @@ final class Box {
             }
         }
 
-        if changedKeys.contains("display") || changedKeys.contains("position") {
+        if changedKeys.contains("display") || changedKeys.contains("position")
+            || changedKeys.contains("overlay")
+        {
             (display, isListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
             return (true, true, true)
         }
@@ -1571,7 +1573,26 @@ final class Engine {
         let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
         let responsiveFont = hasViewportTypography(cascaded)
         let style = resolvedFontSize(in: cascaded, parent: parent)
-        let box = Box(node: node, style: style, parent: parent, engine: self)
+        let box: Box
+        if style.displayKind == .none,
+            let active = timeline?.displayExitStyle(
+                for: node,
+                base: style,
+                sheet: sheet,
+                parentStyle: parent?.cascadedStyle,
+                viewport: viewport
+            )
+        {
+            // Build the subtree with the visible display type and positioning.
+            // Keep the actual cascade so the timeline can restore it on completion.
+            box = Box(node: node, style: active, parent: parent, engine: self)
+            box.cascadedStyle = style
+            for name in active.changedNames(from: style) {
+                box.animatedBaseStyle.updateValue(style[name], forKey: name)
+            }
+        } else {
+            box = Box(node: node, style: style, parent: parent, engine: self)
+        }
         guard NativeStackLimit().hasSpace else { return box }
         if box.isTopLayer && box.displayKind != .none {
             topLayerBoxes[ObjectIdentifier(node)] = box

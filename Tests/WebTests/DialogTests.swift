@@ -3,6 +3,7 @@ import Foundation
 import Graphics
 import Layout
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -1049,6 +1050,98 @@ import Testing
                     "active2:second2",
                 ].joined(separator: "|")
         )
+    }
+
+    @Test func modalExitKeepsPaintingWithoutBlockingTheDocument() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  #cover { position: fixed; inset: 0; background: red; z-index: 100 }
+                  dialog { margin: 0; inset: 0; width: 80px; height: 50px; padding: 0; border: 0;
+                    background: lime; transition: overlay 5s allow-discrete, display 5s allow-discrete }
+                </style>
+                <div id="cover"></div><dialog><span>Content</span></dialog>
+                <script>
+                  const panel = document.querySelector("dialog");
+                  const state = () => {
+                    const style = getComputedStyle(panel);
+                    return [panel.open, panel.matches(':modal'), style.overlay, style.display, style.position,
+                      panel.getAnimations().map(a => a.transitionProperty).sort().join('+')].join();
+                  };
+                  panel.showModal();
+                  document.title = state();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 240, height: 160)
+        let clock = Mutex(ContinuousClock.now)
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: viewport),
+            now: { clock.withLock { $0 } }
+        )
+        func run(_ source: String) async throws {
+            _ = try await page.evaluateConsole(source, in: page.console, session: session)
+        }
+        func paintsOverCover() -> Bool {
+            let layout = page.layout(viewport: viewport)
+            var covered = false
+            for command in layout.displayList.commands {
+                if case .fill(let rect, let color, _) = command {
+                    if color.x == 1 && color.y == 0 && color.z == 0 { covered = true }
+                    if color.x == 0 && color.y == 1 && color.z == 0 {
+                        return covered && rect.size == CGSize(width: 80, height: 50)
+                    }
+                }
+            }
+            return false
+        }
+        #expect(page.title == "true,true,auto,block,fixed,")
+        #expect(paintsOverCover())
+        try await run(
+            """
+            panel.close();
+            document.title = state();
+            for (const a of panel.getAnimations()) { a.pause(); a.currentTime = 3750; }
+            """
+        )
+        let exiting = "false,false,auto,block,fixed,display+overlay"
+        #expect(page.title == exiting)
+        #expect(paintsOverCover())
+        try await run(
+            """
+            document.title = state() + '|' + document.elementFromPoint(10, 10).id;
+            """
+        )
+        #expect(page.title == exiting + "|cover")
+        try await run("for (const a of panel.getAnimations()) a.finish(); document.title = state()")
+        #expect(page.title == "false,false,none,none,absolute,")
+        #expect(!paintsOverCover())
+
+        // Focusing the dialog establishes its open style without any script read.
+        try await run("panel.showModal(); panel.close()")
+        #expect(paintsOverCover())
+        try await run("panel.showModal(); document.title = state()")
+        #expect(page.title == "true,true,auto,block,fixed,")
+        #expect(paintsOverCover())
+        try await run("panel.close()")
+        #expect(paintsOverCover())
+        clock.withLock { $0 += .seconds(4) }
+        #expect(paintsOverCover())
+        clock.withLock { $0 += .seconds(1) }
+        #expect(!paintsOverCover())
+        try await run("document.title = state()")
+        #expect(page.title == "false,false,none,none,absolute,")
+
+        try await run(
+            "panel.showModal(); state(); panel.style.transition = 'none'; panel.close(); document.title = state()"
+        )
+        #expect(page.title == "false,false,none,none,absolute,")
+        #expect(!paintsOverCover())
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func modalDialogAndBackdropPaintInTopLayerAboveDocumentStackingContexts() async throws {

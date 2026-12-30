@@ -715,6 +715,30 @@ public struct StyleSheet: Sendable {
         style(for: match(node), inheriting: parent, containers: containers, rootFontSize: rootFontSize)
     }
 
+    /// Retain the UA's modal geometry while overlay keeps a closed dialog
+    /// rendered. Author selectors see the real (non-modal) state throughout.
+    package func modalExitDefaults(for node: Node, inheriting parent: ComputedStyle) -> [String: String] {
+        var matched = match(node)
+        let sheet = matched.scope.flatMap { shadowSheets[$0] } ?? self
+        var context = MatchContext(scope: nil, shadowHost: nil)
+        context.renderedModal = node
+        let closed = style(for: matched, inheriting: parent)
+        sheet.rules.forEachCandidate(for: node) { rule in
+            guard rule.origin == .userAgent,
+                rule.selector.matchesOriginating(node, context: &context),
+                !rule.selector.matchesOriginating(node)
+            else { return }
+            matched.rules.append(rule)
+        }
+        matched.rules.sort { $0.sourceOrder < $1.sourceOrder }
+        let rendered = style(for: matched, inheriting: parent)
+        var values = [String: String]()
+        for name in rendered.changedNames(from: closed) where name != "overlay" {
+            values[name] = rendered[name]
+        }
+        return values
+    }
+
     /// CSS Transitions 2 §5: resolves the before-change style of an element by
     /// merging matching `@starting-style` rules with regular rules in cascade order.
     package func startingStyle(
@@ -810,7 +834,7 @@ public struct StyleSheet: Sendable {
         }
 
         fileprivate let scope: ObjectIdentifier?
-        fileprivate let rules: [SelectorRule]
+        fileprivate var rules: [SelectorRule]
         fileprivate var scopedRules: [ScopedRules] = []
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]

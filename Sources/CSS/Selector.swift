@@ -371,6 +371,7 @@ struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
     var visitedLink: Node?
+    var renderedModal: Node?
     var isQuirksMode = false
     let stack = NativeStackLimit()
     private var classMembership: SubjectClassMembership?
@@ -1240,7 +1241,7 @@ private enum Condition: Sendable {
                 if node.tag == "option", node.namespace == .html { return node.optionSelected }
                 return node.checkableType != nil && node.inputChecked
             case "indeterminate": return node.matchesIndeterminate
-            case "modal": return node.isModalDialog
+            case "modal": return node.isModalDialog || context.renderedModal === node
             case "popover-open": return node.isPopoverOpen
             case "fullscreen": return node.isFullscreenElement
             case "valid", "invalid": return node.constraintValidity == (name == "valid")

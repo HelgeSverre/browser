@@ -144,6 +144,24 @@ extension Node {
         }
     }
 
+    package var isInTopLayer: Bool {
+        isModalDialog || isFullscreenElement || isPopoverOpen
+    }
+
+    /// CSS Positioned Layout 4 §3.2. Resolve pending removals against the new
+    /// styles, retaining the original stacking order until the exit finishes.
+    package func renderedTopLayerElements(retaining: (Node) -> Bool) -> [Node] {
+        guard !topLayerNodes.isEmpty else { return [] }
+        var rendered: [Node] = []
+        topLayerNodes.removeAll { entry in
+            guard let node = entry.node, node.root(composed: true) === self else { return true }
+            guard node.isInTopLayer || retaining(node) else { return true }
+            rendered.append(node)
+            return false
+        }
+        return rendered
+    }
+
     /// The currently active top-layer elements, in activation order.
     ///
     /// A node must still be connected to this document and retain a state
@@ -152,7 +170,7 @@ extension Node {
     package var topLayerElements: [Node] {
         topLayerNodes.compactMap { entry in
             guard let node = entry.node, node.root(composed: true) === self,
-                node.isModalDialog || node.isFullscreenElement || node.isPopoverOpen
+                node.isInTopLayer
             else { return nil }
             return node
         }
@@ -238,7 +256,10 @@ extension Node {
             return false
         }
         if removed {
-            removeTopLayer(dialog)
+            // The dialog ceases to be modal immediately. Leave its weak paint
+            // entry in place until style resolution determines its overlay.
+            selectorRevision &+= 1
+            selectorStateDidChange?(true)
         }
     }
 

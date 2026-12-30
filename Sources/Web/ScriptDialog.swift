@@ -121,6 +121,9 @@ extension ScriptBridge {
                 changeAttribute(QualifiedName("open"), on: $0, to: "")
                 needsLayout = true
                 page?.scripts?.needsLayout = true
+            },
+            flushModalStyle: { node in
+                if let page { _ = page.computedStyle(for: node) } else { _ = computedStyle(node, nil) }
             }
         )
     }
@@ -167,7 +170,8 @@ func performDialogShow(
     modal: Bool,
     source: Node?,
     focus: DocumentFocus?,
-    setOpenAttribute: (Node) -> Void
+    setOpenAttribute: (Node) -> Void,
+    flushModalStyle: (Node) -> Void
 ) {
     guard dialog.sendBeforeToggle(opening: true, source: source), dialog["open"] == nil else { return }
     // The listener may have removed the dialog or shown it as a popover.
@@ -181,6 +185,9 @@ func performDialogShow(
     setOpenAttribute(dialog)
     if modal { dialog.setModalDialog(true) }
     dialog.closePopoversForDialog()
+    // Modal focusing establishes a before-change style even if there is
+    // no focusable descendant and script immediately calls close().
+    if modal { flushModalStyle(dialog) }
     focus?.focusDialog(dialog)
 }
 
@@ -235,7 +242,8 @@ extension Page {
                 modal: true,
                 source: button,
                 focus: interaction.focus,
-                setOpenAttribute: { $0.setAttribute("open", value: "") }
+                setOpenAttribute: { $0.setAttribute("open", value: "") },
+                flushModalStyle: { _ = computedStyle(for: $0) }
             )
         case .close: closeDialog(dialog, returnValue: value, source: button)
         case .requestClose: try? requestCloseDialog(dialog, returnValue: value, source: button)
