@@ -152,6 +152,39 @@ struct WebAssemblyExecutionTests {
         }
     }
 
+    @Test("Tag imports preserve the member of a recursive group across re-exports")
+    func tagTypeIdentity() throws {
+        // Two members with identical parameters still define distinct tag types.
+        let signature: [UInt8] = [0x60, 1, 0x7e, 0]
+        let group: [UInt8] = [0x4e, 2] + signature + signature
+        let producer = try WebAssemblyInstance(
+            module: wasmTestModule([
+                (1, [1] + group), (13, [1, 0, 1]), (7, [1, 1, 116, 4, 0]),
+            ])
+        )
+        guard case .tag(let exported) = producer.export("t") else {
+            Issue.record("Missing tag")
+            return
+        }
+        func link(_ tag: WebAssemblyTag, index: UInt8) throws -> WebAssemblyInstance {
+            // An unrelated leading type shifts the group to indices 1 and 2.
+            let module = try wasmTestModule([
+                (1, [2] + signature + group), (2, [1, 1, 109, 1, 116, 4, 0, index]),
+                (7, [1, 1, 116, 4, 0]),
+            ])
+            return try WebAssemblyInstance(module: module, imports: { _ in .tag(tag) })
+        }
+        guard case .tag(let forwarded) = try link(exported, index: 2).export("t") else {
+            Issue.record("Missing re-export")
+            return
+        }
+        #expect(forwarded === exported)
+        let incompatible = WebAssemblyLinkError.incompatibleImport(module: "m", name: "t")
+        #expect(throws: incompatible) { try link(forwarded, index: 1) }
+        #expect(throws: incompatible) { try link(forwarded, index: 0) }
+        #expect(throws: incompatible) { try link(WebAssemblyTag(parameters: [.i64]), index: 2) }
+    }
+
     @Test("byte lane addition wraps without carrying into the next lane")
     func vectorAddition() throws {
         let module = try wasmTestModule([
