@@ -1,3 +1,4 @@
+import AppKit
 import Interface
 import Networking
 
@@ -31,13 +32,31 @@ extension SettingsPage {
                 : "Open \(name) links from other applications here."
         }
         update()
-        button.onPress = { [linkHandler, weak self] in
-            Task {
-                await linkHandler.makeDefault(for: schemes)
-                update()
-                self?.needsLayout = true
+        button.onPress = { [weak self, weak button] in
+            guard let self, let window = button?.window else { return }
+            confirmDefaultLinks(name, window) { [linkHandler, weak self] confirmed in
+                guard confirmed else { return }
+                Task {
+                    await linkHandler.makeDefault(for: schemes)
+                    update()
+                    self?.needsLayout = true
+                }
             }
         }
         return row
+    }
+
+    /// macOS can change a scheme's handler without asking for confirmation.
+    static func askToOpenLinks(
+        _ name: String,
+        in window: NSWindow,
+        answer: @escaping @MainActor (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "Make Browser the default for \(name) links?"
+        alert.informativeText = "\(name) links you click in other apps will open in Browser."
+        alert.addButton(withTitle: "Set as Default")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn) }
     }
 }

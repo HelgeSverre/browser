@@ -32,6 +32,8 @@ final class SettingsPage: NSView {
     let credentials: any CredentialStoreBackend
     /// How the user confirms that an identity is deleted.
     var confirmDeletion = SettingsPage.askToDelete
+    /// Confirms a change to the default application before asking macOS to apply it.
+    var confirmDefaultLinks = SettingsPage.askToOpenLinks
     /// Which application opens links from others, and how to become it.
     var linkHandler = LinkHandler.system {
         didSet { build() }

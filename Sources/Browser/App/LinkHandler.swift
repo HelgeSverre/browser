@@ -5,8 +5,8 @@ import AppKit
 struct LinkHandler {
     /// Whether links with a scheme open in this application.
     let opens: @MainActor (_ scheme: String) -> Bool
-    /// Asks macOS to open links with a scheme here. macOS asks the user to confirm and keeps the old
-    /// application when they decline, which it reports as an error.
+    /// Asks macOS to open links with a scheme here. If macOS prompts and the user declines,
+    /// the request fails and the previous handler stays in place.
     let request: @MainActor (_ scheme: String) async throws -> Void
     /// Only a bundled application can be the one that opens links.
     let isAvailable: Bool
