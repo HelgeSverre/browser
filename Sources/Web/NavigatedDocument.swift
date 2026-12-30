@@ -53,6 +53,12 @@ enum NavigatedDocument {
             }
             return document
         }
+        if Response.isJSONMIMEType(type) {
+            // RFC 8259 §§8.1, 11. A charset parameter cannot change the UTF-8 encoding of JSON.
+            let document = textDocument(ScriptBodyInit.decodeText(response.data))
+            document.documentCharset = WebTextEncoding.utf8.documentName
+            return document
+        }
         if isPlainText(type) {
             let encoding =
                 WebTextEncoding.bom(response.data) ?? response.charset.flatMap(WebTextEncoding.init(label:))
@@ -138,7 +144,7 @@ enum NavigatedDocument {
     /// The types HTML §7.5.2 renders as source text.
     private static func isPlainText(_ type: String) -> Bool {
         switch type {
-        case "text/plain", "text/css", "text/vtt", "application/json", "text/json",
+        case "text/plain", "text/css", "text/vtt",
             "text/javascript", "application/javascript", "application/x-javascript",
             "text/ecmascript", "application/ecmascript", "text/x-json":
             true
