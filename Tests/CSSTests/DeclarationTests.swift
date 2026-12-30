@@ -1694,6 +1694,25 @@ struct DeclarationTests {
         #expect(sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))["display"] == "inline-table")
     }
 
+    @Test func contentRejectsMalformedListsBeforeCascading() {
+        for value in [
+            "normal", "none", #""text" / "description""#, #"attr(data-label, "text")"#,
+            "attr(data-size type(<number>), 3)", "open-quote counter(level) close-quote",
+            #"url("icon.svg") / "icon""#, "url(#symbol)", #"url("") / "fallback""#, "var(--label)",
+        ] {
+            #expect(StyleSheet.supports("content: \(value)"))
+        }
+        for value in [
+            "unknown", #"invalid("text")"#, #""text" invalid"#, #""text" /"#,
+            #""text" / open-quote"#, #""text" / "alt" / "extra""#, "counter()", "counters(level)",
+            "none open-quote", "url(bad space)",
+        ] {
+            #expect(!StyleSheet.supports("content: \(value)"))
+        }
+        let sheet = StyleSheet(#"b { content: "kept"; content: unknown }"#, viewportWidth: 320)
+        #expect(sheet.style(for: Node(tag: "b"))["content"] == #""kept""#)
+    }
+
     @Test func objectViewBoxRequiresARectangularShape() {
         for value in ["none", "inset(2% round 4px)", "rect(auto 30px 50% 2px)", "xywh(0 5% 20px 9px)"] {
             #expect(StyleSheet.supports("object-view-box: \(value)"))

@@ -340,6 +340,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "loose", "normal", "strict", "anywhere"])
         case "hyphens":
             return keyword(input, in: ["none", "manual", "auto"])
+        case "content":
+            return GeneratedContent.normalized(input)
         case "quotes":
             return normalizedQuotes(input)
         case "hyphenate-limit-chars":
