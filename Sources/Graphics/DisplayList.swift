@@ -1583,7 +1583,7 @@ public struct BoxShadow: Hashable, Sendable {
     }
 
     package var silhouetteRadii: CornerRadii {
-        radii.spreading(inset ? -spread : spread, to: silhouette.size)
+        radii.spreading(inset ? -spread : spread, from: box.size, to: silhouette.size)
     }
 }
 

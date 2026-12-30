@@ -113,13 +113,21 @@ import simd
         return path
     }
 
-    package func spreading(_ amount: Double, to size: CGSize) -> Self {
+    package func spreading(_ amount: Double, from edge: CGSize, to size: CGSize) -> Self {
+        guard self != .zero else { return .zero }
+        let spread = Float(amount)
+        guard spread > 0, edge.width > 0, edge.height > 0 else {
+            return Self(x: x + spread, y: y + spread).fitted(to: size)
+        }
+        // CSS Backgrounds §4.2. Both axes of a corner share its coverage of
+        // the original box. A full ellipse grows by the entire outset.
+        let one = SIMD4<Float>(repeating: 1)
+        let coverage = simd_min(one, 2 * simd_min(x / Float(edge.width), y / Float(edge.height)))
+        let reduction = 1 - coverage * coverage * coverage
         func adjusted(_ values: SIMD4<Float>) -> SIMD4<Float> {
-            let spread = Float(amount)
-            guard spread > 0 else { return values + spread }
-            // CSS Backgrounds §6.1.1 preserves sharp corners during expansion.
-            let ratio = simd_min(values / spread, SIMD4(repeating: 1)) - 1
-            return values + spread * (1 + ratio * ratio * ratio)
+            let remaining = 1 - simd_min(values / spread, one)
+            let factor = 1 - remaining * remaining * remaining * reduction
+            return values + spread * factor
         }
         return Self(x: adjusted(x), y: adjusted(y)).fitted(to: size)
     }
