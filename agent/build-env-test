@@ -45,7 +45,7 @@ done
 (cd "$fixture" && BROWSER_SLOT_LABEL='long build' browser_run_with_build_lock sleep 60) &
 for _ in $(seq 50); do [[ -s $record ]] && break; sleep 0.1; done
 [[ -s $record ]] || fail "the holder wrote no record"
-IFS=$'\t' read -r holder started checkout label <"$record"
+IFS=$'\t' read -r holder _ checkout label <"$record"
 [[ $checkout == "$fixture" && $label == 'long build' ]] || fail "unexpected record: $(cat "$record")"
 [[ $(ps -o comm= -p "$holder") == *sleep ]] || fail "the record's pid $holder is not the command"
 
@@ -91,6 +91,27 @@ summary=$(BROWSER_BUILD_RECORDS=$records "$source_dir/build-records")
 grep -qE '^ +[0-9]+ +1 +1 .* build +long build$' <<<"$summary" || fail "summary misses the failed run: $summary"
 
 # No record is written when records are off.
-(cd "$fixture" && BROWSER_BUILD_RECORDS= browser_run_with_build_lock true)
+(cd "$fixture" && BROWSER_BUILD_RECORDS='' browser_run_with_build_lock true)
 [[ $(wc -l <"$records") -eq 4 ]] || fail "a record was written with records off"
+
+# A slow sampler must not hold the writer end of a test output pipe.
+# Wait for the sampler to start so a fast command cannot race the check.
+(
+    cd "$fixture"
+    browser_tools_dir=$fixture
+    cat >"$browser_tools_dir/slot-sampler" <<'SAMPLER'
+#!/bin/bash
+touch sampling
+for _ in {1..50}; do [[ ! -e received ]] || { touch finished; exit 0; }; sleep 0.1; done
+touch timed-out finished
+SAMPLER
+    chmod +x "$browser_tools_dir/slot-sampler"
+    browser_run_with_test_lock bash -c '
+        for _ in {1..50}; do [[ ! -e sampling ]] || { echo done; exit 0; }; sleep 0.1; done
+        exit 1
+    ' | cat >output
+    touch received
+    for _ in {1..50}; do [[ ! -e finished ]] || break; sleep 0.1; done
+    [[ -e finished && $(cat output) == "done" && ! -e timed-out ]] || fail "output stayed open until the sampler exited"
+)
 echo "agent/build-env-test: passed"

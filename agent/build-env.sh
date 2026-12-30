@@ -359,8 +359,11 @@ browser_run_with_slot_pool() {
                             printf 1 >"$1"
                             printf "%s\t%s\t%s\t%s\n" "$$" "$(date +%s)" "$3" "$4" >"$2.holder"
                             [[ -z $5 ]] || echo "$5" >&2
-                            # The sampler must not hold a pipe that the caller reads to its end.
-                            [[ ! -x $6 ]] || "$6" "$$" "$1.peak" </dev/null >/dev/null 2>&1 &
+                            # Background only the redirected command. A background
+                            # conditional list keeps a copy of the output pipe open.
+                            if [[ -x $6 ]]; then
+                                "$6" "$$" "$1.peak" </dev/null >/dev/null 2>&1 &
+                            fi
                             shift 6
                             exec "$@"
                         ' _ "$flag" "$lock_file" "$checkout" "$label" "$notice" "$sampler" "$@" || rc=$?
