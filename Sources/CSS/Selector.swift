@@ -1114,7 +1114,11 @@ private enum Condition: Sendable {
         switch self {
         case .host(let compound): return compound?.mentionsAnyClass(in: names) ?? false
         case .hostContext(let compound): return compound.mentionsAnyClass(in: names)
-        case .attribute(let name, _, _, _): return name.asciiLowercased == "class"
+        case .attribute(let name, let op, let value, let mode):
+            guard name.asciiLowercased == "class" else { return false }
+            // A case-sensitive token selector depends on the same token as
+            // a class selector. Other comparisons can observe raw spelling.
+            return op != "~=" || mode == .insensitive || names.contains(value)
         case .alternatives(let selectors, _), .has(let selectors):
             return selectors.contains { $0.mentionsAnyClass(in: names) }
         case .nthOf(_, _, let filter):

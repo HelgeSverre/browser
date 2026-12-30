@@ -2366,7 +2366,8 @@ public final class Page {
                 userActions.isEmpty, editedTextControls.isEmpty, refreshedLayout == nil, history == nil,
                 let mutation = retainedStyleMutation, let current = layout
             {
-                if mutation.inlineStyleTarget == nil, let target = mutation.classMutationTarget,
+                if !mutation.includesDescendants, mutation.inlineStyleTarget == nil,
+                    let target = mutation.classMutationTarget,
                     let isolated = current.updateForIsolatedClassMutation(
                         target: target,
                         changedNames: mutation.classMutationNames,
@@ -2381,12 +2382,7 @@ public final class Page {
                         return true
                     }
                 }
-                switch current.updateForGeometry(
-                    inlineStyleTarget: mutation.inlineStyleTarget,
-                    classMutation: mutation.classMutationTarget.map {
-                        ($0, mutation.classMutationNames, mutation.classMutationUsesQuirksMode)
-                    }
-                ) {
+                switch mutation.updateGeometry(in: current) {
                 case .unchanged, .paintOnly, .repositionedOutOfFlow, .reflow:
                     if current.requiresPaintRebuild { layout = nil }
                     return true

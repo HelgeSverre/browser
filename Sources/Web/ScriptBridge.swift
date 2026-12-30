@@ -36,6 +36,43 @@ final class ScriptBridge {
         let classMutationTarget: ObjectIdentifier?
         let classMutationNames: Set<String>
         let classMutationUsesQuirksMode: Bool
+        let includesDescendants: Bool
+
+        /// Combine only edits that can be represented by one invalidation.
+        /// Descendant writes may join a class-only edit on their ancestor.
+        init?(
+            after previous: Self?,
+            inline: Node?,
+            classes: (target: Node, changedNames: Set<String>)?
+        ) {
+            guard let node = inline ?? classes?.target else { return nil }
+            let target = ObjectIdentifier(node)
+            let first = previous?.inlineStyleTarget ?? previous?.classMutationTarget ?? target
+            includesDescendants = previous?.includesDescendants == true || first != target
+            if includesDescendants {
+                guard inline == nil, previous?.inlineStyleTarget == nil,
+                    node.flatTreeElementAncestors.contains(where: { ObjectIdentifier($0) == first })
+                else { return nil }
+            }
+            inlineStyleTarget = previous?.inlineStyleTarget ?? inline.map(ObjectIdentifier.init)
+            classMutationTarget = previous?.classMutationTarget ?? classes.map { ObjectIdentifier($0.target) }
+            classMutationNames = (previous?.classMutationNames ?? []).union(classes?.changedNames ?? [])
+            classMutationUsesQuirksMode =
+                previous?.classMutationUsesQuirksMode == true || node.nodeDocument?.quirksMode == true
+        }
+
+        func updateGeometry(in layout: LayoutEngine) -> LayoutEngine.GeometryStyleUpdate {
+            if includesDescendants, let target = classMutationTarget {
+                guard !classMutationUsesQuirksMode else { return .rebuild }
+                return layout.reflowClassSubtree(target, changedNames: classMutationNames)
+            }
+            return layout.updateForGeometry(
+                inlineStyleTarget: inlineStyleTarget,
+                classMutation: classMutationTarget.map {
+                    ($0, classMutationNames, classMutationUsesQuirksMode)
+                }
+            )
+        }
     }
 
     let selfRef = ScriptBridgeRef()
@@ -167,36 +204,13 @@ final class ScriptBridge {
     ) {
         let invalidationReason = reason ?? (parent != nil ? "child-list" : "dom")
         if invalidationReason == "style-attribute", parent == nil, previous == nil,
-            inlineStyleTarget != nil || classMutation != nil
+            !layoutRequired || retainedStyleMutation != nil
         {
-            if let existing = retainedStyleMutation {
-                let existingTarget = existing.inlineStyleTarget ?? existing.classMutationTarget
-                let mutationTarget =
-                    inlineStyleTarget.map(ObjectIdentifier.init)
-                    ?? classMutation.map { ObjectIdentifier($0.target) }
-                if existingTarget != mutationTarget {
-                    retainedStyleMutation = nil
-                } else {
-                    retainedStyleMutation = RetainedStyleMutation(
-                        inlineStyleTarget: existing.inlineStyleTarget
-                            ?? inlineStyleTarget.map(ObjectIdentifier.init),
-                        classMutationTarget: existing.classMutationTarget
-                            ?? classMutation.map { ObjectIdentifier($0.target) },
-                        classMutationNames: existing.classMutationNames.union(
-                            classMutation?.changedNames ?? []
-                        ),
-                        classMutationUsesQuirksMode: existing.classMutationUsesQuirksMode
-                            || classMutation?.target.nodeDocument?.quirksMode == true
-                    )
-                }
-            } else if !layoutRequired {
-                retainedStyleMutation = RetainedStyleMutation(
-                    inlineStyleTarget: inlineStyleTarget.map(ObjectIdentifier.init),
-                    classMutationTarget: classMutation.map { ObjectIdentifier($0.target) },
-                    classMutationNames: classMutation?.changedNames ?? [],
-                    classMutationUsesQuirksMode: classMutation?.target.nodeDocument?.quirksMode == true
-                )
-            }
+            retainedStyleMutation = RetainedStyleMutation(
+                after: retainedStyleMutation,
+                inline: inlineStyleTarget,
+                classes: classMutation
+            )
         } else {
             retainedStyleMutation = nil
         }
