@@ -145,7 +145,16 @@ extension Engine {
     func markerStyle(for source: Node, parent item: Box) -> ComputedStyle {
         let inherited = styleInheritedByMarker(from: item.unanimatedStyle)
         var style = inherited
-        let rules = sheet.match(source, pseudoElement: "marker")
+        // A generated item inherits from its own box, but selectors match
+        // the originating element using the full pseudo-element chain.
+        let rules: StyleSheet.MatchedRules
+        if let pseudo = item.pseudoElement, pseudo == "before" || pseudo == "after",
+            let origin = item.node.parent
+        {
+            rules = sheet.match(origin, pseudoElement: pseudo + "::marker")
+        } else {
+            rules = sheet.match(source, pseudoElement: "marker")
+        }
         if !rules.isEmpty {
             style = sheet.style(
                 for: rules,

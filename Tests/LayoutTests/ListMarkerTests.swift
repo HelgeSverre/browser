@@ -215,6 +215,23 @@ struct ListMarkerTests {
             return nil
         }
         #expect(Set(sizes) == [20])
+
+        let generated = commands(
+            "<ul><li>main</li></ul><p>plain</p>",
+            css: """
+                li::marker { content:'N '; color:green }
+                li::before, li::after { display:list-item; list-style-position:inside; content:'item' }
+                li::before::marker { content:'L '; color:red }
+                li::after::marker { content:'R '; color:blue }
+                p::before { display:block; content:'block' }
+                p::before::marker { content:'X ' }
+                """
+        )
+        let runs = texts(generated)
+        #expect(runs.contains { $0.text.hasPrefix("L") && $0.color == Color(1, 0, 0, 1) })
+        #expect(runs.contains { $0.text.hasPrefix("R") && $0.color == Color(0, 0, 1, 1) })
+        #expect(runs.count { $0.text.hasPrefix("N") } == 1)
+        #expect(!written(generated).contains("X"))
     }
 
     @Test(arguments: [
