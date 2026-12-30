@@ -179,8 +179,9 @@ final class DocumentLocation {
             return
         }
         if fragmentChange {
-            updateFragment(destination, replace: replace)
+            // A popstate listener can request another navigation synchronously.
             pending = nil
+            updateFragment(destination, replace: replace)
         } else {
             pending = .navigate(destination, replace: replace)
         }

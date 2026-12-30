@@ -178,21 +178,55 @@ struct NavigationSessionTests {
                 <script>history.pushState(7, '', '/chapter#one')</script>
                 <script src="allowed.js"></script>
                 <script>
-                  onhashchange = e => { document.title += '/' + e.newURL.split('#')[1]; };
-                  onpopstate = e => { document.title += '/' + e.state; };
+                  const check = e => e.isTrusted && e.target === window && !e.bubbles && !e.cancelable;
+                  onhashchange = e => {
+                    document.title += check(e) && e instanceof HashChangeEvent
+                      ? '/' + e.oldURL.split('#')[1] + '>' + e.newURL.split('#')[1] : '/bad hash';
+                  };
+                  onpopstate = e => {
+                    document.title += check(e) && e instanceof PopStateEvent && e.state === history.state
+                      ? '/' + e.state : '/bad pop';
+                  };
                   location.hash = 'two';
+                  document.title += '/assigned';
                   history.back();
                 </script>
                 """,
             url: URL(string: "https://origin.example.test/old/start")!
         )
         try await page.prepare(session: session)
-        #expect(page.title == "external")
+        #expect(page.title == "external/null/assigned")
         #expect(page.url.fragment == "two")
         for _ in 0..<2 { _ = try await page.runDueTask(session: session) }
-        #expect(page.title == "external/two/7/one")
+        #expect(page.title == "external/null/assigned/one>two/7/two>one")
         #expect(page.url.fragment == "one")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func fragmentHandlersCanNavigateAgainBeforeTheAssignmentReturns() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  let log = "";
+                  onpopstate = () => {
+                    log += location.hash;
+                    if (location.hash === "#b") location.hash = "c";
+                    else location.assign("/next");
+                  };
+                  onhashchange = e => { document.title += "/" + e.newURL.split("#")[1]; };
+                  setTimeout(() => { location.hash = "b"; document.title = log; }, 0);
+                </script>
+                """,
+            url: URL(string: "https://example.test/#a")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let update = try await page.runDueTask(session: session)
+        #expect(page.title == "#b#c")
+        #expect(update?.navigation == .navigate(URL(string: "https://example.test/next")!))
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "#b#c/b/c")
     }
 
     @Test func constructedHashChangeEventsKeepTheirURLStringsDuringDispatch() async throws {
@@ -201,11 +235,11 @@ struct NavigationSessionTests {
                 <script>
                   const empty = new HashChangeEvent("hashchange");
                   const event = new HashChangeEvent("hashchange", {
-                    oldURL: 7, newURL: "#next", cancelable: true
+                    oldURL: 7, newURL: "#next", cancelable: true, bubbles: true
                   });
                   event.newURL = "ignored";
                   onhashchange = e => {
-                    if (e === event && e instanceof Event && !e.isTrusted) {
+                    if (e === event && e instanceof Event && !e.isTrusted && e.bubbles) {
                       document.title = [empty.oldURL, empty.newURL, e.oldURL, e.newURL, e.cancelable].join();
                     }
                   };

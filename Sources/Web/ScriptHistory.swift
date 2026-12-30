@@ -36,9 +36,6 @@ final class ScriptHistory {
         let hasTransition = EventAttribute("hasUAVisualTransition")
         self.popState = popState
         self.hasTransition = hasTransition
-        location.fragmentChanged = { [weak self] old, new in
-            self?.enqueue(.notify(old, new, pop: false))
-        }
         context.defineLazyGlobals(schema: LazyWebAPIs.popStateEvent) { [weak self] _ in
             _ = self?.ensurePopStateEvent()
         }
@@ -77,6 +74,16 @@ final class ScriptHistory {
         bridge.context.defineLazyGlobals(schema: LazyWebAPIs.history) { [weak self, weak bridge] _ in
             guard let self, let bridge else { return }
             self.install(in: bridge)
+        }
+        location.fragmentChanged = { [weak self, weak bridge] old, new in
+            guard let self, let bridge else { return }
+            // Host-driven navigation enters the realm in a document task. A
+            // Location setter is already in script and fires popstate inline.
+            let synchronous = bridge.context.isExecuting
+            enqueue(.notify(old, new, pop: !synchronous))
+            if synchronous {
+                do { try dispatchPopState(in: bridge) } catch { bridge.reportException(error) }
+            }
         }
         for type in ["popstate", "hashchange"] {
             bridge.eventListeners.installHandler(type, on: bridge.window, target: bridge.windowTarget)
@@ -209,16 +216,20 @@ final class ScriptHistory {
         }
     }
 
-    private func notify(from old: URL, to new: URL, pop: Bool, in bridge: ScriptBridge) throws {
-        if pop {
-            guard let popPrototype = ensurePopStateEvent() else { return }
-            let state = try state(in: bridge.context)
-            let event = DOMEvent(type: "popstate", bubbles: true)
-            try bridge.events.dispatch(event, on: bridge.window, prototype: popPrototype) { object in
-                popState.slot[object] = state
-                hasTransition.slot[object] = .boolean(false)
-            }
+    private func dispatchPopState(in bridge: ScriptBridge) throws {
+        guard bridge.eventListeners.observes("popstate"), let popPrototype = ensurePopStateEvent() else {
+            return
         }
+        let state = try state(in: bridge.context)
+        let event = DOMEvent(type: "popstate")
+        try bridge.events.dispatch(event, on: bridge.window, prototype: popPrototype) { object in
+            popState.slot[object] = state
+            hasTransition.slot[object] = .boolean(false)
+        }
+    }
+
+    private func notify(from old: URL, to new: URL, pop: Bool, in bridge: ScriptBridge) throws {
+        if pop { try dispatchPopState(in: bridge) }
         if old.fragment != new.fragment {
             try bridge.events.dispatchHashChange(on: bridge.window, from: old, to: new)
         }
