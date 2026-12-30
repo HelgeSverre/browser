@@ -163,6 +163,62 @@ struct LibraryTextTests {
             });
             names.join() === "0,1,2,a,c,b," && JSON.stringify(value) === '{"a":[2,4],"b":{}}'
             """,
+            """
+            const text = '{"n":1.00,"s":"a"}';
+            const twoArg = JSON.parse(text, (k, v) => typeof v === 'number' ? v + 1 : v);
+            const twoArgHolder = JSON.parse('1.5', function (k, v) { return k === '' ? this[k] : v; });
+            const threeArg = JSON.parse(text, (k, v, ctx) => k === 'n' ? ctx.source : v);
+            const destructured = JSON.parse(text, (k, v, { source }) => k === 'n' ? source : v);
+            const defaultThird = JSON.parse(text, (k, v, ctx = {}) => k === 'n' ? ctx.source : v);
+            const defaultUsesArgs = JSON.parse(text, function (k, v = arguments[2].source) {
+                return k === 'n' ? arguments[2].source : v;
+            });
+            const viaArguments = JSON.parse(text, function (k, v) {
+                return k === 'n' ? arguments[2].source : v;
+            });
+            const viaRest = JSON.parse(text, (...args) => args[0] === 'n' ? args[2].source : args[1]);
+            const viaEval = JSON.parse(text, function (k, v) {
+                return k === 'n' ? eval('arguments[2].source') : v;
+            });
+            const viaNestedEval = JSON.parse(text, function (k, v) {
+                return k === 'n' ? (() => eval('arguments[2].source'))() : v;
+            });
+            const bound = JSON.parse(text, (function (prefix, k, v, ctx) {
+                return k === 'n' ? prefix + ctx.source : v;
+            }).bind(null, 'src:'));
+            const proxy = JSON.parse(text, new Proxy((k, v) => v, {
+                apply(target, thisArg, args) { return args[0] === 'n' ? args[2].source : args[1]; }
+            }));
+            const outerArgs = (function () {
+                return JSON.parse(text, (k, v) => k === 'n' ? arguments[2] : v);
+            })(0, 1, 'outer');
+            const shadowedArgs = JSON.parse(text, new Function('k', 'v',
+                "let arguments = 7; return k === 'n' ? arguments : v;"
+            ));
+            const withScope = JSON.parse(text, new Function('k', 'v',
+                "with ({}) { return k === 'n' ? arguments[2].source : v; }"
+            ));
+            const seenKeys = [];
+            const mutated = JSON.parse('{"a":1,"b":2,"c":3}', function (k, v) {
+                seenKeys.push(k + ':' + v);
+                if (k === 'a') {
+                    delete this.b;
+                    Object.defineProperty(this, 'c', { get() { return 9; }, configurable: true });
+                    this.d = 4;
+                }
+                return v;
+            });
+            twoArg.n === 2 && twoArg.s === 'a' && twoArgHolder === 1.5
+                && threeArg.n === '1.00' && destructured.n === '1.00'
+                && defaultThird.n === '1.00' && defaultUsesArgs.n === '1.00'
+                && viaArguments.n === '1.00' && viaRest.n === '1.00'
+                && viaEval.n === '1.00' && viaNestedEval.n === '1.00'
+                && bound.n === 'src:1.00' && proxy.n === '1.00'
+                && outerArgs.n === 'outer' && shadowedArgs.n === 7
+                && withScope.n === '1.00'
+                && seenKeys.join('|') === 'a:1|b:undefined|c:9|:[object Object]'
+                && !('b' in mutated) && mutated.c === 9 && mutated.d === 4
+            """,
         ])
         let depth = 100_000
         let nested = String(repeating: "[", count: depth) + String(repeating: "]", count: depth)

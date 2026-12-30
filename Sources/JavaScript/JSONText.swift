@@ -164,7 +164,24 @@ final class JSONParseRecords {
         self.reviver = reviver
     }
 
-    subscript(index: Int) -> Record { records[index] }
+    func matching(_ index: Int?, value: JSValue) -> Int? {
+        guard let index, JSInterpreter.sameValue(records[index].value, value) else { return nil }
+        return index
+    }
+
+    func element(of index: Int?, at position: Int) -> Int? {
+        guard let index, position >= 0, position < records[index].elements.count else { return nil }
+        return records[index].elements[position]
+    }
+
+    func entry(of index: Int?, for key: JSString) -> Int? {
+        guard let index else { return nil }
+        return records[index].entries[key]
+    }
+
+    func source(of index: Int) -> JSString {
+        text.substring(records[index].start, records[index].end)
+    }
 
     fileprivate func begin(at start: Int, key: JSString?) {
         let index = records.count
@@ -808,7 +825,7 @@ struct JSONWriter: ~Copyable {
 
 extension JSObject {
     /// Whether the order of the names is that of a shape which other objects share, and each has a value.
-    fileprivate var hasOnlySharedNames: Bool {
+    var hasOnlySharedNames: Bool {
         let flags = shape.flags
         return !flags.contains(.dictionary) && !flags.contains(.mayHoldIndexKeys) && !flags.contains(.hasLazy)
     }
