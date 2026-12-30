@@ -80,16 +80,21 @@ struct Resources: Sendable {
     ) async throws -> (
         files: [ImageResource<String>: Response],
         failed: [ImageResource<String>: Response],
-        blocked: Set<ImageResource<String>>
+        blocked: Set<ImageResource<String>>,
+        rejections: [CSPResourceRejection]
     ) {
         func resolve(_ source: ImageResource<String>) -> ImageResource<URL>? {
             Self.resolve(source.address, relativeTo: base).map(source.resolved)
         }
         let blocked = Mutex<Set<ImageResource<URL>>>([])
+        let rejections = Mutex<[CSPResourceRejection]>([])
         let failed = Mutex<[ImageResource<URL>: Response]>([:])
         let files = try await fetch(references, resolving: resolve) { [self] (target: ImageResource<URL>) in
             do {
                 return try await image(target.address, policy: policy, imageWidth: target.width)
+            } catch let rejection as CSPResourceRejection {
+                rejections.withLock { $0.append(rejection) }
+                throw rejection
             } catch let error as ContentBlocked {
                 blocked.withLock { _ = $0.insert(target) }
                 throw error
@@ -106,7 +111,10 @@ struct Resources: Sendable {
                 failedBySource[reference] = response
             }
         }
-        return (files, failedBySource, references.filter { resolve($0).map(targets.contains) == true })
+        return (
+            files, failedBySource, references.filter { resolve($0).map(targets.contains) == true },
+            rejections.withLock { $0 }
+        )
     }
 
     private func fetch<Reference: Hashable & Comparable, Target: Hashable & Sendable>(
@@ -248,15 +256,18 @@ struct Resources: Sendable {
                 let response = resolved.response(url: url, range: nil),
                 policy.allowsResolvedBlobImage(url)
             else {
-                let error = BrowserSessionError.policyRejected
-                hop?.fail(error)
-                throw error
+                hop?.fail(BrowserSessionError.policyRejected)
+                if let rejection = policy.imageRejection(url) { throw rejection }
+                throw BrowserSessionError.policyRejected
             }
             hop?.finish(response)
             return response
         }
         let boundary = policy.iconRequestPolicy
-        guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
+        guard boundary.allows(url) else {
+            if let rejection = policy.imageRejection(url) { throw rejection }
+            throw BrowserSessionError.policyRejected
+        }
         return try await load(
             url,
             as: .image,

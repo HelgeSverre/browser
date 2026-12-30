@@ -216,6 +216,7 @@ struct StyleSheetLoader {
         fileprivate(set) var graph: StyleSheetGraph?
         /// Responses the document may observe, with the owner first.
         fileprivate(set) var transfers: [Transfer] = []
+        fileprivate(set) var rejections: [(key: Key, violation: CSPResourceRejection)] = []
         fileprivate(set) var failed = false
     }
 
@@ -230,6 +231,7 @@ struct StyleSheetLoader {
         var addresses: Set<Int> = []
         var response: Response?
         var failedResponse: Response?
+        var rejection: CSPResourceRejection?
         var sheet: ExternalStyleSheet?
         /// Nil until the source text is available.
         var prelude: ImportPrelude?
@@ -324,6 +326,11 @@ struct StyleSheetLoader {
                     try discoverImports()
                 case .failure(let error as HTTPStatusError):
                     sources[index].failedResponse = error.response
+                case .failure(let error as BrowserSessionError) where error == .policyRejected:
+                    sources[index].rejection = policies[key.policy].styleSheetRejection(
+                        key.url,
+                        nonce: key.nonce
+                    )
                 default:
                     break
                 }
@@ -476,6 +483,9 @@ struct StyleSheetLoader {
                     }
                 } else {
                     result.failed = true
+                    if isVisible, let rejection = source.rejection {
+                        result.rejections.append((key, rejection))
+                    }
                     if isVisible, let failedResponse = source.failedResponse {
                         result.transfers.append(
                             Transfer(key: key, response: failedResponse, isImport: index != root)
