@@ -143,6 +143,50 @@ final class JSONWorkspace {
     deinit { stack.deallocate() }
 }
 
+/// The original values and source offsets for a parse with a reviver. Children
+/// point into a flat list so discarding even a deeply nested input is iterative.
+final class JSONParseRecords {
+    struct Record {
+        let start: Int
+        var end = 0
+        var value: JSValue = .undefined
+        var elements: [Int] = []
+        var entries: [JSString: Int] = [:]
+    }
+
+    let text: JSString
+    let reviver: JSValue
+    private var records: [Record] = []
+    private var path: [Int] = []
+
+    init(text: JSString, reviver: JSValue) {
+        self.text = text
+        self.reviver = reviver
+    }
+
+    subscript(index: Int) -> Record { records[index] }
+
+    fileprivate func begin(at start: Int, key: JSString?) {
+        let index = records.count
+        if let parent = path.last {
+            if let key {
+                // Only the final occurrence of a duplicate key survives.
+                records[parent].entries[key] = index
+            } else {
+                records[parent].elements.append(index)
+            }
+        }
+        records.append(Record(start: start))
+        path.append(index)
+    }
+
+    fileprivate func finish(_ value: JSValue, at end: Int) {
+        let index = path.removeLast()
+        records[index].value = value
+        records[index].end = end
+    }
+}
+
 /// A parser for the JSON grammar of ECMA-404, which is stricter than ECMAScript literals.
 ///
 /// It keeps the containers that are open in a list, so the nesting of the text has no limit. The values
@@ -170,6 +214,7 @@ struct JSONParser: ~Copyable {
     }
 
     private let view: JSTextView
+    private let records: JSONParseRecords?
     private let interpreter: JSInterpreter
     private var index = 0
     private let workspace: JSONWorkspace
@@ -179,7 +224,8 @@ struct JSONParser: ~Copyable {
     private var container = Container(kind: .document, start: 0)
 
     /// Takes the workspace of the interpreter until the parser ends.
-    init(_ view: JSTextView, interpreter: JSInterpreter) {
+    init(_ view: JSTextView, interpreter: JSInterpreter, records: JSONParseRecords? = nil) {
+        self.records = records
         self.view = view
         self.interpreter = interpreter
         workspace = interpreter.jsonWorkspace.take() ?? JSONWorkspace()
@@ -237,6 +283,7 @@ struct JSONParser: ~Copyable {
             try interpreter.step()
             skipWhitespace()
             guard index < view.count else { throw failure("unexpected end of input") }
+            records?.begin(at: index, key: container.kind == .object ? container.name : nil)
             var value: JSValue
             switch view[index] {
             case 0x7B:  // {
@@ -252,14 +299,11 @@ struct JSONParser: ~Copyable {
                 guard current == 0x5D else { continue }
                 index += 1
                 value = closeArray()
-            case 0x22: value = .string(try parseString())
-            case 0x74 where consume("true"): value = .boolean(true)
-            case 0x66 where consume("false"): value = .boolean(false)
-            case 0x6E where consume("null"): value = .null
-            default: value = .number(try parseNumber())
+            default: value = try parsePrimitive()
             }
             // The value can complete containers.
             completion: while true {
+                records?.finish(value, at: index)
                 skipWhitespace()
                 switch container.kind {
                 case .document:
@@ -375,12 +419,14 @@ struct JSONParser: ~Copyable {
             if position < Int(expected.count), case .string(let name) = expected.table.keys[position],
                 view.hasName(name, at: index + 1)
             {
+                if records != nil { container.name = name }
                 index += name.length + 2
                 return try parseColon()
             }
         }
         if container.shape == nil, container.object == nil { leaveExpected() }
         let name = try parseString()
+        if records != nil { container.name = name }
         note(name)
         try parseColon()
     }
@@ -419,6 +465,24 @@ struct JSONParser: ~Copyable {
     }
 
     // MARK: Primitive values
+
+    /// Raw JSON is one primitive token with no surrounding whitespace.
+    mutating func validateRawJSON() throws {
+        try interpreter.step()
+        _ = try parsePrimitive()
+        guard index == view.count else { throw failure("unexpected token") }
+    }
+
+    @inline(__always)
+    private mutating func parsePrimitive() throws -> JSValue {
+        switch current {
+        case 0x22: return .string(try parseString())
+        case 0x74 where consume("true"): return .boolean(true)
+        case 0x66 where consume("false"): return .boolean(false)
+        case 0x6E where consume("null"): return .null
+        default: return .number(try parseNumber())
+        }
+    }
 
     /// Those that a `Double` holds exactly.
     private static let powersOfTen: [Double] = [
@@ -633,7 +697,14 @@ struct JSONWriter: ~Copyable {
         case .number(let number):
             if number.isFinite { output.append(number) } else { append("null") }
         case .boolean(let flag): append(flag ? "true" : "false")
-        case .object(let object): return try write(object)
+        case .object(let object):
+            if object.extra?.isRawJSON == true,
+                case .data(.string(let raw)) = object.ownProperty("rawJSON")?.slot
+            {
+                output.append(contentsOf: raw)
+            } else {
+                return try write(object)
+            }
         case .bigInt: throw JSError.type("cannot serialize a BigInt as JSON")
         default: append("null")
         }

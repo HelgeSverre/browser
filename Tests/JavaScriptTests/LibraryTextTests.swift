@@ -121,6 +121,24 @@ struct LibraryTextTests {
     @Test("JSON text becomes properties in order, whatever the last object had")
     func parsing() throws {
         try check([
+            #"""
+            const log = [];
+            JSON.parse(' {"z":1,"2":-0,"z":1.00,"next":{"n":5},"s":"\\u0061"} ', function(k, v, ctx) {
+                if (k === "2") this.next = { n: 5 };
+                log.push([k, ctx.source, arguments.length]);
+                return v;
+            });
+            JSON.stringify(log) === '[["2","-0",3],["z","1.00",3],["n",null,3],["next",null,3],["s","\\"\\\\u0061\\"",3],["",null,3]]'
+            """#,
+            """
+            const sources = [];
+            JSON.parse('[{"v": 3e2}, {"v": 30.0}, 0, true]', function(k, v, ctx) {
+                if (k === '0') { this[2] = -0; this[3] = true; }
+                if (typeof v !== 'object') sources.push(ctx.source);
+                return v;
+            });
+            sources.join('|') === '3e2|30.0||true'
+            """,
             """
             const list = JSON.parse('[{"a":1,"b":2},{"a":3,"b":4,"c":5},{"a":6},{"b":7,"a":8},{"a":1,"b":2,"a":9},{}]');
             list.map(o => Object.entries(o).join(";")).join("|") === "a,1;b,2|a,3;b,4;c,5|a,6|b,7;a,8|a,9;b,2|"
@@ -160,6 +178,18 @@ struct LibraryTextTests {
     @Test("JSON.stringify observes changes that conversions make to the objects it is writing")
     func writing() throws {
         try check([
+            """
+            const raw = JSON.rawJSON("9007199254740993");
+            JSON.isRawJSON(raw) && !JSON.isRawJSON({rawJSON: "0"}) && !JSON.isRawJSON(new Proxy(raw, {})) &&
+                Object.getPrototypeOf(raw) === null && Object.isFrozen(raw) && Object.keys(raw).join() === "rawJSON" &&
+                JSON.stringify([raw, { toJSON() { return JSON.rawJSON('1.0e2'); } }]) === '[9007199254740993,1.0e2]' &&
+                JSON.stringify(raw, () => 4) === '4' && JSON.stringify(4, () => raw) === raw.rawJSON
+            """,
+            """
+            [' 1', 'true\\n', '{}', '[1]', 'nullx', '1.', ''].every(text => {
+                try { JSON.rawJSON(text); return false; } catch (e) { return e instanceof SyntaxError; }
+            })
+            """,
             """
             const value = { a: { toJSON() { delete value.b; value.c = 5; value.e = 6; return 1; } }, b: 2, c: 3, d: 4 };
             JSON.stringify(value) === '{"a":1,"c":5,"d":4}'
