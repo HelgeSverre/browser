@@ -1684,8 +1684,7 @@ package final class DocumentTimeline {
         nextRelease = earliest
     }
 
-    /// Incrementally update timeline state for boxes whose cascaded style changed
-    /// during a paint-only recascade. No elements were added, removed, or hidden.
+    /// Update the supplied boxes in style tree order, leaving other targets intact.
     @discardableResult
     func updateChanged(
         _ changedBoxes: [(box: Box, parent: Box?)],
@@ -1713,13 +1712,93 @@ package final class DocumentTimeline {
                 states[key] = next
             }
         }
+        refreshDeadlinesAfterChanges(at: time)
+        return refresh
+    }
+
+    private func refreshDeadlinesAfterChanges(at time: Instant) {
         recomputeNextRelease(at: time)
-        if nextRelease == nil {
-            nextPaintDeadline = nil
-        }
+        if nextRelease == nil { nextPaintDeadline = nil }
         recomputeStyleTick(at: time)
         recomputeLifecycleEventDeadline(at: time)
-        return refresh
+    }
+
+    /// Only the absolute subtree changed. Fall back to a full sample if another
+    /// target needs its effects applied or a timeline tick has yet to reach the boxes.
+    func updateIsolatedDisplay(
+        _ box: Box,
+        parent: Box,
+        inserting: Bool,
+        sheet: StyleSheet,
+        viewport: CGSize,
+        fonts: FontBook
+    ) -> LayoutEngine.AttributeStyleUpdate? {
+        guard !needsBoxSync else { return nil }
+        if inserting {
+            guard animatedTargets.isEmpty else { return nil }
+            var added: [(box: Box, parent: Box?)] = []
+            func collect(_ child: Box, parent: Box) {
+                added.append((child, parent))
+                for descendant in child.styleChildren { collect(descendant, parent: child) }
+            }
+            collect(box, parent: parent)
+            let time = now()
+            sampledAt = time
+            return updateChanged(added, sheet: sheet, viewport: viewport, fonts: fonts, at: time)
+        }
+
+        var removed = Set<Target>()
+        box.visitStyleTree { child in
+            let node = child.isGenerated ? child.node.parent : child.node
+            guard let node, node.isElement else { return }
+            removed.insert(Target(node, pseudo: child.pseudoElement))
+        }
+        guard animatedTargets.isSubset(of: removed) else { return nil }
+        let time = now()
+        sampledAt = time
+        for key in removed {
+            guard let old = states[key] else { continue }
+            states[key] = stateAfterRemoval(old, key: key, sheet: sheet, at: time)
+        }
+        refreshDeadlinesAfterChanges(at: time)
+        return .unchanged
+    }
+
+    /// A missing box may still have an active display exit or a connected Web Animation.
+    private func stateAfterRemoval(_ oldState: State, key: Target, sheet: StyleSheet, at time: Instant)
+        -> State?
+    {
+        if let node = oldState.node, node.isElement, Self.isConnected(node),
+            oldState.hasResolvedBaseStyle
+        {
+            if isActiveDisplayExit(oldState, at: time) {
+                return oldState
+            }
+            if key.pseudo == nil {
+                let afterStyle = sheet.style(
+                    for: node,
+                    inheriting: [:],
+                    containers: [],
+                    rootFontSize: oldState.context.rootFontSize
+                )
+                if canTransitionToDisplayNone(oldState, afterStyle: afterStyle, sheet: sheet, at: time) {
+                    let next = resolve(
+                        key,
+                        node: node,
+                        style: afterStyle,
+                        parentStyle: [:],
+                        sheet: sheet,
+                        context: oldState.context,
+                        isInlineContainer: oldState.isInlineContainer,
+                        at: time
+                    )
+                    if isActiveDisplayExit(next, at: time) {
+                        return next
+                    }
+                }
+            }
+        }
+        return hideOrDiscardState(oldState, key: key, at: time) ? oldState : nil
     }
 
     /// Resolve an entire style change at the same instant. Omitting the boxes of a
@@ -1760,41 +1839,7 @@ package final class DocumentTimeline {
 
         // Any previously tracked element absent from `current` became `display: none` or was detached.
         for (key, oldState) in states where current[key] == nil {
-            if let node = oldState.node, node.isElement, Self.isConnected(node),
-                oldState.hasResolvedBaseStyle
-            {
-                if isActiveDisplayExit(oldState, at: time) {
-                    current[key] = oldState
-                    continue
-                }
-                if key.pseudo == nil {
-                    let afterStyle = sheet.style(
-                        for: node,
-                        inheriting: [:],
-                        containers: [],
-                        rootFontSize: oldState.context.rootFontSize
-                    )
-                    if canTransitionToDisplayNone(oldState, afterStyle: afterStyle, sheet: sheet, at: time) {
-                        let next = resolve(
-                            key,
-                            node: node,
-                            style: afterStyle,
-                            parentStyle: [:],
-                            sheet: sheet,
-                            context: oldState.context,
-                            isInlineContainer: oldState.isInlineContainer,
-                            at: time
-                        )
-                        if isActiveDisplayExit(next, at: time) {
-                            current[key] = next
-                            continue
-                        }
-                    }
-                }
-            }
-            if hideOrDiscardState(oldState, key: key, at: time) {
-                current[key] = oldState
-            }
+            current[key] = stateAfterRemoval(oldState, key: key, sheet: sheet, at: time)
         }
 
         states = current
