@@ -38,6 +38,7 @@ struct FirstLineStyle {
         sheet: StyleSheet,
         inherited: FirstLineStyle?
     ) -> FirstLineStyle? {
+        guard inherited != nil || sheet.hasPseudoElementRules("first-line") else { return nil }
         let display = box.displayKind
         guard box.node.isElement, !box.isGenerated,
             !box.isFlex, !box.isGrid, !box.isTable, !box.isReplaced,

@@ -17,7 +17,9 @@ struct PaintSpace {
     }
 
     func translated(by box: Box) -> Self {
-        guard box.isInlineContainer || box.transformEffect == nil else { return self }
+        guard box.style.hasTransformProperties,
+            box.isInlineContainer || box.transformEffect == nil
+        else { return self }
         var result = self
         let value = box["translate"]
         if !value.isEmpty, value != "none", !box.hasDepthTranslation(value) {
@@ -654,8 +656,9 @@ final class PaintPass {
             if retained == nil { result.frames[id] = rect }
             if observesGeometry, retained == nil, box.isInlineContainer { observedInline.insert(id) }
         }
-        let cursor = box["cursor"]
-        let pointerEvents = box["pointer-events"]
+        let cursor = box.style.hasCursorProperty ? box["cursor"] : ""
+        let pointerEvents =
+            box.style.hasDeclaredPointerEvents ? box.style.pointerEventsValue.rawKeyword : ""
         let hasDeclaredVisibility = box.style.hasDeclaredVisibility
         let visibility = hasDeclaredVisibility ? box.style.visibilityValue : inheritedVisibility
         if retained == nil, !box.isGenerated, !box.node.tag.hasPrefix("#") {

@@ -348,7 +348,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var displayValue: CSSDisplay {
         if let v = nonInheritedStorage.display { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["display"] {
+        if nonInheritedStorage.hasFallback(.display), let raw = nonInheritedStorage.extras["display"] {
             return CSSDisplay(raw)
         }
         return .inline
@@ -356,7 +356,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var positionValue: CSSPositionKind {
         if let v = nonInheritedStorage.position { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["position"] {
+        if nonInheritedStorage.hasFallback(.position), let raw = nonInheritedStorage.extras["position"] {
             return CSSPositionKind(exact: raw) ?? .static
         }
         return .static
@@ -364,7 +364,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var directionValue: CSSTextDirection {
         if let v = inheritedStorage.direction { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["direction"] {
+        if inheritedStorage.hasFallback(.direction), let raw = inheritedStorage.extras["direction"] {
             return CSSTextDirection(raw)
         }
         return .ltr
@@ -372,7 +372,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var writingModeValue: CSSWritingMode {
         if let v = inheritedStorage.writingMode { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["writing-mode"] {
+        if inheritedStorage.hasFallback(.writingMode), let raw = inheritedStorage.extras["writing-mode"] {
             return CSSWritingMode(raw)
         }
         return .horizontalTB
@@ -380,20 +380,19 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var visibilityValue: CSSVisibility {
         if let v = inheritedStorage.visibility { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["visibility"] {
+        if inheritedStorage.hasFallback(.visibility), let raw = inheritedStorage.extras["visibility"] {
             return CSSVisibility(raw)
         }
         return .visible
     }
 
     package var hasDeclaredVisibility: Bool {
-        inheritedStorage.visibility != nil
-            || (!inheritedStorage.extras.isEmpty && inheritedStorage.extras["visibility"] != nil)
+        inheritedStorage.visibility != nil || inheritedStorage.hasFallback(.visibility)
     }
 
     package var overflowXValue: CSSOverflowMode {
         if let v = nonInheritedStorage.overflowX { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["overflow-x"] {
+        if nonInheritedStorage.hasFallback(.overflowX), let raw = nonInheritedStorage.extras["overflow-x"] {
             return CSSOverflowMode(raw)
         }
         return .visible
@@ -401,7 +400,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var overflowYValue: CSSOverflowMode {
         if let v = nonInheritedStorage.overflowY { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["overflow-y"] {
+        if nonInheritedStorage.hasFallback(.overflowY), let raw = nonInheritedStorage.extras["overflow-y"] {
             return CSSOverflowMode(raw)
         }
         return .visible
@@ -409,27 +408,24 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     var hasExplicitOverflow: Bool {
         nonInheritedStorage.overflowX != nil || nonInheritedStorage.overflowY != nil
-            || (!nonInheritedStorage.extras.isEmpty
-                && (nonInheritedStorage.extras["overflow-x"] != nil
-                    || nonInheritedStorage.extras["overflow-y"] != nil))
+            || nonInheritedStorage.hasFallback(.overflowX) || nonInheritedStorage.hasFallback(.overflowY)
     }
 
     package var floatSideValue: CSSFloatSide {
         if let v = nonInheritedStorage.floatSide { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["float"] {
+        if nonInheritedStorage.hasFallback(.floatSide), let raw = nonInheritedStorage.extras["float"] {
             return CSSFloatSide(raw)
         }
         return .none
     }
 
     var hasExplicitFloat: Bool {
-        nonInheritedStorage.floatSide != nil
-            || (!nonInheritedStorage.extras.isEmpty && nonInheritedStorage.extras["float"] != nil)
+        nonInheritedStorage.floatSide != nil || nonInheritedStorage.hasFallback(.floatSide)
     }
 
     package var clearSideValue: CSSClearSide {
         if let v = nonInheritedStorage.clearSide { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["clear"] {
+        if nonInheritedStorage.hasFallback(.clearSide), let raw = nonInheritedStorage.extras["clear"] {
             return CSSClearSide(raw)
         }
         return .none
@@ -437,7 +433,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var pointerEventsValue: CSSPointerEvents {
         if let v = inheritedStorage.pointerEvents { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["pointer-events"] {
+        if inheritedStorage.hasFallback(.pointerEvents), let raw = inheritedStorage.extras["pointer-events"] {
             return CSSPointerEvents(raw)
         }
         return .auto
@@ -445,7 +441,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var boxSizingValue: CSSBoxSizing {
         if let v = nonInheritedStorage.boxSizing { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["box-sizing"] {
+        if nonInheritedStorage.hasFallback(.boxSizing), let raw = nonInheritedStorage.extras["box-sizing"] {
             return CSSBoxSizing(raw)
         }
         return .contentBox
@@ -453,7 +449,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var textAlignValue: CSSTextAlign {
         if let v = inheritedStorage.textAlign { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["text-align"] {
+        if inheritedStorage.hasFallback(.textAlign), let raw = inheritedStorage.extras["text-align"] {
             return CSSTextAlign(raw)
         }
         return .start
@@ -461,7 +457,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var whiteSpaceCollapseValue: CSSWhiteSpaceCollapse {
         if let v = inheritedStorage.whiteSpaceCollapse { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["white-space-collapse"] {
+        if inheritedStorage.hasFallback(.whiteSpaceCollapse),
+            let raw = inheritedStorage.extras["white-space-collapse"]
+        {
             return CSSWhiteSpaceCollapse(raw)
         }
         return .collapse
@@ -469,7 +467,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var textWrapModeValue: CSSTextWrapMode {
         if let v = inheritedStorage.textWrapMode { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["text-wrap-mode"] {
+        if inheritedStorage.hasFallback(.textWrapMode), let raw = inheritedStorage.extras["text-wrap-mode"] {
             return CSSTextWrapMode(raw)
         }
         return .wrap
@@ -477,7 +475,8 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var unicodeBidiValue: CSSUnicodeBidi {
         if let v = nonInheritedStorage.unicodeBidi { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["unicode-bidi"] {
+        if nonInheritedStorage.hasFallback(.unicodeBidi), let raw = nonInheritedStorage.extras["unicode-bidi"]
+        {
             return CSSUnicodeBidi(raw)
         }
         return .normal
@@ -485,7 +484,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var flexDirectionValue: CSSFlexDirection {
         if let v = nonInheritedStorage.flexDirection { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["flex-direction"] {
+        if nonInheritedStorage.hasFallback(.flexDirection),
+            let raw = nonInheritedStorage.extras["flex-direction"]
+        {
             return CSSFlexDirection(raw)
         }
         return .row
@@ -493,7 +494,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var flexWrapValue: CSSFlexWrap {
         if let v = nonInheritedStorage.flexWrap { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["flex-wrap"] {
+        if nonInheritedStorage.hasFallback(.flexWrap), let raw = nonInheritedStorage.extras["flex-wrap"] {
             return CSSFlexWrap(raw)
         }
         return .nowrap
@@ -501,12 +502,14 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var textTransformToken: CSSTextTransform? { inheritedStorage.textTransform }
     package var textTransformExtra: String? {
-        inheritedStorage.extras.isEmpty ? nil : inheritedStorage.extras["text-transform"]
+        inheritedStorage.hasFallback(.textTransform) ? inheritedStorage.extras["text-transform"] : nil
     }
 
     package var textOverflowValue: CSSTextOverflow {
         if let v = nonInheritedStorage.textOverflow { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["text-overflow"] {
+        if nonInheritedStorage.hasFallback(.textOverflow),
+            let raw = nonInheritedStorage.extras["text-overflow"]
+        {
             return CSSTextOverflow(raw)
         }
         return .clip
@@ -514,7 +517,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var wordBreakValue: CSSWordBreak {
         if let v = inheritedStorage.wordBreak { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["word-break"] {
+        if inheritedStorage.hasFallback(.wordBreak), let raw = inheritedStorage.extras["word-break"] {
             return CSSWordBreak(raw)
         }
         return .normal
@@ -522,7 +525,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var overflowWrapValue: CSSOverflowWrap {
         if let v = inheritedStorage.overflowWrap { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["overflow-wrap"] {
+        if inheritedStorage.hasFallback(.overflowWrap), let raw = inheritedStorage.extras["overflow-wrap"] {
             return CSSOverflowWrap(raw)
         }
         return .normal
@@ -530,7 +533,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var verticalAlignKeywordValue: CSSVerticalAlignKeyword {
         if let v = nonInheritedStorage.verticalAlignKeyword { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["vertical-align"] {
+        if nonInheritedStorage.hasFallback(.verticalAlign),
+            let raw = nonInheritedStorage.extras["vertical-align"]
+        {
             return CSSVerticalAlignKeyword(raw)
         }
         return .baseline
@@ -538,7 +543,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var borderCollapseValue: CSSBorderCollapse {
         if let v = nonInheritedStorage.borderCollapse { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["border-collapse"] {
+        if nonInheritedStorage.hasFallback(.borderCollapse),
+            let raw = nonInheritedStorage.extras["border-collapse"]
+        {
             return CSSBorderCollapse(raw)
         }
         return .separate
@@ -546,7 +553,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var captionSideValue: CSSCaptionSide {
         if let v = inheritedStorage.captionSide { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["caption-side"] {
+        if inheritedStorage.hasFallback(.captionSide), let raw = inheritedStorage.extras["caption-side"] {
             return CSSCaptionSide(raw)
         }
         return .top
@@ -554,7 +561,8 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var tableLayoutValue: CSSTableLayout {
         if let v = nonInheritedStorage.tableLayout { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["table-layout"] {
+        if nonInheritedStorage.hasFallback(.tableLayout), let raw = nonInheritedStorage.extras["table-layout"]
+        {
             return CSSTableLayout(raw)
         }
         return .auto
@@ -562,7 +570,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var emptyCellsValue: CSSEmptyCells {
         if let v = inheritedStorage.emptyCells { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["empty-cells"] {
+        if inheritedStorage.hasFallback(.emptyCells), let raw = inheritedStorage.extras["empty-cells"] {
             return CSSEmptyCells(raw)
         }
         return .show
@@ -570,7 +578,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var listStylePositionValue: CSSListStylePosition {
         if let v = inheritedStorage.listStylePosition { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["list-style-position"] {
+        if inheritedStorage.hasFallback(.listStylePosition),
+            let raw = inheritedStorage.extras["list-style-position"]
+        {
             return CSSListStylePosition(raw)
         }
         return .outside
@@ -578,7 +588,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var rubyAlignValue: CSSRubyAlign {
         if let v = inheritedStorage.rubyAlign { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["ruby-align"] {
+        if inheritedStorage.hasFallback(.rubyAlign), let raw = inheritedStorage.extras["ruby-align"] {
             return CSSRubyAlign(raw)
         }
         return .spaceAround
@@ -586,7 +596,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var rubyPositionValue: CSSRubyPosition {
         if let v = inheritedStorage.rubyPosition { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["ruby-position"] {
+        if inheritedStorage.hasFallback(.rubyPosition), let raw = inheritedStorage.extras["ruby-position"] {
             return CSSRubyPosition(raw)
         }
         return .over
@@ -594,7 +604,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var objectFitValue: CSSObjectFit {
         if let v = nonInheritedStorage.objectFit { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["object-fit"] {
+        if nonInheritedStorage.hasFallback(.objectFit), let raw = nonInheritedStorage.extras["object-fit"] {
             return CSSObjectFit(raw)
         }
         return .fill
@@ -602,7 +612,8 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var imageRenderingValue: CSSImageRendering {
         if let v = inheritedStorage.imageRendering { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["image-rendering"] {
+        if inheritedStorage.hasFallback(.imageRendering), let raw = inheritedStorage.extras["image-rendering"]
+        {
             return CSSImageRendering(raw)
         }
         return .auto
@@ -610,7 +621,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var imageOrientationValue: CSSImageOrientation {
         if let v = inheritedStorage.imageOrientation { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["image-orientation"] {
+        if inheritedStorage.hasFallback(.imageOrientation),
+            let raw = inheritedStorage.extras["image-orientation"]
+        {
             return CSSImageOrientation(raw)
         }
         return .fromImage
@@ -618,7 +631,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var isolationValue: CSSIsolation {
         if let v = nonInheritedStorage.isolation { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["isolation"] {
+        if nonInheritedStorage.hasFallback(.isolation), let raw = nonInheritedStorage.extras["isolation"] {
             return CSSIsolation(raw)
         }
         return .auto
@@ -626,7 +639,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var mixBlendModeValue: CSSMixBlendMode {
         if let v = nonInheritedStorage.mixBlendMode { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["mix-blend-mode"] {
+        if nonInheritedStorage.hasFallback(.mixBlendMode),
+            let raw = nonInheritedStorage.extras["mix-blend-mode"]
+        {
             return CSSMixBlendMode(raw)
         }
         return .normal
@@ -634,7 +649,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var transformStyleValue: CSSTransformStyle {
         if let v = nonInheritedStorage.transformStyle { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["transform-style"] {
+        if nonInheritedStorage.hasFallback(.transformStyle),
+            let raw = nonInheritedStorage.extras["transform-style"]
+        {
             return CSSTransformStyle(raw)
         }
         return .flat
@@ -642,7 +659,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var backfaceVisibilityValue: CSSBackfaceVisibility {
         if let v = nonInheritedStorage.backfaceVisibility { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["backface-visibility"] {
+        if nonInheritedStorage.hasFallback(.backfaceVisibility),
+            let raw = nonInheritedStorage.extras["backface-visibility"]
+        {
             return CSSBackfaceVisibility(raw)
         }
         return .visible
@@ -650,7 +669,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var boxDecorationBreakValue: CSSBoxDecorationBreak {
         if let v = nonInheritedStorage.boxDecorationBreak { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["box-decoration-break"] {
+        if nonInheritedStorage.hasFallback(.boxDecorationBreak),
+            let raw = nonInheritedStorage.extras["box-decoration-break"]
+        {
             return CSSBoxDecorationBreak(raw)
         }
         return .slice
@@ -658,7 +679,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var maskModeValue: CSSMaskMode {
         if let v = nonInheritedStorage.maskMode { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["mask-mode"] {
+        if nonInheritedStorage.hasFallback(.maskMode), let raw = nonInheritedStorage.extras["mask-mode"] {
             return CSSMaskMode(raw)
         }
         return .matchSource
@@ -666,7 +687,8 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var backgroundAttachmentValue: CSSBackgroundAttachment {
         if let v = nonInheritedStorage.backgroundAttachment { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["background-attachment"]
+        if nonInheritedStorage.hasFallback(.backgroundAttachment),
+            let raw = nonInheritedStorage.extras["background-attachment"]
         {
             return CSSBackgroundAttachment(raw)
         }
@@ -675,7 +697,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var backgroundClipValue: CSSBackgroundBox {
         if let v = nonInheritedStorage.backgroundClip { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["background-clip"] {
+        if nonInheritedStorage.hasFallback(.backgroundClip),
+            let raw = nonInheritedStorage.extras["background-clip"]
+        {
             return CSSBackgroundBox(raw, default: .borderBox)
         }
         return .borderBox
@@ -683,7 +707,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var backgroundOriginValue: CSSBackgroundBox {
         if let v = nonInheritedStorage.backgroundOrigin { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["background-origin"] {
+        if nonInheritedStorage.hasFallback(.backgroundOrigin),
+            let raw = nonInheritedStorage.extras["background-origin"]
+        {
             return CSSBackgroundBox(raw, default: .paddingBox)
         }
         return .paddingBox
@@ -691,7 +717,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var fillRuleValue: CSSFillRule {
         if let v = inheritedStorage.fillRule { return v }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["fill-rule"] {
+        if inheritedStorage.hasFallback(.fillRule), let raw = inheritedStorage.extras["fill-rule"] {
             return CSSFillRule(raw)
         }
         return .nonzero
@@ -699,7 +725,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var vectorEffectValue: CSSVectorEffect {
         if let v = nonInheritedStorage.vectorEffect { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["vector-effect"] {
+        if nonInheritedStorage.hasFallback(.vectorEffect),
+            let raw = nonInheritedStorage.extras["vector-effect"]
+        {
             return CSSVectorEffect(raw)
         }
         return .none
@@ -707,7 +735,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var appearanceValue: CSSAppearance {
         if let v = nonInheritedStorage.appearance { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["appearance"] {
+        if nonInheritedStorage.hasFallback(.appearance), let raw = nonInheritedStorage.extras["appearance"] {
             return CSSAppearance(raw)
         }
         return .auto
@@ -715,7 +743,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var webkitAppearanceValue: CSSAppearance {
         if let v = nonInheritedStorage.webkitAppearance { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["-webkit-appearance"] {
+        if nonInheritedStorage.hasFallback(.webkitAppearance),
+            let raw = nonInheritedStorage.extras["-webkit-appearance"]
+        {
             return CSSAppearance(raw)
         }
         return .auto
@@ -723,7 +753,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var resizeModeValue: CSSResizeMode {
         if let v = nonInheritedStorage.resize { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["resize"] {
+        if nonInheritedStorage.hasFallback(.resize), let raw = nonInheritedStorage.extras["resize"] {
             return CSSResizeMode(raw)
         }
         return .none
@@ -731,7 +761,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var scrollBehaviorValue: CSSScrollBehavior {
         if let v = nonInheritedStorage.scrollBehavior { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["scroll-behavior"] {
+        if nonInheritedStorage.hasFallback(.scrollBehavior),
+            let raw = nonInheritedStorage.extras["scroll-behavior"]
+        {
             return CSSScrollBehavior(raw)
         }
         return .auto
@@ -739,7 +771,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var containerTypeValue: CSSContainerType {
         if let v = nonInheritedStorage.containerType { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["container-type"] {
+        if nonInheritedStorage.hasFallback(.containerType),
+            let raw = nonInheritedStorage.extras["container-type"]
+        {
             return CSSContainerType(raw)
         }
         return .normal
@@ -747,7 +781,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var contentVisibilityValue: CSSContentVisibility {
         if let v = nonInheritedStorage.contentVisibility { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["content-visibility"] {
+        if nonInheritedStorage.hasFallback(.contentVisibility),
+            let raw = nonInheritedStorage.extras["content-visibility"]
+        {
             return CSSContentVisibility(raw)
         }
         return .visible
@@ -755,7 +791,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var userSelectValue: CSSUserSelect? {
         if let v = nonInheritedStorage.userSelect { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["user-select"] {
+        if nonInheritedStorage.hasFallback(.userSelect), let raw = nonInheritedStorage.extras["user-select"] {
             return CSSUserSelect(exact: raw.asciiLowercased)
         }
         return nil
@@ -763,7 +799,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var marginTrimValue: CSSMarginTrim {
         if let v = nonInheritedStorage.marginTrim { return v }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["margin-trim"] {
+        if nonInheritedStorage.hasFallback(.marginTrim), let raw = nonInheritedStorage.extras["margin-trim"] {
             return CSSMarginTrim(cssValue: raw) ?? []
         }
         return []
@@ -773,7 +809,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var opacityValue: Double {
         if let v = nonInheritedStorage.opacity { return min(max(v, 0), 1) }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["opacity"] {
+        if nonInheritedStorage.hasFallback(.opacity), let raw = nonInheritedStorage.extras["opacity"] {
             return normalizedComponent(raw) ?? 1
         }
         return 1
@@ -781,7 +817,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var zIndexIntValue: Int? {
         if let z = nonInheritedStorage.zIndex { return z.intValue }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["z-index"] {
+        if nonInheritedStorage.hasFallback(.zIndex), let raw = nonInheritedStorage.extras["z-index"] {
             return Int(raw)
         }
         return nil
@@ -789,7 +825,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var orderIntValue: Int {
         if let o = nonInheritedStorage.order { return Int(o) }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["order"] {
+        if nonInheritedStorage.hasFallback(.order), let raw = nonInheritedStorage.extras["order"] {
             return Int(raw) ?? 0
         }
         return 0
@@ -801,7 +837,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var fontWeightValue: Double {
         if let w = inheritedStorage.fontWeight { return w }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["font-weight"] {
+        if inheritedStorage.hasFallback(.fontWeight), let raw = inheritedStorage.extras["font-weight"] {
             return Double(raw) ?? CSSFontWeight.normal
         }
         return CSSFontWeight.normal
@@ -809,7 +845,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var fontWidthValue: Double {
         if let w = inheritedStorage.fontWidth { return w }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["font-width"] {
+        if inheritedStorage.hasFallback(.fontWidth), let raw = inheritedStorage.extras["font-width"] {
             return Double(raw.dropLast()) ?? CSSFontWidth.normal
         }
         return CSSFontWidth.normal
@@ -817,23 +853,23 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package var fontStyleValue: CSSFontStyle {
         if let s = inheritedStorage.fontStyle { return s.fontStyle }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["font-style"] {
+        if inheritedStorage.hasFallback(.fontStyle), let raw = inheritedStorage.extras["font-style"] {
             return CSSFontStyle(raw) ?? .normal
         }
         return .normal
     }
 
     var hasUnnormalizedFontWeight: Bool {
-        !inheritedStorage.extras.isEmpty && inheritedStorage.extras["font-weight"] != nil
+        inheritedStorage.hasFallback(.fontWeight)
     }
 
     var hasUnnormalizedFontWidth: Bool {
-        !inheritedStorage.extras.isEmpty && inheritedStorage.extras["font-width"] != nil
+        inheritedStorage.hasFallback(.fontWidth)
     }
 
     package var colorRGBA: SIMD4<Float>? {
         if let c = inheritedStorage.color { return c.rgba }
-        if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["color"] {
+        if inheritedStorage.hasFallback(.color), let raw = inheritedStorage.extras["color"] {
             return parseColor(raw)
         }
         return nil
@@ -850,7 +886,9 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     package func resolvedBackgroundColor(currentColor: SIMD4<Float>) -> SIMD4<Float>? {
         if let c = nonInheritedStorage.backgroundColor { return c.resolved(currentColor: currentColor) }
-        if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["background-color"] {
+        if nonInheritedStorage.hasFallback(.backgroundColor),
+            let raw = nonInheritedStorage.extras["background-color"]
+        {
             return resolveColor(raw, currentColor: currentColor)
         }
         return nil
@@ -860,7 +898,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
         switch property {
         case "color":
             if let c = inheritedStorage.color { return c.resolved(currentColor: currentColor) }
-            if !inheritedStorage.extras.isEmpty, let raw = inheritedStorage.extras["color"] {
+            if inheritedStorage.hasFallback(.color), let raw = inheritedStorage.extras["color"] {
                 return parseColor(raw, currentColor: currentColor)
             }
             return nil
@@ -1042,6 +1080,72 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
     }
 
     package var hasNonInheritedExtras: Bool { !nonInheritedStorage.extras.isEmpty }
+
+    package var hasCursorProperty: Bool {
+        inheritedStorage.hasExtraFlag(InheritedStorage.flagCursor)
+    }
+
+    package var hasTextFillColor: Bool {
+        inheritedStorage.hasExtraFlag(InheritedStorage.flagTextFill)
+    }
+
+    package var hasTextStrokeWidth: Bool {
+        inheritedStorage.hasExtraFlag(InheritedStorage.flagTextStroke)
+    }
+
+    package var hasTextIndentProperty: Bool {
+        inheritedStorage.hasExtraFlag(InheritedStorage.flagTextIndent)
+    }
+
+    package var hasDeclaredPointerEvents: Bool {
+        inheritedStorage.pointerEvents != nil || inheritedStorage.hasFallback(.pointerEvents)
+    }
+
+    package var hasCounterProperties: Bool {
+        nonInheritedStorage.hasExtraFlag(NonInheritedStorage.flagCounter)
+    }
+
+    package var hasTransformProperties: Bool {
+        nonInheritedStorage.hasExtraFlag(NonInheritedStorage.flagTransform)
+    }
+
+    package var hasFilterProperty: Bool {
+        nonInheritedStorage.hasExtraFlag(NonInheritedStorage.flagFilter)
+    }
+
+    package var hasBackdropFilterProperty: Bool {
+        nonInheritedStorage.hasExtraFlag(NonInheritedStorage.flagBackdropFilter)
+    }
+
+    package var hasTextDecorationLine: Bool {
+        nonInheritedStorage.hasExtraFlag(NonInheritedStorage.flagTextDecoration)
+    }
+
+    package var hasContainIntrinsicSize: Bool {
+        nonInheritedStorage.hasExtraFlag(NonInheritedStorage.flagContainIntrinsic)
+    }
+
+    package var hasPercentagePadding: Bool {
+        if let spacing = nonInheritedStorage.spacing {
+            if case .percent = spacing.paddingLeft { return true }
+            if case .percent = spacing.paddingRight { return true }
+        }
+        if !nonInheritedStorage.extras.isEmpty {
+            if nonInheritedStorage.extras["padding-left"]?.contains("%") == true { return true }
+            if nonInheritedStorage.extras["padding-right"]?.contains("%") == true { return true }
+        }
+        return false
+    }
+
+    package func hasSameColor(as other: ComputedStyle) -> Bool {
+        if inheritedStorage === other.inheritedStorage { return true }
+        if inheritedStorage.color != other.inheritedStorage.color { return false }
+        let lhsFallback = inheritedStorage.hasFallback(.color)
+        let rhsFallback = other.inheritedStorage.hasFallback(.color)
+        if !lhsFallback && !rhsFallback { return true }
+        guard lhsFallback && rhsFallback else { return false }
+        return inheritedStorage.extras["color"] == other.inheritedStorage.extras["color"]
+    }
 
     package var isAutoMarginLeft: Bool {
         if let d = nonInheritedStorage.spacing?.marginLeft { return d == .auto }

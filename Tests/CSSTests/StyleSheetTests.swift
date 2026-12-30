@@ -2943,3 +2943,126 @@ struct StyleSheetTests {
     #expect(roundTripped["font-size"] == "13.333333333333329px")
     #expect(roundTripped.fontSizeDimension == probe.fontSizeDimension)
 }
+
+@Test func computedStyleTypedGettersPreserveRawFallbacksAndClears() {
+    var style = ComputedStyle()
+    // Unrelated extra properties must leave typed defaults intact.
+    style["cursor"] = "pointer"
+    style["--accent"] = "teal"
+    #expect(style.floatSideValue == .none)
+    #expect(!style.hasExplicitFloat)
+    #expect(style.textWrapModeValue == .wrap)
+    #expect(!style.hasUnnormalizedFontWeight)
+
+    // Non-canonical raw values resolve accurately through typed getters.
+    style["float"] = "LEFT"
+    style["text-wrap-mode"] = "NOWRAP"
+    style["font-weight"] = "bolder"
+    style["background-clip"] = "border-box, content-box"
+    #expect(style.floatSideValue == .left)
+    #expect(style.hasExplicitFloat)
+    #expect(style.textWrapModeValue == .nowrap)
+    #expect(style.hasUnnormalizedFontWeight)
+    #expect(style["background-clip"] == "border-box, content-box")
+
+    // Copying preserves fallback values; text-only inheritance preserves text-wrap-mode.
+    let copy = style
+    #expect(copy.floatSideValue == .left)
+    #expect(copy.textWrapModeValue == .nowrap)
+    #expect(copy.hasUnnormalizedFontWeight)
+    let textInherited = style.textInherited(includeBlock: false)
+    #expect(textInherited.textWrapModeValue == .nowrap)
+    #expect(textInherited["text-wrap-mode"] == "NOWRAP")
+
+    // Canonical assignment replaces the fallback cleanly.
+    style["float"] = "right"
+    style["font-weight"] = "700"
+    #expect(style.floatSideValue == .right)
+    #expect(!style.hasUnnormalizedFontWeight)
+    #expect(style.fontWeightValue == 700)
+
+    // Clearing to nil restores defaults.
+    style["float"] = nil
+    style["text-wrap-mode"] = nil
+    style["font-weight"] = nil
+    #expect(style.floatSideValue == .none)
+    #expect(!style.hasExplicitFloat)
+    #expect(style.textWrapModeValue == .wrap)
+    #expect(!style.hasUnnormalizedFontWeight)
+}
+
+@Test func computedStyleExtraFlagsTrackPresenceAcrossGroupEdits() {
+    var style = ComputedStyle()
+    #expect(!style.hasCounterProperties)
+    #expect(!style.hasTransformProperties)
+    #expect(!style.hasFilterProperty)
+    #expect(!style.hasBackdropFilterProperty)
+    #expect(!style.hasTextDecorationLine)
+    #expect(!style.hasContainIntrinsicSize)
+    #expect(!style.hasCursorProperty)
+    #expect(!style.hasTextFillColor)
+    #expect(!style.hasTextStrokeWidth)
+    #expect(!style.hasTextIndentProperty)
+    #expect(!style.hasPercentagePadding)
+
+    style["counter-reset"] = "item 0"
+    style["counter-increment"] = "item 1"
+    style["transform"] = "translateX(10px)"
+    style["filter"] = "blur(2px)"
+    style["backdrop-filter"] = "blur(4px)"
+    style["text-decoration-line"] = "underline"
+    style["contain-intrinsic-height"] = "auto 40px"
+    style["cursor"] = "pointer"
+    style["-webkit-text-fill-color"] = "red"
+    style["-webkit-text-stroke-width"] = "1px"
+    style["text-indent"] = "2em"
+    style["padding-left"] = "12.5%"
+
+    #expect(style.hasCounterProperties)
+    #expect(style.hasTransformProperties)
+    #expect(style.hasFilterProperty)
+    #expect(style.hasBackdropFilterProperty)
+    #expect(style.hasTextDecorationLine)
+    #expect(style.hasContainIntrinsicSize)
+    #expect(style.hasCursorProperty)
+    #expect(style.hasTextFillColor)
+    #expect(style.hasTextStrokeWidth)
+    #expect(style.hasTextIndentProperty)
+    #expect(style.hasPercentagePadding)
+
+    // Removing one key in a grouped flag must keep the flag set while another key remains.
+    style["counter-reset"] = nil
+    #expect(style.hasCounterProperties)
+    style["counter-increment"] = nil
+    #expect(!style.hasCounterProperties)
+
+    style["padding-left"] = "8px"
+    #expect(!style.hasPercentagePadding)
+    style["cursor"] = nil
+    #expect(!style.hasCursorProperty)
+    style["filter"] = nil
+    #expect(!style.hasFilterProperty)
+}
+
+@Test func styleSheetHasPseudoElementRulesReflectsOwnAndShadowSheets() {
+    let base = StyleSheet(author: "p { color: black; }", userAgent: "", viewportWidth: 800)
+    #expect(!base.hasPseudoElementRules("first-letter"))
+    #expect(!base.hasPseudoElementRules("first-line"))
+    #expect(!base.hasPseudoElementRules("selection"))
+
+    let withPseudos = StyleSheet(
+        author: "p::first-letter { font-size: 2em; } ::selection { background: yellow; }",
+        userAgent: "",
+        viewportWidth: 800
+    )
+    #expect(withPseudos.hasPseudoElementRules("first-letter"))
+    #expect(!withPseudos.hasPseudoElementRules("first-line"))
+    #expect(withPseudos.hasPseudoElementRules("selection"))
+    #expect(withPseudos.hasSelectionRules)
+
+    let shadowHost = Node(tag: "div")
+    let shadowSheet = StyleSheet(author: "p::first-line { color: red; }", userAgent: "", viewportWidth: 800)
+    let combined = base.withShadowSheets([ObjectIdentifier(shadowHost): shadowSheet])
+    #expect(combined.hasPseudoElementRules("first-line"))
+    #expect(!combined.hasPseudoElementRules("first-letter"))
+}

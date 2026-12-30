@@ -646,18 +646,19 @@ extension Engine {
         let textStart = container.lines.count
         _ = textWidth(displayText, box: box, spacing: spacing) { run, font, offset, runW in
             let origin = CGPoint(x: textX + offset, y: baseline)
-            let command: DrawCommand =
-                if let stroke = box.textStroke {
-                    .strokedText(run, font, box.textInk, origin: origin, spacing: spacing, stroke: stroke)
-                } else {
-                    .text(run, font, box.textInk, origin: origin, spacing: spacing)
-                }
+            let ink = box.textInk
+            let stroke = box.textStroke
             let (ascent, descent) = lineExtent(of: font)
             container.textSources.append(
                 TextSource(
                     node: ObjectIdentifier(box.node),
                     owner: owner,
-                    command: command,
+                    text: run,
+                    font: font,
+                    color: ink,
+                    origin: origin,
+                    spacing: spacing,
+                    stroke: stroke,
                     bounds: CGRect(
                         x: origin.x,
                         y: origin.y - ascent,
@@ -673,7 +674,13 @@ extension Engine {
                 )
             )
             separator = .none
-            container.lines.append(command)
+            if let stroke {
+                container.lines.append(
+                    .strokedText(run, font, ink, origin: origin, spacing: spacing, stroke: stroke)
+                )
+            } else {
+                container.lines.append(.text(run, font, ink, origin: origin, spacing: spacing))
+            }
         }
         container.finishText(baseline: baseline, offset: .zero, lines: textStart, sources: sourceStart)
         if let decoration {
@@ -2107,25 +2114,8 @@ private struct InlineLineAccumulator {
                         offset,
                         width in
                         let origin = CGPoint(x: paintX + offset, y: baseline)
-                        let command: DrawCommand =
-                            if let stroke = box.textStroke {
-                                .strokedText(
-                                    run,
-                                    font,
-                                    box.textInk,
-                                    origin: origin,
-                                    spacing: spacing,
-                                    stroke: stroke
-                                )
-                            } else {
-                                .text(
-                                    run,
-                                    font,
-                                    box.textInk,
-                                    origin: origin,
-                                    spacing: spacing
-                                )
-                            }
+                        let ink = box.textInk
+                        let stroke = box.textStroke
                         let (ascent, descent) = lineExtent(of: font)
                         // Selection backgrounds meet at the logical edge even
                         // when the glyphs overlap it. Only adjust the outer runs.
@@ -2138,7 +2128,12 @@ private struct InlineLineAccumulator {
                             TextSource(
                                 node: ObjectIdentifier(box.node),
                                 owner: owner,
-                                command: command,
+                                text: run,
+                                font: font,
+                                color: ink,
+                                origin: origin,
+                                spacing: spacing,
+                                stroke: stroke,
                                 bounds: CGRect(
                                     x: start,
                                     y: origin.y - ascent,
@@ -2154,7 +2149,20 @@ private struct InlineLineAccumulator {
                             )
                         )
                         if visible && !generated && !isHyphen { separator = .none }
-                        container.lines.append(command)
+                        if let stroke {
+                            container.lines.append(
+                                .strokedText(
+                                    run,
+                                    font,
+                                    ink,
+                                    origin: origin,
+                                    spacing: spacing,
+                                    stroke: stroke
+                                )
+                            )
+                        } else {
+                            container.lines.append(.text(run, font, ink, origin: origin, spacing: spacing))
+                        }
                         if visible && !isHyphen, let emphasis = TextEmphasis(box: box) {
                             emphasis.paint(
                                 text: run,
@@ -2759,25 +2767,19 @@ private struct InlineLineAccumulator {
             let curX = startX + run.xOffset
             _ = engine.textWidth(run.text, box: box, spacing: spacing) { piece, font, offset, runWidth in
                 let origin = CGPoint(x: curX + offset, y: baseline)
-                let command: DrawCommand =
-                    if let stroke = box.textStroke {
-                        .strokedText(
-                            piece,
-                            font,
-                            box.textInk,
-                            origin: origin,
-                            spacing: spacing,
-                            stroke: stroke
-                        )
-                    } else {
-                        .text(piece, font, box.textInk, origin: origin, spacing: spacing)
-                    }
+                let ink = box.textInk
+                let stroke = box.textStroke
                 let (ascent, descent) = lineExtent(of: font)
                 container.textSources.append(
                     TextSource(
                         node: ObjectIdentifier(box.node),
                         owner: owner,
-                        command: command,
+                        text: piece,
+                        font: font,
+                        color: ink,
+                        origin: origin,
+                        spacing: spacing,
+                        stroke: stroke,
                         bounds: CGRect(
                             x: origin.x,
                             y: origin.y - ascent,
@@ -2793,7 +2795,13 @@ private struct InlineLineAccumulator {
                     )
                 )
                 if visible { separator = .none }
-                container.lines.append(command)
+                if let stroke {
+                    container.lines.append(
+                        .strokedText(piece, font, ink, origin: origin, spacing: spacing, stroke: stroke)
+                    )
+                } else {
+                    container.lines.append(.text(piece, font, ink, origin: origin, spacing: spacing))
+                }
             }
         }
     }

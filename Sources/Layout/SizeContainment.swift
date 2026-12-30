@@ -67,6 +67,7 @@ extension Box {
 
     /// Whether any `contain-intrinsic-*` property on this box requests the last remembered size (`auto`).
     var usesLastRememberedSize: Bool {
+        guard style.hasContainIntrinsicSize else { return false }
         for property in [
             "contain-intrinsic-width", "contain-intrinsic-inline-size",
             "contain-intrinsic-height", "contain-intrinsic-block-size",

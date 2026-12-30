@@ -306,12 +306,11 @@ struct LineAlignmentTests {
         let document = HTMLParser.parse("<!doctype html><section>\(content)</section>")
         layout(document, style: style, columns: columns).root.visitStyleTree { box in
             // Boxes nest without padding here, so only their vertical position moves the text.
-            for source in box.textSources {
-                guard case .text(let text, _, _, let origin, let spacing) = source.command else { continue }
+            for source in box.textSources where source.stroke == nil {
                 runs.append(
                     (
-                        box.frame.minY + origin.y, text, origin.x / column,
-                        (source.bounds.maxX - spacing.letter) / column
+                        box.frame.minY + source.origin.y, source.text, source.origin.x / column,
+                        (source.bounds.maxX - source.spacing.letter) / column
                     )
                 )
             }

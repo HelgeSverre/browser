@@ -55,6 +55,8 @@ extension Box {
         ofFilter property: String,
         engine: Engine? = nil
     ) -> [FilterOperation]? {
+        if property == "filter", !style.hasFilterProperty { return nil }
+        if property == "backdrop-filter", !style.hasBackdropFilterProperty { return nil }
         let filter = self[property]
         guard !filter.isEmpty, filter.lowercased() != "none" else { return nil }
         guard let parsed = CSSColorFilter.parse(filter) else { return nil }

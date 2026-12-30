@@ -312,9 +312,8 @@ struct LineBreakTests {
         let layout = layout("<section>\(content)</section>", style: style, columns: columns)
         var result: [(text: String, origin: CGPoint)] = []
         layout.root.visitStyleTree { box in
-            for source in box.textSources {
-                guard case .text(let text, _, _, let origin, _) = source.command else { continue }
-                result.append((text, origin))
+            for source in box.textSources where source.stroke == nil {
+                result.append((source.text, source.origin))
             }
         }
         return result

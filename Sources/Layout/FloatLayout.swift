@@ -285,7 +285,7 @@ extension Engine {
                 needsInlinePositions = true
                 return
             }
-            if floatSide(of: child) != nil {
+            if child.node.tag != "#text", floatSide(of: child) != nil {
                 blockifyFloat(child)
                 // CSS 2 §10.3.5 sizes a float against the containing block.
                 // Its position depends on the line at its source location.
