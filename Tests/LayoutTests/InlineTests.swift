@@ -27,6 +27,72 @@ struct InlineTests {
         #expect(engine.textWidth("measure", box: sample(["font-size": "32px"])) > first)
     }
 
+    @Test func runWidthMatchesCoreTextAcrossSingleCharASCIIAndShaping() {
+        let engine = Engine(
+            viewport: CGSize(width: 200, height: 80),
+            sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 200),
+            images: [:],
+            fonts: FontBook(fonts: [:])
+        )
+        let samples = [" ", "a", "A", "W", "AV", "To", "Wa", "office", "fi", "hello", "123.45", "café"]
+        for name in ["Helvetica", "Menlo", "Times New Roman", "Georgia"] {
+            let font = CTFontCreateWithName(name as CFString, 16, nil)
+            for text in samples {
+                let expected = CTLineGetTypographicBounds(
+                    CTLineCreateWithAttributedString(
+                        attributedText(text, font: font, spacing: TextSpacing())
+                    ),
+                    nil,
+                    nil,
+                    nil
+                )
+                // Call twice to cover both miss and cache-hit paths.
+                let first = engine.runWidth(text, font: font, spacing: TextSpacing())
+                let second = engine.runWidth(text, font: font, spacing: TextSpacing())
+                #expect(first == expected)
+                #expect(second == expected)
+
+                let tracked = TextSpacing(letter: 1.5)
+                let expectedTracked = CTLineGetTypographicBounds(
+                    CTLineCreateWithAttributedString(attributedText(text, font: font, spacing: tracked)),
+                    nil,
+                    nil,
+                    nil
+                )
+                #expect(engine.runWidth(text, font: font, spacing: tracked) == expectedTracked)
+
+                let wordSpaced = TextSpacing(letter: 1.5, word: 2.25)
+                let expectedWordSpaced = CTLineGetTypographicBounds(
+                    CTLineCreateWithAttributedString(attributedText(text, font: font, spacing: wordSpaced)),
+                    nil,
+                    nil,
+                    nil
+                )
+                #expect(
+                    abs(engine.runWidth(text, font: font, spacing: wordSpaced) - expectedWordSpaced) < 1e-12
+                )
+            }
+        }
+        // Synthetic small-caps font must keep its capitalized shaping width.
+        let caps = attach(
+            {
+                var value = FontSynthesis()
+                value.capitalScale = 0.7
+                return value
+            }(),
+            to: CTFontCreateWithName("Helvetica" as CFString, 11.2, nil)
+        )
+        for text in ["a", "abc"] {
+            let expected = CTLineGetTypographicBounds(
+                CTLineCreateWithAttributedString(attributedText(text, font: caps, spacing: TextSpacing())),
+                nil,
+                nil,
+                nil
+            )
+            #expect(engine.runWidth(text, font: caps, spacing: TextSpacing()) == expected)
+        }
+    }
+
     @Test(arguments: [61, 100])
     func inlinePaddingAndBackgroundAreSlicedAcrossLines(width: Int) throws {
         let wrapped = width == 61

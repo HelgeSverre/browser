@@ -352,14 +352,18 @@ extension Engine {
         right.box.fontCascade.forEachRun(in: rhs) { other = $1 }
         guard haveEqualShapes(font, other) else { return 0 }
         let pair = lhs + rhs
-        let key = TextMeasurementKey(text: pair, font: font, spacing: TextSpacing(), isKerning: true)
-        return measurement(key) { pairKerning(pair, font: font) }
+        let cache = metrics(for: font)
+        if let cached = cache.kerningPairs[pair] { return cached }
+        let value = pairKerning(pair, metrics: cache)
+        cache.kerningPairs[pair] = value
+        return value
     }
 
-    private func pairKerning(_ pair: String, font: CTFont) -> Double {
+    private func pairKerning(_ pair: String, metrics cache: FontTextMetrics) -> Double {
+        let font = cache.font
         var glyphs = [CGGlyph](repeating: 0, count: 2)
         guard CTFontGetGlyphsForCharacters(font, Array(pair.utf16), &glyphs, 2) else { return 0 }
-        let line = CTLineCreateWithAttributedString(attributedText(pair, font: font, spacing: TextSpacing()))
+        let line = cache.plainLine(pair)
         let runs = CTLineGetGlyphRuns(line) as NSArray
         guard runs.count == 1 else { return 0 }
         let run = runs[0] as! CTRun
@@ -371,16 +375,60 @@ extension Engine {
         return CTLineGetTypographicBounds(line, nil, nil, nil) - advance
     }
 
+    private static func isPrintableASCII(_ text: String) -> Bool {
+        for byte in text.utf8 where byte < 32 || byte > 126 { return false }
+        return true
+    }
+
     func runWidth(_ text: String, font: CTFont, spacing: TextSpacing) -> Double {
         guard !text.isEmpty else { return 0 }
-        let key = TextMeasurementKey(text: text, font: font, spacing: spacing)
-        if let width = textMeasurements[key] { return width }
-        let attributed = attributedText(text, font: font, spacing: spacing)
-        let line = CTLineCreateWithAttributedString(attributed)
+        let cache = metrics(for: font)
+        if spacing.letter == 0, spacing.word == 0 {
+            let utf8 = text.utf8
+            if utf8.count == 1, let byte = utf8.first, byte >= 32, byte <= 126, !cache.isCapitalized {
+                if let cached = cache.singleASCIIWidth(at: Int(byte)) { return cached }
+                if cache.coversASCIIByte(byte) {
+                    let width: Double
+                    if let simple = cache.simpleASCIIWidth(text) {
+                        width = simple
+                    } else {
+                        width = CTLineGetTypographicBounds(cache.plainLine(text), nil, nil, nil)
+                    }
+                    cache.setSingleASCIIWidth(width, at: Int(byte))
+                    return width
+                }
+            }
+            if let width = cache.plainWidths[text] { return width }
+            if let simple = cache.simpleASCIIWidth(text) {
+                cache.plainWidths[text] = simple
+                return simple
+            }
+            let line = cache.plainLine(text)
+            let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+            cache.plainWidths[text] = width
+            if !Self.isPrintableASCII(text) {
+                cache.plainFallbackFonts[text] = Self.fallbackFonts(in: line, excluding: font)
+            }
+            return width
+        }
+        // Tracking adds advance after the single space grapheme, and word
+        // spacing applies to that same separator.
+        if text == " ", !cache.isCapitalized, spacing.letter + spacing.word >= 0 {
+            let base = runWidth(" ", font: font, spacing: TextSpacing())
+            return base + spacing.letter + spacing.word
+        }
+        let key = SpacedTextKey(text: text, spacing: spacing)
+        if let width = cache.spacedWidths[key] { return width }
+        let line: CTLine
+        if spacing.word == 0 {
+            line = cache.trackedLine(text, letter: spacing.letter)
+        } else {
+            line = CTLineCreateWithAttributedString(attributedText(text, font: font, spacing: spacing))
+        }
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
-        textMeasurements[key] = width
-        if !text.utf8.allSatisfy({ (32...126).contains($0) }) {
-            textFallbackFonts[key] = Self.fallbackFonts(in: line, excluding: font)
+        cache.spacedWidths[key] = width
+        if !Self.isPrintableASCII(text) {
+            cache.spacedFallbackFonts[key] = Self.fallbackFonts(in: line, excluding: font)
         }
         return width
     }
@@ -399,26 +447,23 @@ extension Engine {
             let line = CTLineCreateWithAttributedString(attributed)
             return Self.fallbackFonts(in: line, excluding: primary)
         }
-        let key = TextMeasurementKey(text: text, font: font, spacing: spacing)
-        if let cached = textFallbackFonts[key] { return cached }
-        if text.utf8.allSatisfy({ (32...126).contains($0) }), fontCoversASCII(font) {
-            return []
+        let cache = metrics(for: font)
+        if spacing.letter == 0, spacing.word == 0 {
+            if let cached = cache.plainFallbackFonts[text] { return cached }
+            if Self.isPrintableASCII(text), cache.coversASCII { return [] }
+            let line = cache.plainLine(text)
+            let fallbacks = Self.fallbackFonts(in: line, excluding: font)
+            cache.plainFallbackFonts[text] = fallbacks
+            return fallbacks
         }
+        let key = SpacedTextKey(text: text, spacing: spacing)
+        if let cached = cache.spacedFallbackFonts[key] { return cached }
+        if Self.isPrintableASCII(text), cache.coversASCII { return [] }
         let attributed = attributedText(text, font: font, spacing: spacing)
         let line = CTLineCreateWithAttributedString(attributed)
         let fallbacks = Self.fallbackFonts(in: line, excluding: font)
-        textFallbackFonts[key] = fallbacks
+        cache.spacedFallbackFonts[key] = fallbacks
         return fallbacks
-    }
-
-    private func fontCoversASCII(_ font: CTFont) -> Bool {
-        let id = ObjectIdentifier(font)
-        if let cached = asciiFontCoverage[id] { return cached }
-        var chars = (32...126).map { UniChar($0) }
-        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
-        let covered = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count)
-        asciiFontCoverage[id] = covered
-        return covered
     }
 
     private static func fallbackFonts(in line: CTLine, excluding base: CTFont) -> [CTFont] {
@@ -435,12 +480,5 @@ extension Engine {
             result.append(font)
         }
         return result
-    }
-
-    private func measurement(_ key: TextMeasurementKey, compute: () -> Double) -> Double {
-        if let width = textMeasurements[key] { return width }
-        let width = compute()
-        textMeasurements[key] = width
-        return width
     }
 }
