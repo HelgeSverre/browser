@@ -2747,9 +2747,33 @@ struct InlineTests {
         #expect(abs(wBaseMidX - wNoteMidX) < 0.5)
         #expect(abs(Double(wBang.origin.x) - (Double(wNote.origin.x) + wNoteWidth)) < 0.5)
 
-        // 5. Multiple pairs wrap between pairs (keeping each base+rt atomic), and empty <rt> adds no extra height.
+        // 5. Use the base text to decide where a word can wrap. An annotation
+        // stays with its base even when emergency wrapping is allowed.
+        let annotated = "<ruby>Base<rt>note</rt></ruby>"
+        let explicitRuby =
+            "<span style='display:ruby'>Base<span style='display:ruby-text;font-size:50%;line-height:1'>note</span></span>"
+        for markup in [annotated, explicitRuby] {
+            for width in [32, 49] {
+                let word = render("A\(markup)B", style: baseCSS, width: width)
+                let first = try #require(word.runs.first { $0.text == "A" })
+                let middle = try #require(word.runs.first { $0.text == "Base" })
+                let last = try #require(word.runs.first { $0.text == "B" })
+                #expect(first.origin.y == middle.origin.y)
+                #expect(last.origin.y == middle.origin.y)
+            }
+        }
+        let spaced = render("A\(annotated) B", style: baseCSS, width: 49)
+        let beforeSpace = try #require(spaced.runs.first { $0.text == "Base" })
+        let afterSpace = try #require(spaced.runs.first { $0.text == "B" })
+        #expect(afterSpace.origin.y > beforeSpace.origin.y)
+
+        let pairs = "<ruby>AB<rt>ab</rt>CD<rt>cd</rt></ruby>"
+        let joined = render(pairs, style: baseCSS, width: 32)
+        let firstBase = try #require(joined.runs.first { $0.text == "AB" })
+        let secondBase = try #require(joined.runs.first { $0.text == "CD" })
+        #expect(firstBase.origin.y == secondBase.origin.y)
         let multi = render(
-            "<p style='margin:0'><ruby>AB<rt>ab</rt>CD<rt>cd</rt></ruby></p>",
+            "<p style='margin:0;overflow-wrap:anywhere'>\(pairs)</p>",
             style: baseCSS,
             width: 32
         )

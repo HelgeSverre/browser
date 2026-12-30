@@ -389,7 +389,8 @@ extension Engine {
                 } else if item.displayKind == .ruby {
                     if output.spaceAbove == nil { output.spaceAbove = spaceAbove() }
                     for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
-                        let breakBefore = output.allowsBreak(before: nil, in: context)
+                        let first = pair.baseSlots.first?.runs.first?.text
+                        let breakBefore = output.allowsBreak(before: first, in: context)
                         output.addRubyPair(pair, breakBefore: breakBefore, context: context)
                         collapsingSpace = false
                     }
@@ -1210,10 +1211,19 @@ private struct InlineLineAccumulator {
         let box = InlineContext.common(last.context, context)?.box ?? container
         let mode = engine.whitespaceMode(of: box)
         guard mode.wraps else { return false }
-        guard case .text(let run) = last else { return text?.startsWithGlue != true }
-        guard let text else { return !run.text.endsWithGlue }
+        // CSS Ruby §3.4.1. Breaks around a ruby unit depend on its base
+        // text. The annotation and the box holding the pair add no break.
+        let previous: String
+        if case .text(let run) = last {
+            previous = run.text
+        } else if let base = rubyPairs[ObjectIdentifier(last.box)]?.baseSlots.last?.runs.last?.text {
+            previous = base
+        } else {
+            return text?.startsWithGlue != true
+        }
+        guard let text else { return !previous.endsWithGlue }
         let rules = LineBreakRules(box, wraps: true, breaksSpaces: mode.breaksSpaces)
-        return rules.allowsBreak(between: run.text, and: text)
+        return rules.allowsBreak(between: previous, and: text)
     }
 
     mutating func add(
