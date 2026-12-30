@@ -171,19 +171,37 @@ struct MediaQueryTests {
         #expect(!MediaQuery("(max-width: min(-5px, 10px))").matches(viewportWidth: 0))
         #expect(MediaQuery("not (max-width: min(-5px, 10px))").matches(viewportWidth: 0))
 
-        // Percentages, viewport units, and non-length math remain unknown.
+        #expect(MediaQuery("(min-width: calc(10px + 10vw))").matches(viewportWidth: 800))
+
+        // Missing viewport height, percentages and non-length math remain unknown.
         for invalid in [
             "(min-width: calc(10px + 50%))",
             "(min-width: min(100px, 50%))",
             "(min-width: clamp(10px, 50%, 100px))",
-            "(min-width: calc(10px + 10vw))",
             "(min-width: calc(10px + 10vh))",
+            "(min-width: 10vmin)",
             "(min-width: calc(0))",
             "(min-width: calc(5))",
         ] {
             #expect(!MediaQuery(invalid).matches(viewportWidth: 800), "\(invalid)")
             #expect(!MediaQuery("not \(invalid)").matches(viewportWidth: 800), "not \(invalid)")
         }
+    }
+
+    @Test func viewportLengthsUseTheCurrentSizeWhenMatching() {
+        let wide = CGSize(width: 720, height: 480)
+        let narrow = CGSize(width: 360, height: 480)
+        let query = MediaQuery("(min-width: calc(50vw + 240px))")
+        #expect(query.matches(viewport: wide))
+        #expect(!query.matches(viewport: narrow))
+        #expect(MediaQuery("(1vw < width < 120vw)").matches(viewport: narrow))
+        #expect(MediaQuery("(height: 100dvh)").matches(viewport: wide))
+        #expect(MediaQuery("(width: 100vi)").matches(viewport: narrow))
+        #expect(MediaQuery("(min-width: clamp(1px, 10vw, 200px))").matches(viewport: narrow))
+        #expect(MediaQuery("(max-height: 100vmin)").matches(viewport: wide))
+        #expect(!MediaQuery("(max-height: 100vmin)").matches(viewport: narrow))
+        let device = MediaPreferences(deviceWidth: 1440, deviceHeight: 900)
+        #expect(MediaQuery("(device-width: 200vw)", preferences: device).matches(viewport: wide))
     }
 
     @Test("height, orientation, and aspect-ratio queries evaluate against viewport CGSize")
