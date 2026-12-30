@@ -587,13 +587,18 @@ final class PaintPass {
             frame.bounds.intersects(frame.paintViewport)
         {
             let paddingBox = frame.bounds.inset(by: frame.box.border)
+            let deadline = engine.scrollOffsets.overlayDeadline(for: frame.box.node)
             let scrollbarCommands = Scrollbar.drawCommands(
                 for: frame.box,
                 in: paddingBox,
                 style: engine.scrollbarStyle,
-                scale: scale
+                scale: scale,
+                overlayVisible: deadline != nil
             )
             if !scrollbarCommands.isEmpty {
+                if let deadline {
+                    result.overlayDeadline = min(result.overlayDeadline ?? deadline, deadline)
+                }
                 result.displayList.commands.append(contentsOf: scrollbarCommands)
             }
         }

@@ -403,7 +403,8 @@ enum Scrollbar {
         for box: Box,
         in paddingBox: CGRect,
         style: ScrollbarStyle,
-        scale: Double
+        scale: Double,
+        overlayVisible: Bool = false
     ) -> [DrawCommand] {
         let geom = geometry(for: box, in: paddingBox, style: style)
         guard
@@ -411,6 +412,7 @@ enum Scrollbar {
                 || geom.horizontalThumb != nil
         else { return [] }
 
+        guard overlayVisible || geom.verticalReservesSpace || geom.horizontalReservesSpace else { return [] }
         let customColors = parseScrollbarColor(box["scrollbar-color"], currentColor: box.color)
         let isDark = box.usesDarkControlScheme
         let trackColor =
@@ -424,10 +426,10 @@ enum Scrollbar {
             ?? (isDark ? Color(1.0, 1.0, 1.0, 0.42) : Color(0.0, 0.0, 0.0, 0.40))
 
         func shouldPaintTrack(_ reservesSpace: Bool) -> Bool {
-            (reservesSpace || customColors != nil) && trackColor.w > 0
+            (reservesSpace || (overlayVisible && customColors != nil)) && trackColor.w > 0
         }
         func shouldPaintThumb(_ reservesSpace: Bool) -> Bool {
-            reservesSpace || customColors != nil
+            reservesSpace || overlayVisible
         }
 
         var commands: [DrawCommand] = []

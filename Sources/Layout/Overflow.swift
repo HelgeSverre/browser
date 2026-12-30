@@ -21,6 +21,45 @@ package final class ElementScrollOffsets {
         return row?.frame.verticalRevealOffset(in: viewport) ?? 0
     }
 
+    // Match the viewport scroller's 750 ms hold. Layout can clamp or restore
+    // positions without interaction. Only wheel or trackpad movement reveals a bar.
+    private final class Overlay {
+        var deadline: ContinuousClock.Instant
+        init(until deadline: ContinuousClock.Instant) { self.deadline = deadline }
+    }
+
+    private let overlays = NSMapTable<Node, Overlay>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .strongMemory
+    )
+    package var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    package internal(set) var nextOverlayDeadline: ContinuousClock.Instant?
+
+    func revealOverlay(for node: Node) {
+        let deadline = now() + .milliseconds(750)
+        if let active = overlays.object(forKey: node) {
+            active.deadline = deadline
+        } else {
+            overlays.setObject(Overlay(until: deadline), forKey: node)
+        }
+    }
+
+    func overlayDeadline(for node: Node) -> ContinuousClock.Instant? {
+        guard let active = overlays.object(forKey: node) else { return nil }
+        guard active.deadline > now() else {
+            overlays.removeObject(forKey: node)
+            return nil
+        }
+        return active.deadline
+    }
+
+    package func consumeOverlayDeadline(at time: ContinuousClock.Instant) -> Bool {
+        guard let deadline = nextOverlayDeadline, deadline <= time else { return false }
+        // The next presentation re-arms any other visible bars.
+        nextOverlayDeadline = nil
+        return true
+    }
+
     package var didScroll: ((Node) -> Void)?
     package weak var caretToReveal: Node?
     var scrollbarStyle: ScrollbarStyle = .overlay

@@ -7,6 +7,7 @@ import Platform
 
 public struct LayoutResult {
     public var displayList: DisplayList
+    var overlayDeadline: ContinuousClock.Instant?
     public var frames: [ObjectIdentifier: CGRect]
     /// Content rectangles available to embedded documents after replacement sizing.
     public var embeddedViewports: [ObjectIdentifier: CGRect]
@@ -564,6 +565,9 @@ public final class LayoutEngine {
         if publishesGeometry {
             hasUnpaintedStyleUpdates = false
             scrollPorts = result.scrollPorts
+            // Only presented scrollbars need a wake. Geometry probes and
+            // offscreen scroll snapshots must not alter the live deadline.
+            engine.scrollOffsets.nextOverlayDeadline = result.overlayDeadline
             engine.timeline?.didPaint(result.displayList)
         }
         if publishesGeometry, let didPresent {
@@ -707,6 +711,9 @@ public final class LayoutEngine {
         let next = box.scrollOffset
         guard next != previous else { return .zero }
         engine.scrollGeometry = nil
+        if wheel, engine.scrollbarStyle == .overlay, box.scrollbarWidth != .none {
+            engine.scrollOffsets.revealOverlay(for: box.node)
+        }
         engine.scrollOffsets[box.node] = next
         textIndex = nil
         return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)

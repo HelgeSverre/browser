@@ -455,6 +455,58 @@ struct DocumentTimelineTests {
         #expect(weakBox == nil)
     }
 
+    @Test func overlayScrollbarExpiresWithoutLayoutAfterTheLastMovement() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  section { width: 100px; height: 40px; overflow: auto; scrollbar-color: red transparent }
+                  div { height: 200px }
+                </style>
+                <section><div></div></section><section><div></div></section>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let layout = page.makeLayout(viewport: size)
+        let scroller = try #require(page.document.descendants.first { $0.tag == "section" })
+        let id = ObjectIdentifier(scroller)
+        func thumbs() -> [CGRect] {
+            layout.paint(scroll: 0).displayList.commands.compactMap { command in
+                guard case .fill(let rect, let color, _) = command, color == Color(1, 0, 0, 1) else {
+                    return nil
+                }
+                return rect
+            }
+        }
+        #expect(thumbs().isEmpty)
+        #expect(layout.scroll(at: id, by: CGVector(dx: 0, dy: 30)) == .zero)
+        let first = thumbs()
+        #expect(first.count == 1)
+        let deadline = page.nextTaskDeadline
+        let initial = try #require(deadline)
+        clock.withLock { $0 = start + (initial - start) / 2 }
+        #expect(layout.scroll(at: id, by: CGVector(dx: 0, dy: 40)) == .zero)
+        let second = thumbs()
+        #expect(second.count == 1)
+        #expect(second != first)
+        clock.withLock { $0 = initial }
+        let premature = try await page.runDueTask(session: session)
+        #expect(premature == nil)
+        #expect(thumbs() == second)
+        let end = try #require(page.nextTaskDeadline)
+        #expect(end > initial)
+        clock.withLock { $0 = end }
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(update.needsPaint && !update.needsLayout)
+        #expect(thumbs().isEmpty)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
     @Test func smoothScrollingAnimatesAcrossTicksAndCancelsOnConflict() async throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)
