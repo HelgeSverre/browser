@@ -46,6 +46,7 @@ final class Test262Runner {
         "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
         "class-static-block", "class-fields-private-in", "hashbang",
         "error-cause", "Error.isError", "top-level-await", "Promise", "async-functions", "async-iteration",
+        "generators",
         "u180e",
         "regexp-named-groups", "regexp-lookbehind", "regexp-dotall", "regexp-match-indices",
         "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag",

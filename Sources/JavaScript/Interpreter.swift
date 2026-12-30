@@ -206,6 +206,7 @@ final class JSInterpreter {
     let objectPrototype: JSObject
     let functionPrototype: JSObject
     let asyncFunctionPrototype: JSObject
+    let generatorFunctionPrototype: JSObject
     let asyncGeneratorFunctionPrototype: JSObject
     let asyncIteratorPrototype: JSObject
     let asyncGeneratorPrototypeObject: JSObject
@@ -264,7 +265,6 @@ final class JSInterpreter {
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
-    var generatorFunctionPrototype = JSObject(prototype: nil)
     var promiseConstructor: JSObject?
     var promiseConstructorGuard: JSPropertyGuard?
     var promiseSpeciesGuard: JSPropertyGuard?
@@ -306,7 +306,8 @@ final class JSInterpreter {
     var permanentObjects: [JSObject] {
         [
             objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
-            asyncGeneratorFunctionPrototype, asyncIteratorPrototype, asyncGeneratorPrototypeObject,
+            generatorFunctionPrototype, asyncGeneratorFunctionPrototype, asyncIteratorPrototype,
+            asyncGeneratorPrototypeObject,
             numberPrototype, bigIntPrototype, booleanPrototype, symbolPrototype, datePrototype,
             temporalInstantPrototype, temporalDurationPrototype, temporalPlainTimePrototype,
             temporalPlainDatePrototype, temporalPlainDateTimePrototype, temporalPlainYearMonthPrototype,
@@ -358,6 +359,7 @@ final class JSInterpreter {
             prototype: objectPrototype
         )
         asyncFunctionPrototype = JSObject(prototype: functionPrototype)
+        generatorFunctionPrototype = JSObject(prototype: functionPrototype)
         asyncGeneratorFunctionPrototype = JSObject(prototype: functionPrototype)
         asyncIteratorPrototype = JSObject(prototype: objectPrototype)
         asyncGeneratorPrototypeObject = JSObject(prototype: asyncIteratorPrototype)

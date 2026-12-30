@@ -1723,6 +1723,24 @@ struct BytecodeExecutionTests {
                 "function* g() {E } function* k() {E } k.prototype = 1; log(g() instanceof g); log(Object.getPrototypeOf(k()) === Object.getPrototypeOf(g.prototype)); fails(() => new g()); fails(() => g().next.call({})); const n = g().next; function* two() {E yield 1; yield 2; } const i = two(); show(n.call(i)); show(Reflect.apply(n, i, [])); show(n.apply(i));",
                 "true true !TypeError !TypeError 1- 2- undefined+"
             ),
+            (
+                """
+                const proto = Object.getPrototypeOf(function* () {E});
+                const Make = proto.constructor;
+                log(Make.name);
+                log(Object.getPrototypeOf(Make) === Function && Make.prototype === proto);
+                class Derived extends Make {}
+                const f = new Derived('x', 'yield x; return x + 1');
+                log(f instanceof Derived && f instanceof Make);
+                const iter = f(5);
+                show(iter.next());
+                show(iter.next());
+                show(Make('yield 9')().next());
+                fails(() => new f());
+                fails(() => Make('yield', ''));
+                """,
+                "GeneratorFunction true true 5- 6+ 9- !TypeError !SyntaxError"
+            ),
         ]
     )
     func generatorRules(body: String, expected: String) throws {
