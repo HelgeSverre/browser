@@ -272,6 +272,12 @@ extension JSInterpreter {
         guard try isArray(.object(original)) else { return try arrayCreate(length) }
         var constructor = try get(original, "constructor")
         if case .object(let object) = constructor {
+            // Only the other realm's intrinsic Array selects the local default
+            // before the species read. A subclass or script proxy still observes it.
+            if let proxy = object.proxy, let original = proxy.viewed, let view = proxy.realmView {
+                let owner = try view.access().interpreter
+                if owner !== self, original === owner.arrayIntrinsics.array { return try arrayCreate(length) }
+            }
             constructor = try get(object, .symbol(symbols.species))
             if case .null = constructor { constructor = .undefined }
         }

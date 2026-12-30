@@ -16,12 +16,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Array/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
 | `built-ins/Array/prototype/Symbol.unscopables` | 5 | 10 | 0 | 0 |
 | `built-ins/Array/prototype/at` | 13 | 26 | 0 | 0 |
-| `built-ins/Array/prototype/concat` | 69 | 135 | 0 | 2 |
+| `built-ins/Array/prototype/concat` | 69 | 137 | 0 | 0 |
 | `built-ins/Array/prototype/copyWithin` | 39 | 78 | 0 | 0 |
 | `built-ins/Array/prototype/entries` | 12 | 24 | 0 | 0 |
 | `built-ins/Array/prototype/every` | 218 | 431 | 0 | 2 |
 | `built-ins/Array/prototype/fill` | 22 | 44 | 0 | 0 |
-| `built-ins/Array/prototype/filter` | 242 | 476 | 0 | 4 |
+| `built-ins/Array/prototype/filter` | 242 | 478 | 0 | 2 |
 | `built-ins/Array/prototype/find` | 23 | 44 | 0 | 0 |
 | `built-ins/Array/prototype/findIndex` | 23 | 44 | 0 | 0 |
 | `built-ins/Array/prototype/findLast` | 24 | 46 | 0 | 0 |
@@ -34,17 +34,17 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Array/prototype/join` | 24 | 48 | 0 | 0 |
 | `built-ins/Array/prototype/keys` | 12 | 24 | 0 | 0 |
 | `built-ins/Array/prototype/lastIndexOf` | 198 | 393 | 0 | 2 |
-| `built-ins/Array/prototype/map` | 216 | 425 | 0 | 4 |
+| `built-ins/Array/prototype/map` | 216 | 427 | 0 | 2 |
 | `built-ins/Array/prototype/pop` | 23 | 46 | 0 | 0 |
 | `built-ins/Array/prototype/push` | 25 | 50 | 0 | 0 |
 | `built-ins/Array/prototype/reduce` | 260 | 517 | 0 | 0 |
 | `built-ins/Array/prototype/reduceRight` | 260 | 517 | 0 | 0 |
 | `built-ins/Array/prototype/reverse` | 18 | 36 | 0 | 0 |
 | `built-ins/Array/prototype/shift` | 20 | 40 | 0 | 0 |
-| `built-ins/Array/prototype/slice` | 71 | 140 | 0 | 2 |
+| `built-ins/Array/prototype/slice` | 71 | 142 | 0 | 0 |
 | `built-ins/Array/prototype/some` | 219 | 432 | 0 | 2 |
 | `built-ins/Array/prototype/sort` | 55 | 109 | 0 | 0 |
-| `built-ins/Array/prototype/splice` | 81 | 160 | 0 | 2 |
+| `built-ins/Array/prototype/splice` | 81 | 162 | 0 | 0 |
 | `built-ins/Array/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
 | `built-ins/Array/prototype/toReversed` | 17 | 34 | 0 | 0 |
 | `built-ins/Array/prototype/toSorted` | 21 | 42 | 0 | 0 |
@@ -1260,7 +1260,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 78398 | 1709 | 1091 |
+| **Total** | 41997 | 78408 | 1709 | 1081 |
 
 ## Skipped
 
@@ -1301,7 +1301,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 960 |
-| assertion | 83 |
+| assertion | 73 |
 | exception: TypeError | 24 |
 | exception: HostError | 12 |
 | exception: SyntaxError | 10 |
