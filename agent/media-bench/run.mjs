@@ -11,12 +11,14 @@
 //   --rounds <n>             Measured rounds per workload (default: 3)
 //   --json <path>            Write full JSON results
 //   --keep-media             Keep generated synthetic inputs under agent/output/media-bench/
+//   --video-input <path>     Reuse a retained synthetic MP4 instead of invoking ffmpeg
+//   --video-sha256 <hex>     Expected digest for --video-input
 //
-// All media inputs are generated dynamically in agent/output/media-bench/ (gitignored)
-// and in-page with deterministic seeded PRNGs. Nothing external or site-specific is committed.
+// Use only locally generated synthetic inputs. Do not commit media files.
 
+import { prepareVideo } from "./video-input.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -53,6 +55,8 @@ const { values: opts } = parseArgs({
         rounds: { type: "string", default: "3" },
         json: { type: "string" },
         "keep-media": { type: "boolean", default: false },
+        "video-input": { type: "string" },
+        "video-sha256": { type: "string" },
     },
 });
 
@@ -164,40 +168,6 @@ for line in sys.stdin:
     };
 }
 
-// MARK: Synthetic media generation
-
-function ffmpegFailure(step, result) {
-    if (result.error?.code === "ENOENT") return "ffmpeg not found in PATH";
-    const detail = result.error?.message || result.stderr?.trim() || result.stdout?.trim();
-    const status = result.signal ?? `exit ${result.status}`;
-    return `ffmpeg ${step} failed (${status})${detail ? ": " + detail : ""}`;
-}
-
-function generateSyntheticVideo() {
-    const outPath = join(workDir, "synthetic-640x360.mp4");
-    const probe = spawnSync("ffmpeg", ["-version"], { encoding: "utf8" });
-    if (probe.status !== 0) {
-        return { path: null, reason: ffmpegFailure("version probe", probe) };
-    }
-    const args = [
-        "-y",
-        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
-        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
-        "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.0",
-        "-pix_fmt", "yuv420p", "-g", "30", "-keyint_min", "30",
-        "-movflags", "+faststart",
-        "-c:a", "aac", "-b:a", "64k",
-        "-shortest",
-        outPath,
-    ];
-    mkdirSync(workDir, { recursive: true });
-    const res = spawnSync("ffmpeg", args, { encoding: "utf8" });
-    if (res.status !== 0) {
-        return { path: null, reason: ffmpegFailure("encoding", res) };
-    }
-    return { path: outPath, bytes: readFileSync(outPath) };
-}
-
 // MARK: Local HTTP server (synthetic neutral pages + range-capable video)
 
 function buildCardsHtml() {
@@ -282,9 +252,9 @@ function startServer(videoBytes) {
 // MARK: CDP client wrapper
 
 async function launchBrowser(name) {
-    const profileDir = mkdtempSync(join(tmpdir(), `media-bench-${name}-`));
     const bin = name === "chrome" ? opts.chrome : opts.browser;
     if (!existsSync(bin)) throw new Error(`Executable not found for ${name}: ${bin}`);
+    const profileDir = mkdtempSync(join(tmpdir(), `media-bench-${name}-`));
     const args = name === "chrome"
         ? [
             "--headless=new",
@@ -837,13 +807,13 @@ const rtcVideoCallExpr = `(async () => {
 // MARK: Suite runner
 
 async function runSuite() {
-    let videoInfo = { path: null, reason: "section skipped" };
-    if (wantedSections.has("video")) {
-        console.error("Generating synthetic 640x360@30fps H.264/AAC MP4 with ffmpeg...");
-        videoInfo = generateSyntheticVideo();
-        if (!videoInfo.path && opts.section !== "all") throw new Error(videoInfo.reason);
-        if (!videoInfo.path) console.error(`SKIP video: ${videoInfo.reason}`);
-        else console.error(`Generated ${videoInfo.path} (${(videoInfo.bytes.length / 1024).toFixed(1)} KiB)`);
+    const videoInfo = prepareVideo(opts, workDir, wantedSections.has("video"));
+    if (videoInfo.bytes) {
+        const action = videoInfo.meta.generated ? "Generated" : "Reusing";
+        console.error(`${action} ${videoInfo.path} (${videoInfo.bytes.length} bytes, SHA-256 ${videoInfo.meta.sha256})`);
+    } else if (wantedSections.has("video")) {
+        if (opts.section !== "all") throw new Error(videoInfo.meta.reason);
+        console.error(`SKIP video: ${videoInfo.meta.reason}`);
     }
     const { server, origin } = await startServer(videoInfo.bytes ?? null);
     const sampler = startCpuSampler();
@@ -852,9 +822,7 @@ async function runSuite() {
             timestamp: new Date().toISOString(),
             rounds,
             browsers: {},
-            videoInput: videoInfo.path
-                ? { generated: true, sizeBytes: videoInfo.bytes.length, spec: "640x360 @ 30fps, 6s H.264 baseline + 440Hz AAC 48kHz, GOP=30" }
-                : { generated: false, reason: videoInfo.reason },
+            videoInput: videoInfo.meta,
         },
         workloads: {},
     };
@@ -947,9 +915,6 @@ async function runSuite() {
         server.closeAllConnections();
         server.close();
         sampler.close();
-        if (!opts["keep-media"] && existsSync(workDir)) {
-            rmSync(workDir, { recursive: true, force: true });
-        }
     }
 
     printSummary(results);
