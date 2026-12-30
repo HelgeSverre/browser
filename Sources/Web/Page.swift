@@ -1539,9 +1539,7 @@ public final class Page {
         viewportWidth = Double(viewport?.size.width ?? 0)
         viewportHeight = viewport.map { Double($0.size.height) }
         console = network.console
-        let sandboxPolicies = policies.policyHeaders.flatMap(splitCSPPolicies).compactMap {
-            cspDirectives(in: $0)["sandbox"].map(FrameSandbox.parse(tokens:))
-        }
+        let sandboxPolicies = FrameSandbox.policies(in: policies.policyHeaders)
         permitsScripting =
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy(\.allowsScripts)
         permitsForms =

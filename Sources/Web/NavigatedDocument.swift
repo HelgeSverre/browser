@@ -17,11 +17,11 @@ enum NavigatedDocument {
 
     /// Chooses the document source for a navigation. HTML is decoded once at
     /// this boundary; every other supported MIME type supplies its own tree.
-    static func content(for response: Response) -> Content {
+    static func content(for response: Response, htmlFallback: WebTextEncoding = .utf8) -> Content {
         if let document = nonHTML(for: response) {
             return Content(html: "", document: document, charset: nil)
         }
-        let decoded = WebTextEncoding.html(response)
+        let decoded = WebTextEncoding.html(response, fallback: htmlFallback)
         return Content(html: decoded.text, document: nil, charset: decoded.encoding.documentName)
     }
 
@@ -67,11 +67,41 @@ enum NavigatedDocument {
         return nil
     }
 
-    /// XML 1.0 §4.3.3: bytes that are not well-formed UTF-8 are a fatal error.
+    /// XML 1.0 §4.3.3 requires UTF-8 and BOM-signalled UTF-16. Malformed
+    /// sequences in either encoding are fatal, even inside character data.
     private static func xmlDocument(_ data: Data, contentType: Node.ContentType) -> Node {
-        let bytes = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data[...]
-        var iterator = bytes.makeIterator()
-        var decoder = UTF8()
+        let mark = WebTextEncoding.bom(data)
+        if let mark, mark == .utf16LE || mark == .utf16BE {
+            let bytes = data.dropFirst(2)
+            let units = (0..<(bytes.count / 2)).lazy.map { offset -> UInt16 in
+                let index = bytes.startIndex + 2 * offset
+                let unit = UInt16(bytes[index]) | UInt16(bytes[index + 1]) << 8
+                return mark == .utf16LE ? unit : unit.byteSwapped
+            }
+            let document = parseXML(
+                units,
+                as: UTF16.self,
+                contentType: contentType,
+                truncated: !bytes.count.isMultiple(of: 2)
+            )
+            document.documentCharset = mark.documentName
+            return document
+        }
+        return parseXML(data.dropFirst(mark == .utf8 ? 3 : 0), as: UTF8.self, contentType: contentType)
+    }
+
+    private static func parseXML<Input: Collection, Codec: UnicodeCodec>(
+        _ input: Input,
+        as codec: Codec.Type,
+        contentType: Node.ContentType,
+        truncated: Bool = false
+    ) -> Node where Input.Element == Codec.CodeUnit {
+        if !truncated, let text = String(validating: input, as: codec) {
+            return XMLDocumentParser.parse(text, contentType: contentType)
+        }
+        // Locate the malformed scalar for the parser error document.
+        var iterator = input.makeIterator()
+        var decoder = Codec()
         var line = 1
         var column = 1
         scan: while true {
@@ -83,17 +113,12 @@ enum NavigatedDocument {
                 } else {
                     column += 1
                 }
-            case .emptyInput:
-                return XMLDocumentParser.parse(
-                    String(decoding: bytes, as: UTF8.self),
-                    contentType: contentType
-                )
-            case .error:
+            case .emptyInput, .error:
                 break scan
             }
         }
         let error = XMLDocumentParser.ParseError(
-            message: "Input is not proper UTF-8",
+            message: codec == UTF8.self ? "Input is not proper UTF-8" : "Input is not proper UTF-16",
             line: line,
             column: column
         )

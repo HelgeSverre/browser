@@ -23,6 +23,18 @@ struct InlineFrameContext: Sendable {
         return WindowOrigin(url, sandboxed: sandboxed)
     }
 
+    /// HTML §13.2.3.2 uses the container's encoding only for same-origin
+    /// documents. Check the final response, including its own sandbox.
+    func htmlFallback(for response: Response, parentEncoding: WebTextEncoding) -> WebTextEncoding {
+        guard parentEncoding != .utf8, parentEncoding != .utf16LE, parentEncoding != .utf16BE,
+            !sandboxedOrigin, let origin = window?.embedder?.origin.httpOrigin,
+            origin == HTTPOrigin(response.url),
+            FrameSandbox.policies(in: response.headerValues(for: "Content-Security-Policy"))
+                .allSatisfy(\.preservesOrigin)
+        else { return .utf8 }
+        return parentEncoding
+    }
+
     func descendant(
         embeddedBy url: URL,
         sandboxedOrigin: Bool,
@@ -127,6 +139,7 @@ final class FrameNavigation {
     init(
         source: Source,
         declaredSource: URL,
+        parentEncoding: WebTextEncoding,
         timingClock: PerformanceClock?,
         loadsObjectData: Bool = false,
         allow: String? = nil,
@@ -287,7 +300,10 @@ final class FrameNavigation {
                     // srcdoc is already a string. A meta declaration cannot reinterpret its code points.
                     content = .init(html: html, document: nil, charset: nil)
                 } else {
-                    content = NavigatedDocument.content(for: response)
+                    content = NavigatedDocument.content(
+                        for: response,
+                        htmlFallback: context.htmlFallback(for: response, parentEncoding: parentEncoding)
+                    )
                 }
                 if loadsObjectData, content.document == nil, let type = response.mimeType,
                     type.lowercased() != "text/html"

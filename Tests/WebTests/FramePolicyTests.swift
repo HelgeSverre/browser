@@ -1364,6 +1364,33 @@ struct FramePolicyTests {
         #expect(legacyPre.textContent == "あ")
     }
 
+    @Test(arguments: [
+        ("windows-1252", "/unlabelled", "", "windows-1252", "€"),
+        ("windows-1252", "/unlabelled?meta", "", "UTF-8", "�"),
+        ("windows-1252", "/unlabelled?header", "", "UTF-8", "�"),
+        ("windows-1252", "/unlabelled", "sandbox", "UTF-8", "�"),
+        ("windows-1252", "/unlabelled?sandbox", "", "UTF-8", "�"),
+        ("windows-1252", "https://child.example.test/unlabelled", "", "UTF-8", "�"),
+        ("UTF-16BE", "/unlabelled", "", "UTF-8", "�"),
+    ])
+    func htmlFramesInheritOnlyAnEligibleParentEncoding(
+        parent: String,
+        source: String,
+        sandbox: String,
+        charset: String,
+        text: String
+    ) async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(html: "<iframe \(sandbox) src='\(source)'></iframe>", url: embedder)
+        defer { page.close() }
+        page.document.documentCharset = parent
+        try await page.prepare(session: session)
+        let child = try #require(page.inlineFrames.values.first?.page)
+        #expect(child.document.documentCharset == charset)
+        #expect(child.title == text)
+    }
+
     @Test func xhrDecodesTheResponseCharset() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
@@ -2352,6 +2379,11 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 200,
                 ["Content-Type": "text/html", "Accept-CH": "Sec-CH-UA-Bitness"]
             )
+        case (_, "/unlabelled"):
+            var fields = ["Content-Type": "text/html"]
+            if url.query == "header" { fields["Content-Type"] = "text/html;charset=utf-8" }
+            if url.query == "sandbox" { fields["Content-Security-Policy"] = "sandbox" }
+            response = makeResponse(url, 200, fields)
         case ("embedder.example.test", "/note.txt"):
             response = makeResponse(url, 200, ["Content-Type": "text/plain; charset=utf-8"])
         case ("embedder.example.test", "/legacy.txt"):
@@ -2430,6 +2462,11 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/unlabelled" {
+            let declaration = url.query == "meta" ? "<meta charset=utf-8>" : ""
+            let bytes = Data((declaration + "<title>").utf8) + [0x80] + Data("</title>".utf8)
+            client?.urlProtocol(self, didLoad: bytes)
+        }
         if url.path == "/parsing" {
             let html = """
                 <script>

@@ -21,10 +21,10 @@ extension WebTextEncoding {
 
     /// HTML's encoding sniffing algorithm gives a BOM priority over HTTP,
     /// then looks for a declaration within the first 1024 bytes.
-    static func html(_ response: Response) -> (text: String, encoding: Self) {
+    static func html(_ response: Response, fallback: Self = .utf8) -> (text: String, encoding: Self) {
         let bytes = response.data
         if let mark = bom(bytes) { return (mark.decode(bytes.dropFirst(mark == .utf8 ? 3 : 2)), mark) }
-        let encoding = response.charset.flatMap(Self.init(label:)) ?? prescan(bytes) ?? .utf8
+        let encoding = response.charset.flatMap(Self.init(label:)) ?? prescan(bytes) ?? fallback
         return (encoding.decode(bytes), encoding)
     }
 

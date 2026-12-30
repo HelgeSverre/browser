@@ -29,6 +29,12 @@ struct FrameSandbox: Equatable, Sendable {
         "allow-top-navigation", "allow-top-navigation-by-user-activation",
     ]
 
+    static func policies(in headers: [String]) -> [Self] {
+        headers.flatMap(splitCSPPolicies).compactMap {
+            cspDirectives(in: $0)["sandbox"].map(Self.parse(tokens:))
+        }
+    }
+
     /// Parses a sandboxing directive per HTML §7.1.4. All sandboxing flags
     /// start set; recognized tokens clear their flag while unimplemented
     /// standard tokens and unknown tokens are ignored.
