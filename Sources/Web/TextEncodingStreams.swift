@@ -47,6 +47,31 @@ enum TextEncodingStreams {
         }
     }
 
+    private static let readableSlot = JSHostSlot("readable")
+    private static let writableSlot = JSHostSlot("writable")
+
+    private static func installGetters<State: AnyObject>(
+        on interface: JSHostInterface,
+        for type: State.Type,
+        properties: [(String, (State) -> JSValue)]
+    ) {
+        func getter(_ name: String, _ read: @escaping (State, JSObject) -> JSValue?) {
+            interface.getter(name) { receiver in
+                try ScriptBridge.withFrameReceiver(receiver) { value, _ in
+                    guard case .object(let object) = value, let state = object.hostState as? State,
+                        let result = read(state, object)
+                    else { throw JSError.type("Invalid text stream receiver") }
+                    return result
+                }
+            }
+        }
+        getter("readable") { _, object in readableSlot[object] }
+        getter("writable") { _, object in writableSlot[object] }
+        for (name, property) in properties {
+            getter(name) { state, _ in property(state) }
+        }
+    }
+
     private struct TransformIntrinsics {
         let constructor: JSObject
         let readableGetter: JSCallback
@@ -76,8 +101,6 @@ enum TextEncodingStreams {
 
         func attach(
             to instance: JSObject,
-            readableSlot: JSHostSlot,
-            writableSlot: JSHostSlot,
             transformer: JSObject,
             in context: JSContext
         ) throws {
@@ -99,13 +122,6 @@ enum TextEncodingStreams {
     }
 
     private static func installEncoder(in context: JSContext, intrinsics: TransformIntrinsics) {
-        let encoders = NSMapTable<JSObject, EncoderState>(
-            keyOptions: [.weakMemory, .objectPointerPersonality],
-            valueOptions: .strongMemory
-        )
-        let readableSlot = JSHostSlot("readable")
-        let writableSlot = JSHostSlot("writable")
-
         let encoder = context.installHostInterface("TextEncoderStream", length: 0) {
             [weak context] instance, _ in
             guard let context else { throw JSError.host("Context closed") }
@@ -138,56 +154,17 @@ enum TextEncodingStreams {
                 ("flush", .object(flush)),
                 ("cancel", .object(cancel)),
             ])
-            try intrinsics.attach(
-                to: instance,
-                readableSlot: readableSlot,
-                writableSlot: writableSlot,
-                transformer: transformer,
-                in: context
-            )
-            encoders.setObject(state, forKey: instance)
+            try intrinsics.attach(to: instance, transformer: transformer, in: context)
+            instance.hostState = state
         }
-
-        encoder.getter("encoding") { receiver in
-            guard case .object(let object) = receiver, encoders.object(forKey: object) != nil else {
-                throw JSError.type(
-                    "TextEncoderStream.prototype.encoding requires a TextEncoderStream receiver"
-                )
-            }
-            return .string("utf-8")
-        }
-        encoder.getter("readable") { receiver in
-            guard case .object(let object) = receiver,
-                encoders.object(forKey: object) != nil,
-                let readable = readableSlot[object]
-            else {
-                throw JSError.type(
-                    "TextEncoderStream.prototype.readable requires a TextEncoderStream receiver"
-                )
-            }
-            return readable
-        }
-        encoder.getter("writable") { receiver in
-            guard case .object(let object) = receiver,
-                encoders.object(forKey: object) != nil,
-                let writable = writableSlot[object]
-            else {
-                throw JSError.type(
-                    "TextEncoderStream.prototype.writable requires a TextEncoderStream receiver"
-                )
-            }
-            return writable
-        }
+        installGetters(
+            on: encoder,
+            for: EncoderState.self,
+            properties: [("encoding", { _ in .string("utf-8") })]
+        )
     }
 
     private static func installDecoder(in context: JSContext, intrinsics: TransformIntrinsics) {
-        let decoders = NSMapTable<JSObject, TextEncodingInstaller.DecoderState>(
-            keyOptions: [.weakMemory, .objectPointerPersonality],
-            valueOptions: .strongMemory
-        )
-        let readableSlot = JSHostSlot("readable")
-        let writableSlot = JSHostSlot("writable")
-
         let decoder = context.installHostInterface("TextDecoderStream", length: 0) {
             [weak context] instance, arguments in
             guard let context else { throw JSError.host("Context closed") }
@@ -236,59 +213,17 @@ enum TextEncodingStreams {
                 ("flush", .object(flush)),
                 ("cancel", .object(cancel)),
             ])
-            try intrinsics.attach(
-                to: instance,
-                readableSlot: readableSlot,
-                writableSlot: writableSlot,
-                transformer: transformer,
-                in: context
-            )
-            decoders.setObject(state, forKey: instance)
+            try intrinsics.attach(to: instance, transformer: transformer, in: context)
+            instance.hostState = state
         }
-
-        decoder.getter("encoding") { receiver in
-            guard case .object(let object) = receiver, let state = decoders.object(forKey: object) else {
-                throw JSError.type(
-                    "TextDecoderStream.prototype.encoding requires a TextDecoderStream receiver"
-                )
-            }
-            return .string(state.encoding.name)
-        }
-        decoder.getter("fatal") { receiver in
-            guard case .object(let object) = receiver, let state = decoders.object(forKey: object) else {
-                throw JSError.type("TextDecoderStream.prototype.fatal requires a TextDecoderStream receiver")
-            }
-            return .boolean(state.fatal)
-        }
-        decoder.getter("ignoreBOM") { receiver in
-            guard case .object(let object) = receiver, let state = decoders.object(forKey: object) else {
-                throw JSError.type(
-                    "TextDecoderStream.prototype.ignoreBOM requires a TextDecoderStream receiver"
-                )
-            }
-            return .boolean(state.ignoreBOM)
-        }
-        decoder.getter("readable") { receiver in
-            guard case .object(let object) = receiver,
-                decoders.object(forKey: object) != nil,
-                let readable = readableSlot[object]
-            else {
-                throw JSError.type(
-                    "TextDecoderStream.prototype.readable requires a TextDecoderStream receiver"
-                )
-            }
-            return readable
-        }
-        decoder.getter("writable") { receiver in
-            guard case .object(let object) = receiver,
-                decoders.object(forKey: object) != nil,
-                let writable = writableSlot[object]
-            else {
-                throw JSError.type(
-                    "TextDecoderStream.prototype.writable requires a TextDecoderStream receiver"
-                )
-            }
-            return writable
-        }
+        installGetters(
+            on: decoder,
+            for: TextEncodingInstaller.DecoderState.self,
+            properties: [
+                ("encoding", { .string($0.encoding.name) }),
+                ("fatal", { .boolean($0.fatal) }),
+                ("ignoreBOM", { .boolean($0.ignoreBOM) }),
+            ]
+        )
     }
 }

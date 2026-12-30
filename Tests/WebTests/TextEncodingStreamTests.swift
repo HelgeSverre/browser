@@ -443,6 +443,48 @@ struct TextEncodingStreamTests {
         )
     }
 
+    @Test(arguments: [false, true])
+    func streamOperationsKeepTheirCreatorsRealm(detach: Bool) async throws {
+        let page = Page(
+            html: """
+                <body><script>
+                const f = document.body.appendChild(document.createElement("iframe"));
+                const other = f.contentWindow;
+                const codec = new other.TextEncoderStream();
+                const bytes = other.Uint8Array;
+                const record = other.Object;
+                const writer = codec.writable.getWriter();
+                const reader = codec.readable.getReader();
+                async function run() {
+                    if (\(detach)) {
+                        const reading = reader.read();
+                        await writer.ready;
+                        f.remove();
+                        await writer.write("w");
+                        await writer.close();
+                        return [(await reading).value[0], (await reader.read()).done].join("/");
+                    }
+                    const get = Object.getOwnPropertyDescriptor(TextEncoderStream.prototype, "readable").get;
+                    if (get.call(codec) !== codec.readable) return "changed stream";
+                    const reading = ReadableStreamDefaultReader.prototype.read.call(reader);
+                    await WritableStreamDefaultWriter.prototype.write.call(writer, "z");
+                    const result = await reading;
+                    await WritableStreamDefaultWriter.prototype.close.call(writer);
+                    return [result instanceof record, result.value instanceof bytes, result.value[0]].join("/");
+                }
+                run().then(value => document.title = value, error => document.title = String(error));
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == (detach ? "119/true" : "true/true/122"))
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func exposedAndFunctionalInWindowAndDedicatedWorkerRealms() async throws {
         let script = """
             (async () => {

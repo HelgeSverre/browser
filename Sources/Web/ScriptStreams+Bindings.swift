@@ -49,6 +49,9 @@ extension JSHostInterface {
 }
 
 enum ScriptStreams {
+    // A lock belongs to the reader or writer even when its method comes from another realm.
+    private static let readerLock = JSHostSlot("reader controller")
+    private static let writerLock = JSHostSlot("writer controller")
     private static let writableRegistrySlot = JSHostSlot("writableStreamBindings")
     private static let lazyInstallerSlot = JSHostSlot("lazyStreamInstaller")
     private static let pendingWritableSubclassSlot = JSHostSlot("pendingWritableStreamSubclasses")
@@ -468,7 +471,7 @@ enum ScriptStreams {
             _ = try StreamPipe.start(input, output, options: options, handled: true)
             return readable
         }
-        let lock = JSHostSlot("reader controller")
+        let lock = readerLock
         func acquire(_ object: JSObject, _ value: JSValue, byob: Bool) throws {
             object.hostState = try StreamReader(stream: endpoint.stream(value), byob: byob)
             lock[object] = try endpoint.get(value)
@@ -487,8 +490,13 @@ enum ScriptStreams {
             reader.method("read", length: byob ? 1 : 0) { [weak context] receiver, args in
                 guard let context else { throw JSError.host("Context closed") }
                 return try context.streamPromise {
+                    if !byob {
+                        return try ScriptBridge.withFrameReceiver(receiver) { value, _ in
+                            _ = try require(value)
+                            return try lock.stream(value).read()
+                        }
+                    }
                     _ = try require(receiver)
-                    if !byob { return try lock.stream(receiver).read() }
                     let input = args.first ?? .undefined
                     let view = try context.bufferView(input)
                     let minimum = try StreamBytes.minimum(args.dropFirst().first ?? .undefined, in: context)
@@ -651,7 +659,7 @@ enum ScriptStreams {
                 abortController: abortController
             ).start()
         }
-        let lock = JSHostSlot("writer controller")
+        let lock = writerLock
         func acquire(_ object: JSObject, _ value: JSValue) throws {
             object.hostState = try StreamWriter(stream: endpoint.stream(value))
             lock[object] = try endpoint.get(value)
@@ -677,9 +685,17 @@ enum ScriptStreams {
         writer.promiseGetter("closed", in: context) { try (state($0) as StreamWriter).closed.value }
         writer.promiseGetter("ready", in: context) { try (state($0) as StreamWriter).ready.value }
         writer.getter("desiredSize") { try lock.stream($0).desiredWriteSize }
-        writer.promiseMethod("write", in: context) { try lock.stream($0).write($1, from: state($0)) }
-        writer.promiseMethod("abort", in: context) { try lock.stream($0).abort($1) }
-        writer.promiseMethod("close", in: context) { receiver, _ in try lock.stream(receiver).close() }
+        writer.promiseMethod("write", in: context) { receiver, chunk in
+            try ScriptBridge.withFrameReceiver(receiver, argument: chunk) {
+                try lock.stream($0).write($1, from: state($0))
+            }
+        }
+        writer.promiseMethod("abort", in: context) { receiver, reason in
+            try ScriptBridge.withFrameReceiver(receiver, argument: reason) { try lock.stream($0).abort($1) }
+        }
+        writer.promiseMethod("close", in: context) { receiver, _ in
+            try ScriptBridge.withFrameReceiver(receiver) { value, _ in try lock.stream(value).close() }
+        }
         writer.method("releaseLock", length: 0) { receiver, _ in
             let writer: StreamWriter = try state(receiver)
             if case .object(let object) = receiver, lock[object] != nil {

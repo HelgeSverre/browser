@@ -275,6 +275,7 @@ import Testing
                       e.reason === reason
                     );
                     e.preventDefault();
+                    setTimeout(() => rejected.catch(() => {}), 0);
                   });
                   window.onrejectionhandled = (e) => {
                     log.push(
@@ -289,9 +290,6 @@ import Testing
                   };
 
                   rejected = Promise.reject(reason);
-                  setTimeout(() => {
-                    rejected.catch(() => {});
-                  }, 0);
                 </script>
                 """,
             url: url
@@ -301,7 +299,7 @@ import Testing
         // preventDefault() suppressed console/diagnostic reporting of the unhandled rejection.
         #expect(page.console.snapshot.isEmpty)
         #expect(page.diagnostics.isEmpty)
-        // First task runs setTimeout (attaching .catch); second task dispatches rejectionhandled.
+        // The unhandled event precedes the timer that attaches .catch and queues rejectionhandled.
         for _ in 0..<5 where page.title == "pending" {
             _ = try await page.runDueTask(session: session)
         }
@@ -317,6 +315,30 @@ import Testing
         )
     }
 
+    @Test func aRejectionHandlerCannotStarveAnAlreadyDueTimer() async throws {
+        let page = Page(
+            html: """
+                <title>order</title>
+                <script>
+                  onunhandledrejection = e => {
+                    e.preventDefault();
+                    document.title += e.reason;
+                    if (e.reason === "a") Promise.reject("b");
+                  };
+                  Promise.reject("a");
+                  setTimeout(() => document.title += "t", 0);
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "ordertab")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func uncanceledUnhandledRejectionStillReportsToConsole() async throws {
         let page = Page(
             html: """
@@ -325,12 +347,21 @@ import Testing
                   window.onunhandledrejection = (e) => {
                     document.title = e.reason;
                   };
+                  const handled = Promise.reject("handled");
                   Promise.reject("uncanceled");
+                </script>
+                <script>
+                  queueMicrotask(() => handled.catch(() => {}));
                 </script>
                 """,
             url: url
         )
-        try await page.prepare(session: BrowserSession())
+        let session = BrowserSession()
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "pending")
+        #expect(page.console.snapshot.isEmpty)
+        _ = try await page.runDueTask(session: session)
         #expect(page.title == "uncanceled")
         #expect(page.console.snapshot.map(\.message) == ["uncanceled"])
         #expect(page.diagnostics == [.scriptRuntimeFailure])

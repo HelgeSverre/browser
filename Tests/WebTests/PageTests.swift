@@ -2153,7 +2153,11 @@ import Web
                 """,
             url: origin
         )
-        try await page.prepare(session: BrowserSession())
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        #expect(page.console.snapshot.isEmpty)
+        _ = try await page.runDueTask(session: session)
         #expect(page.title == "safe")
         let entries = page.console.snapshot
         #expect(entries.map(\.errorClass) == [nil, "RangeError", "Error", nil, "TypeError"])
@@ -2169,7 +2173,9 @@ import Web
                 == "Script runtime failure (other exception, RangeError, TypeError)"
         )
         let previous = page.console
-        try await page.prepare(session: BrowserSession())
+        let next = BrowserSession()
+        try await page.prepare(session: next)
+        _ = try await page.runDueTask(session: next)
         #expect(previous.snapshot.isEmpty)
         #expect(page.console.snapshot.map(\.errorClass) == entries.map(\.errorClass))
     }
