@@ -5,6 +5,10 @@ import Graphics
 
 /// A document keeps positions across layout tree replacements without retaining removed nodes.
 package final class ElementScrollOffsets {
+    // The host supplies the vertical position for each frame. The horizontal
+    // position belongs to the document and survives layout replacements.
+    var viewportLeft = 0.0
+
     private let revealedRows = NSMapTable<Node, Node>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
@@ -361,16 +365,27 @@ extension Box {
         return escaped
     }
 
-    /// Content past the left edge scrolls into view only where lines start at the right one.
     /// The viewport takes its direction from the root element.
-    var reachableStartOverflow: Double {
-        guard startOverflow > 0 else { return 0 }
+    private var scrollsFromRight: Bool {
         let source = node.tag == "#document" ? children.first { $0.node.tag == "html" } : self
-        return source?.directionKind.isRTL == true ? startOverflow : 0
+        return source?.directionKind.isRTL == true
+    }
+
+    /// Content past the left edge scrolls into view only where lines start at the right one.
+    var reachableStartOverflow: Double {
+        startOverflow > 0 && scrollsFromRight ? startOverflow : 0
     }
 
     var scrollableExtent: CGSize {
         CGSize(width: overflowExtent.width + reachableStartOverflow, height: overflowExtent.height)
+    }
+
+    func clampedViewportLeft(_ value: Double, viewport: CGSize) -> Double {
+        guard value.isFinite, value != 0 else { return 0 }
+        // Only the end side of the viewport is reachable, even when
+        // positioned descendants extend past both edges.
+        if scrollsFromRight { return min(0, max(value, -startOverflow)) }
+        return max(0, min(value, frame.width + overflowExtent.width - viewport.width))
     }
 
     // CSSOM offsets start at zero even when an axis starts at the far edge.

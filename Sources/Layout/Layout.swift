@@ -2811,6 +2811,12 @@ final class Engine {
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)
+        if scrollOffsets.viewportLeft != 0 {
+            scrollOffsets.viewportLeft = root.clampedViewportLeft(
+                scrollOffsets.viewportLeft,
+                viewport: viewport
+            )
+        }
         recordLastRememberedSizes(in: root)
         sticky = hasStickyBoxes ? StickyLayout(in: root, viewport: viewport) : nil
         timeline?.updateReferenceBoxes(root)

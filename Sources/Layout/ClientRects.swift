@@ -10,17 +10,19 @@ public struct LayoutViewport: Sendable, Equatable {
     public let scale: Double
     public let scrollbarStyle: ScrollbarStyle
 
-    /// The document viewport scrolls vertically. Element boxes can scroll on both axes.
-    package var scrollOffset: CGPoint { CGPoint(x: 0, y: scroll) }
+    public let scrollLeft: Double
+    package var scrollOffset: CGPoint { CGPoint(x: scrollLeft, y: scroll) }
 
     public init(
         size: CGSize,
         scroll: Double = 0,
+        scrollLeft: Double = 0,
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay
     ) {
         self.size = size
         self.scroll = scroll
+        self.scrollLeft = scrollLeft
         self.scale = scale
         self.scrollbarStyle = scrollbarStyle
     }
@@ -78,8 +80,8 @@ private struct OffsetContext {
     private var fixed: Reference?
     var scroll: CGPoint
 
-    init(scroll: Double) {
-        self.scroll = CGPoint(x: 0, y: scroll)
+    init(scroll: CGPoint) {
+        self.scroll = scroll
     }
 
     mutating func enter(_ box: Box, origin: CGPoint, client: inout ClientBox) {
@@ -202,7 +204,7 @@ extension Box {
     /// CSSOM View uses unsnapped, unclipped border boxes, even for invisible content.
     /// Walk the formatting tree in content order without painting or entering child pages.
     func clientBoxes(
-        scroll: Double,
+        scroll: CGPoint,
         scale: Double,
         viewport: CGSize,
         transforms: Bool,
@@ -359,7 +361,7 @@ extension Box {
         }
         visit(
             self,
-            at: CGPoint(x: 0, y: -scroll),
+            at: CGPoint(x: -scroll.x, y: -scroll.y),
             in: viewportSpace,
             transform: .identity,
             parentPerspective: nil,

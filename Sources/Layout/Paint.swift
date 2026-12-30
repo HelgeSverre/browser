@@ -81,7 +81,7 @@ extension Engine {
         hasStackSpace: (() -> Bool)? = nil,
         reportLowStack: ((String) -> Void)? = nil
     ) -> LayoutResult {
-        sticky?.update(scroll: stickyScroll ?? scroll)
+        sticky?.update(scroll: CGPoint(x: scrollOffsets.viewportLeft, y: stickyScroll ?? scroll))
         let pass = PaintPass(
             engine: self,
             root: root,
@@ -105,6 +105,7 @@ final class PaintPass {
     let engine: Engine
     private let root: Box
     let scroll: Double
+    let scrollLeft: Double
     private let candidates: [Node]
     let canvas: CGRect
     let scale: Double
@@ -163,6 +164,8 @@ final class PaintPass {
         self.engine = engine
         self.root = root
         self.scroll = scroll
+        let scrollLeft = engine.scrollOffsets.viewportLeft
+        self.scrollLeft = scrollLeft
         self.candidates = candidates
         self.recording = recording
         self.hasStackSpaceOverride = hasStackSpace
@@ -187,11 +190,12 @@ final class PaintPass {
         let retained =
             canReuse
             ? engine.scrollGeometry.flatMap {
-                $0.revision == root.node.selectorRevision && $0.observed == observesGeometry ? $0 : nil
+                $0.scroll.x == scrollLeft && $0.revision == root.node.selectorRevision
+                    && $0.observed == observesGeometry ? $0 : nil
             } : nil
         self.retained = retained
         collecting = canReuse && retained == nil
-        let delta = (retained?.scroll ?? scroll) - scroll
+        let delta = (retained?.scroll.y ?? scroll) - scroll
         self.delta = delta
         // Snapping either edge can cross the viewport boundary by one device pixel.
         visible = canvas.offsetBy(dx: 0, dy: -delta).insetBy(dx: 0, dy: -1 / scale)
@@ -230,7 +234,12 @@ final class PaintPass {
     func run(transparent: Bool) -> LayoutResult {
         if !transparent { result.displayList.commands.append(.fill(canvas, canvasBaseColor(), radius: 0)) }
         if canvasGroup == nil { paintCanvasBackground() }
-        visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace, context: .root(canvas: canvas))
+        visit(
+            root,
+            at: CGPoint(x: -scrollLeft, y: -scroll),
+            in: viewportSpace,
+            context: .root(canvas: canvas)
+        )
         // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
         // pseudo-elements after the root stacking context in activation order,
         // free of any ancestor clips, transforms or effects.
@@ -269,7 +278,7 @@ final class PaintPass {
                 }
                 interactions.prepareForScroll(by: 0)
                 engine.scrollGeometry = ScrollGeometry(
-                    scroll: scroll,
+                    scroll: CGPoint(x: scrollLeft, y: scroll),
                     revision: root.node.selectorRevision,
                     observed: observesGeometry,
                     frames: result.frames,
@@ -294,7 +303,7 @@ final class PaintPass {
     private func paintCanvasBackground() {
         guard let source = canvasSource, let html else { return }
         // The propagated body background uses the root's positioning box.
-        let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
+        let rootRect = html.frame.offsetBy(dx: -scrollLeft, dy: -scroll)
         engine.paintBackground(
             source,
             rect: rootRect,

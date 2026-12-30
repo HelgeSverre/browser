@@ -6,7 +6,7 @@ import Graphics
 /// Layout-space metadata shared by successive viewport paints. Store a single
 /// reference position, so reversing a fractional scroll never accumulates drift.
 struct ScrollGeometry {
-    let scroll: Double
+    let scroll: CGPoint
     let revision: UInt64
     let observed: Bool
     let frames: [ObjectIdentifier: CGRect]

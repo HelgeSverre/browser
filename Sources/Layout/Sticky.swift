@@ -127,14 +127,14 @@ final class StickyLayout {
     }
 
     /// Move every box to where it sticks at the current scroll positions.
-    func update(scroll: Double) {
+    func update(scroll: CGPoint) {
         inlineOffsets.removeAll(keepingCapacity: true)
         /// The movement of each box together with the ones that carry it.
         var moves: [CGPoint] = []
         moves.reserveCapacity(items.count)
         for item in items {
             let port = ports[item.port]
-            let position = port.scroller?.contentScroll ?? CGPoint(x: 0, y: port.isPage ? scroll : 0)
+            let position = port.scroller?.contentScroll ?? (port.isPage ? scroll : .zero)
             let carried = item.carrier.map { moves[$0] } ?? .zero
             let limitMove = item.limitCarrier.map { moves[$0] } ?? .zero
             let offset = item.offset(

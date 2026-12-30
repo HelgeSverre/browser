@@ -202,6 +202,20 @@ final class ClientGeometry {
         let startTime: ContinuousClock.Instant
         let duration: Duration
         var nextStep: ContinuousClock.Instant
+
+        mutating func advance(to time: ContinuousClock.Instant) -> CGPoint? {
+            let end = startTime + duration
+            if time >= end { return target }
+            guard time >= nextStep else { return nil }
+            let elapsed = ClientGeometry.durationSeconds(startTime.duration(to: time))
+            let total = max(1e-6, ClientGeometry.durationSeconds(duration))
+            let eased = ClientGeometry.easeInOutCubic(min(1, max(0, elapsed / total)))
+            nextStep = min(end, time + ClientGeometry.smoothScrollStep)
+            return CGPoint(
+                x: start.x + (target.x - start.x) * eased,
+                y: start.y + (target.y - start.y) * eased
+            )
+        }
     }
 
     private static let smoothScrollStep: Duration = .milliseconds(16)
@@ -244,31 +258,16 @@ final class ClientGeometry {
         defer { isSteppingSmoothScroll = false }
         var changed = false
 
-        if var smooth = viewportSmoothScroll {
-            let end = smooth.startTime + smooth.duration
-            if time >= end {
-                viewportSmoothScroll = nil
-                if let viewport, smooth.target.y != viewport.scroll {
-                    requestedScroll = smooth.target.y
-                    setViewportScroll(smooth.target.y)
-                    refreshScrollTimelines()
-                    didScroll?(nil)
-                    changed = true
-                }
-            } else if time >= smooth.nextStep {
-                let elapsed = Self.durationSeconds(smooth.startTime.duration(to: time))
-                let total = max(1e-6, Self.durationSeconds(smooth.duration))
-                let eased = Self.easeInOutCubic(min(1, max(0, elapsed / total)))
-                let offset = smooth.start.y + (smooth.target.y - smooth.start.y) * eased
-                smooth.nextStep = min(end, time + Self.smoothScrollStep)
-                viewportSmoothScroll = smooth
-                if let viewport, offset != viewport.scroll {
-                    requestedScroll = offset
-                    setViewportScroll(offset)
-                    refreshScrollTimelines()
-                    didScroll?(nil)
-                    changed = true
-                }
+        if var smooth = viewportSmoothScroll, let offset = smooth.advance(to: time) {
+            viewportSmoothScroll = time >= smooth.startTime + smooth.duration ? nil : smooth
+            if let viewport, offset != viewport.scrollOffset,
+                let layout = currentLayout(reader: "smoothScroll")
+            {
+                requestedScroll = offset.y
+                setViewportScroll(offset.y, left: offset.x, in: layout)
+                refreshScrollTimelines(in: layout)
+                didScroll?(nil)
+                changed = true
             }
         }
 
@@ -279,24 +278,8 @@ final class ClientGeometry {
                     elementSmoothScrolls.removeValue(forKey: id)
                     continue
                 }
-                let end = smooth.startTime + smooth.duration
-                let nextPoint: CGPoint
-                if time >= end {
-                    nextPoint = smooth.target
-                    elementSmoothScrolls.removeValue(forKey: id)
-                } else if time >= smooth.nextStep {
-                    let elapsed = Self.durationSeconds(smooth.startTime.duration(to: time))
-                    let total = max(1e-6, Self.durationSeconds(smooth.duration))
-                    let eased = Self.easeInOutCubic(min(1, max(0, elapsed / total)))
-                    nextPoint = CGPoint(
-                        x: smooth.start.x + (smooth.target.x - smooth.start.x) * eased,
-                        y: smooth.start.y + (smooth.target.y - smooth.start.y) * eased
-                    )
-                    smooth.nextStep = min(end, time + Self.smoothScrollStep)
-                    elementSmoothScrolls[id] = smooth
-                } else {
-                    continue
-                }
+                guard let nextPoint = smooth.advance(to: time) else { continue }
+                elementSmoothScrolls[id] = time >= smooth.startTime + smooth.duration ? nil : smooth
                 if layout.scroll(box, to: nextPoint) {
                     boxes = nil
                     cachedHitRegions = nil
@@ -319,6 +302,7 @@ final class ClientGeometry {
         let next = LayoutViewport(
             size: size,
             scroll: viewport?.scroll ?? 0,
+            scrollLeft: viewport?.scrollLeft ?? 0,
             scale: scale,
             scrollbarStyle: scrollbarStyle
         )
@@ -330,7 +314,7 @@ final class ClientGeometry {
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
         isFullyInvalidated = false
         hasLaidOut = true
-        let previous = self.viewport?.scroll
+        let previous = self.viewport?.scrollOffset
         measurement = nil
         presentedCandidate = nil
         measurementCandidate = nil
@@ -346,7 +330,7 @@ final class ClientGeometry {
         cachedHitRegions = nil
         styleMutation = nil
         if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
-        if let previous, previous != viewport.scroll {
+        if let previous, previous != viewport.scrollOffset {
             viewportSmoothScroll = nil
             didScroll?(nil)
         }
@@ -527,7 +511,15 @@ final class ClientGeometry {
         currentLayout(reader: "frameViewports")?.embeddedViewports() ?? [:]
     }
 
-    func resolveViewport() -> LayoutViewport? {
+    func resolveViewport(readingLeft: Bool = false) -> LayoutViewport? {
+        // A narrower document can clamp a pending horizontal position before
+        // the next paint. Avoid a layout read for the usual unscrolled origin.
+        if readingLeft, let viewport, viewport.scrollLeft != 0,
+            let layout = currentLayout(reader: "scrollX"), viewport.scrollLeft != layout.viewportScrollLeft
+        {
+            setViewportScroll(viewport.scroll, in: layout)
+            didScroll?(nil)
+        }
         guard viewport == nil, let measure = measureInitialViewport else { return viewport }
         measureInitialViewport = nil
         measure()
@@ -767,20 +759,11 @@ final class ClientGeometry {
             let box = box(for: node, reader: "scroll"),
             let layout = currentLayout(reader: "scroll")
         else { return (false, .zero) }
-        var point = box.scrollOffset
-        if let left {
-            let value = left.isFinite ? left : 0
-            point.x = relative ? point.x + value : value
-        }
-        if let top {
-            let value = top.isFinite ? top : 0
-            point.y = relative ? point.y + value : value
-        }
         if box.scrollsViewport {
-            guard top != nil else { return (false, .zero) }
-            let changed = scrollViewport(to: point.y, behavior: behavior)
+            let changed = scrollViewport(to: top, left: left, relative: relative, behavior: behavior)
             return (changed, .zero)
         }
+        let point = Self.scrollTarget(from: box.scrollOffset, left: left, top: top, relative: relative)
         let maxOffset = CGPoint(
             x: max(0, box.scrollSize.width - box.size.width),
             y: max(0, box.scrollSize.height - box.size.height)
@@ -1039,24 +1022,45 @@ final class ClientGeometry {
         }
     }
 
-    func scrollViewport(to value: Double, behavior: ScrollBehavior = .instant) -> Bool {
-        guard let viewport, let layout = currentLayout(reader: "scrollViewport") else { return false }
-        let clamped = min(
-            max(0, value.isFinite ? value : 0),
-            max(0, layout.contentHeight - viewport.size.height)
-        )
-        let offset = layout.snappedViewportScrollOffset(
-            from: viewport.scroll,
-            proposed: clamped,
-            viewportSize: viewport.size
-        )
-        guard offset != viewport.scroll else {
+    private static func scrollTarget(from start: CGPoint, left: Double?, top: Double?, relative: Bool)
+        -> CGPoint
+    {
+        func coordinate(_ value: Double?, from origin: Double) -> Double {
+            guard let value else { return origin }
+            let distance = value.isFinite ? value : 0
+            return relative ? origin + distance : distance
+        }
+        return CGPoint(x: coordinate(left, from: start.x), y: coordinate(top, from: start.y))
+    }
+
+    func scrollViewport(
+        to top: Double?,
+        left: Double? = nil,
+        relative: Bool = false,
+        behavior: ScrollBehavior = .instant
+    ) -> Bool {
+        guard left != nil || top != nil, let layout = currentLayout(reader: "scrollViewport"),
+            let viewport
+        else { return false }
+        let start = CGPoint(x: layout.viewportScrollLeft, y: viewport.scroll)
+        var target = Self.scrollTarget(from: start, left: left, top: top, relative: relative)
+        if top != nil {
+            let clamped = min(
+                max(0, target.y.isFinite ? target.y : 0),
+                max(0, layout.contentHeight - viewport.size.height)
+            )
+            target.y = layout.snappedViewportScrollOffset(
+                from: start.y,
+                proposed: clamped,
+                viewportSize: viewport.size
+            )
+        }
+        target.x = layout.clampedViewportLeft(target.x)
+        guard target != start else {
             viewportSmoothScroll = nil
             return false
         }
         if Self.isSmooth(behavior: behavior, cssSmooth: layout.isSmoothScroll) {
-            let start = CGPoint(x: 0, y: viewport.scroll)
-            let target = CGPoint(x: 0, y: offset)
             let startTime = now()
             let duration = Self.smoothScrollDuration(from: start, to: target)
             viewportSmoothScroll = SmoothScroll(
@@ -1069,8 +1073,8 @@ final class ClientGeometry {
             return true
         }
         viewportSmoothScroll = nil
-        requestedScroll = offset
-        setViewportScroll(offset)
+        requestedScroll = target.y
+        setViewportScroll(target.y, left: target.x, in: layout)
         refreshScrollTimelines(in: layout)
         didScroll?(nil)
         return true
@@ -1086,12 +1090,16 @@ final class ClientGeometry {
         return try operation()
     }
 
-    private func setViewportScroll(_ offset: Double) {
-        guard let viewport, offset != viewport.scroll else { return }
+    private func setViewportScroll(_ offset: Double, left: Double? = nil, in layout: LayoutEngine? = nil) {
+        guard let viewport else { return }
+        if let left, let layout { layout.viewportScrollLeft = left }
+        let scrollLeft = layout?.viewportScrollLeft ?? viewport.scrollLeft
+        guard offset != viewport.scroll || scrollLeft != viewport.scrollLeft else { return }
         needsObserverSample = true
         self.viewport = LayoutViewport(
             size: viewport.size,
             scroll: offset,
+            scrollLeft: scrollLeft,
             scale: viewport.scale,
             scrollbarStyle: viewport.scrollbarStyle
         )

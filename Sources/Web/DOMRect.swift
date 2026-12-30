@@ -103,12 +103,19 @@ struct RectangleInterfaces {
 
 extension ScriptBridge {
     func installViewportMetrics() {
-        func expose(_ names: [String], fallback: Double = 0, value: @escaping (LayoutViewport) -> Double) {
+        func expose(
+            _ names: [String],
+            fallback: Double = 0,
+            readingLeft: Bool = false,
+            value: @escaping (LayoutViewport) -> Double
+        ) {
             for name in names {
                 window.defineThrowingAccessor(
                     name,
                     getter: { [weak clientGeometry] in
-                        .number(clientGeometry?.resolveViewport().map(value) ?? fallback)
+                        .number(
+                            clientGeometry?.resolveViewport(readingLeft: readingLeft).map(value) ?? fallback
+                        )
                     },
                     setter: { [weak context] value in context?.setGlobal(name, value: value) }
                 )
@@ -131,7 +138,7 @@ extension ScriptBridge {
                 setter: { [weak context] value in context?.setGlobal(name, value: value) }
             )
         }
-        expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }
+        expose(["scrollX", "pageXOffset"], readingLeft: true) { $0.scrollOffset.x }
         expose(["scrollY", "pageYOffset"]) { $0.scrollOffset.y }
         installVisualViewport()
         for name in ["scroll", "scrollTo", "scrollBy"] {
@@ -141,19 +148,13 @@ extension ScriptBridge {
                     let promise = try context.makePromise()
                     do {
                         let offsets = try scrollOffsets(arguments)
-                        if let top = offsets.top {
-                            let target: Double
-                            if name == "scrollBy" {
-                                let delta = top.isFinite ? top : 0
-                                let current = clientGeometry?.resolveViewport()?.scrollOffset.y ?? 0
-                                target = current + delta
-                            } else {
-                                target = top
-                            }
-                            if clientGeometry?.scrollViewport(to: target, behavior: offsets.behavior) == true
-                            {
-                                scrollChanged = true
-                            }
+                        if clientGeometry?.scrollViewport(
+                            to: offsets.top,
+                            left: offsets.left,
+                            relative: name == "scrollBy",
+                            behavior: offsets.behavior
+                        ) == true {
+                            scrollChanged = true
                         }
                         // The viewport currently completes scroll requests synchronously.
                         let result = try context.makeObject()
@@ -189,7 +190,10 @@ extension ScriptBridge {
             for (name, fallback, read) in metrics {
                 interface.getter(name) { [weak clientGeometry] receiver in
                     try check(receiver)
-                    return .number(clientGeometry?.viewport.map(read) ?? fallback)
+                    let viewport =
+                        name == "pageLeft"
+                        ? clientGeometry?.resolveViewport(readingLeft: true) : clientGeometry?.viewport
+                    return .number(viewport.map(read) ?? fallback)
                 }
             }
             for event in ["resize", "scroll", "scrollend"] {
