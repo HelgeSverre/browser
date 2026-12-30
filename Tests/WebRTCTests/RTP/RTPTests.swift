@@ -127,6 +127,46 @@ struct RTPTests {
         }
     }
 
+    @Test func videoTrafficCountsOnlyDeliveredPicturesAndReceivedPayload() throws {
+        let outbound = RTPVideoTraffic()
+        let inbound = RTPVideoTraffic()
+        let unrelated = RTPVideoTraffic()
+        var packetizer = try RTPPacketizer(
+            codec: .h264,
+            ssrc: 7,
+            initialSequenceNumber: 4,
+            maximumPacketSize: 20
+        )
+        let parameter = RTPFrame(timestamp: 10, payload: Data([0x67, 1]), marker: false)
+        let picture = RTPFrame(timestamp: 10, payload: Data([0x65] + Array(repeating: 3, count: 15)))
+        let packets = try packetizer.packetize(picture)
+        try #require(packets.count == 3)
+        #expect(inbound.bytesReceived == nil)
+        outbound.sent(parameter, codec: .h264, complete: true)
+        #expect(outbound.framesSent == 0)
+        for packet in packets.dropLast() { inbound.received(packet) }
+        // Two 6-byte fragments with a 2-byte FU-A prefix each. RTP headers are excluded.
+        #expect(inbound.bytesReceived == 16)
+        outbound.sent(picture, codec: .h264, complete: false)
+        #expect(outbound.framesSent == 0)
+
+        // A late failure in an earlier NAL invalidates the whole picture.
+        outbound.sent(parameter, codec: .h264, complete: false)
+        outbound.sent(picture, codec: .h264, complete: true)
+        #expect(outbound.framesSent == 0)
+        outbound.sent(parameter, codec: .h264, complete: true)
+        outbound.sent(picture, codec: .h264, complete: true)
+        #expect(outbound.framesSent == 1)
+        inbound.received(try #require(packets.last))
+        #expect(inbound.bytesReceived == 21)
+
+        unrelated.sent(RTPFrame(timestamp: 10, payload: Data([0, 1])), codec: .vp8, complete: true)
+        #expect(unrelated.framesSent == 1)
+        #expect(unrelated.bytesReceived == nil)
+        #expect(inbound.framesSent == 0)
+        #expect(outbound.bytesReceived == nil)
+    }
+
     @Test func h264PacketizerRejectsAnRTPAggregationHeaderAsANALUnit() throws {
         var packetizer = try RTPPacketizer(
             codec: .h264,

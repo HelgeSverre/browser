@@ -6,6 +6,7 @@ import WebRTC
 /// One negotiated video SSRC. Codec callbacks can run off the document thread.
 final class ScriptRTCVideoStatistics: Sendable {
     let ssrc: UInt32
+    let traffic = RTPVideoTraffic()
     let id = UUID().uuidString
 
     struct Snapshot: Sendable {
@@ -28,7 +29,7 @@ final class ScriptRTCVideoStatistics: Sendable {
     }
 
     func receivePicture(_ unit: RTCH264AccessUnit) {
-        guard unit.nalUnits.contains(where: { (1...5).contains(($0.first ?? 0) & 0x1F) }) else { return }
+        guard unit.nalUnits.contains(where: RTPVideoTraffic.isH264Slice) else { return }
         state.withLock { $0.framesReceived = ($0.framesReceived ?? 0) &+ 1 }
     }
 
@@ -56,16 +57,19 @@ extension ScriptRTCPeerConnection {
             }
             if let source = transceiver.outboundVideo {
                 let outbound = try entry(source, type: "outbound-rtp")
+                outbound["framesSent"] = .number(Double(source.traffic.framesSent))
                 outbound["framesEncoded"] = .number(Double(source.snapshot().framesEncoded))
             }
             if let source = transceiver.inboundVideo,
                 let track = transceiver.receiver.trackObject?.hostState as? ScriptMediaTrack
             {
                 let snapshot = source.snapshot()
-                guard let received = snapshot.framesReceived else { continue }
+                // The first packet can arrive before it completes a picture.
+                guard let bytes = source.traffic.bytesReceived else { continue }
                 let inbound = try entry(source, type: "inbound-rtp")
                 inbound["trackIdentifier"] = .string(track.id)
-                inbound["framesReceived"] = .number(Double(received))
+                inbound["bytesReceived"] = .number(Double(bytes))
+                inbound["framesReceived"] = .number(Double(snapshot.framesReceived ?? 0))
                 inbound["framesDecoded"] = .number(Double(snapshot.framesDecoded))
             }
         }

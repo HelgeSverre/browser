@@ -791,6 +791,9 @@ actor PeerSession {
             output.yield(.mediaError(mid: mid, message: "Secure media transport is not active"))
             return
         }
+        let traffic = mediaConfigurations[mid]?.outboundVideo
+        var complete = false
+        defer { traffic?.sent(frame, codec: binding.stream.codec, complete: complete) }
         guard let ice else {
             output.yield(.mediaError(mid: mid, message: "ICE has no selected media path"))
             return
@@ -805,6 +808,7 @@ actor PeerSession {
                 guard let protected = try outboundMedia?.protectRTP(packet.wireData()) else { return }
                 try await ice.send(protected)
             }
+            complete = !packets.isEmpty
         } catch {
             output.yield(.mediaError(mid: mid, message: "Could not send protected media: \(error)"))
         }
@@ -861,6 +865,7 @@ actor PeerSession {
         do {
             guard let data = try inboundMedia?.unprotectRTP(datagram) else { return }
             let packet = try RTPPacket(wireData: data)
+            mediaConfigurations[mid]?.inboundVideo?.received(packet)
             let frames = try binding.stream.receiveAuthenticatedPacket(
                 packet,
                 arrivalTimestamp: UInt32(truncatingIfNeeded: receivedAt)

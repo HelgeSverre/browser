@@ -76,7 +76,7 @@ struct ScriptRTCVideoStatisticsTests {
                   const sent = [...report.values()].find(s => s.type === 'outbound-rtp');
                   const incoming = [...(await b.getStats()).values()].some(s => s.type === 'inbound-rtp');
                   document.title = [sent?.kind, sent?.mid === tx.mid, typeof sent?.ssrc,
-                    sent?.framesEncoded, sent && (await a.getStats()).has(sent.id), incoming].join(',');
+                    sent?.framesEncoded, sent?.framesSent, sent && (await a.getStats()).has(sent.id), incoming].join(',');
                   video.stop();
                   a.close();
                   b.close();
@@ -87,7 +87,7 @@ struct ScriptRTCVideoStatisticsTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "video,true,number,0,true,false")
+        #expect(page.title == "video,true,number,0,0,true,false")
         #expect(page.diagnostics.isEmpty)
     }
 }
