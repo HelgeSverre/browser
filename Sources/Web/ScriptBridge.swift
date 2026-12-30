@@ -542,7 +542,7 @@ final class ScriptBridge {
             now: now
         )
 
-        events = EventInterfaces(context: context, clock: clock)
+        events = EventInterfaces(context: context, clock: clock, isSecureContext: policy.isSecureContext)
         rtcConnections = ScriptRTCConnections(events: events, now: now)
         self.timeline = timeline
         animations = ScriptAnimations(

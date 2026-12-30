@@ -692,6 +692,56 @@ final class ScriptWebAudio {
         }
         interface.getter("baseLatency") { .number(try Self.requireLive($0).live.baseLatency) }
         interface.getter("outputLatency") { .number(try Self.requireLive($0).live.outputLatency) }
+        if bridge?.policy.isSecureContext == true { installSinkSelection(on: interface) }
+        Self.installLiveHandler("sinkchange", on: interface)
+        interface.method("getOutputTimestamp", length: 0) { [self] receiver, _ in
+            let (_, _, live) = try Self.requireLive(receiver)
+            let context = try self.context()
+            let timestamp = live.outputTimestamp()
+            let result = try context.makeObject()
+            result["contextTime"] = .number(timestamp.contextTime)
+            result["performanceTime"] = .number(timestamp.performanceTime)
+            return .object(result)
+        }
+        interface.method("createMediaStreamDestination", length: 0) { [nodes] receiver, arguments in
+            .object(try nodes.make(.stream, in: Self.requireLive(receiver).object, arguments: arguments))
+        }
+        interface.method("createMediaElementSource", length: 1) { [nodes] receiver, arguments in
+            .object(
+                try nodes.make(
+                    .mediaElementSource,
+                    in: Self.requireLive(receiver).object,
+                    arguments: arguments
+                )
+            )
+        }
+        interface.method("createMediaStreamSource", length: 1) { [nodes] receiver, arguments in
+            .object(
+                try nodes.make(
+                    .mediaStreamSource,
+                    in: Self.requireLive(receiver).object,
+                    arguments: arguments
+                )
+            )
+        }
+        for (name, state) in [("resume", "running"), ("suspend", "suspended"), ("close", "closed")] {
+            interface.method(name, length: 0) { [self] receiver, _ in
+                try promise { context, promise in
+                    let (_, audio, live) = try Self.requireLive(receiver)
+                    guard live.currentState != "closed" else {
+                        throw JSHostException("InvalidStateError", "The AudioContext is closed")
+                    }
+                    if state == "closed" { live.close() } else { live.setSuspended(state == "suspended") }
+                    // Until the context is allowed to start, resume() stays pending.
+                    audio.transitions.append((state, promise))
+                    if state == "running" { startOrWait(live) }
+                    try settle(audio, as: live.currentState)
+                }
+            }
+        }
+    }
+
+    private func installSinkSelection(on interface: JSHostInterface) {
         interface.getter("sinkId") { [self] receiver in
             let (_, state, live) = try Self.requireLive(receiver)
             switch live.sink {
@@ -706,7 +756,6 @@ final class ScriptWebAudio {
                 return .object(info)
             }
         }
-        Self.installLiveHandler("sinkchange", on: interface)
         interface.method("setSinkId", length: 1) { [self] receiver, arguments in
             try promise { context, promise in
                 let (object, state, live) = try Self.requireLive(receiver)
@@ -753,51 +802,6 @@ final class ScriptWebAudio {
                     updateHold(on: state)
                     try events?.dispatch(DOMEvent(type: "sinkchange"), on: object)
                     try context.resolve(pending, with: .undefined)
-                }
-            }
-        }
-        interface.method("getOutputTimestamp", length: 0) { [self] receiver, _ in
-            let (_, _, live) = try Self.requireLive(receiver)
-            let context = try self.context()
-            let timestamp = live.outputTimestamp()
-            let result = try context.makeObject()
-            result["contextTime"] = .number(timestamp.contextTime)
-            result["performanceTime"] = .number(timestamp.performanceTime)
-            return .object(result)
-        }
-        interface.method("createMediaStreamDestination", length: 0) { [nodes] receiver, arguments in
-            .object(try nodes.make(.stream, in: Self.requireLive(receiver).object, arguments: arguments))
-        }
-        interface.method("createMediaElementSource", length: 1) { [nodes] receiver, arguments in
-            .object(
-                try nodes.make(
-                    .mediaElementSource,
-                    in: Self.requireLive(receiver).object,
-                    arguments: arguments
-                )
-            )
-        }
-        interface.method("createMediaStreamSource", length: 1) { [nodes] receiver, arguments in
-            .object(
-                try nodes.make(
-                    .mediaStreamSource,
-                    in: Self.requireLive(receiver).object,
-                    arguments: arguments
-                )
-            )
-        }
-        for (name, state) in [("resume", "running"), ("suspend", "suspended"), ("close", "closed")] {
-            interface.method(name, length: 0) { [self] receiver, _ in
-                try promise { context, promise in
-                    let (_, audio, live) = try Self.requireLive(receiver)
-                    guard live.currentState != "closed" else {
-                        throw JSHostException("InvalidStateError", "The AudioContext is closed")
-                    }
-                    if state == "closed" { live.close() } else { live.setSuspended(state == "suspended") }
-                    // Until the context is allowed to start, resume() stays pending.
-                    audio.transitions.append((state, promise))
-                    if state == "running" { startOrWait(live) }
-                    try settle(audio, as: live.currentState)
                 }
             }
         }

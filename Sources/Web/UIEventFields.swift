@@ -3,6 +3,7 @@ import DOM
 import JavaScript
 
 struct UIEventFields {
+    let isSecureContext: Bool
     private let view = EventAttribute("view")
     private let detail = EventAttribute("detail")
     private let which = EventAttribute("which")
@@ -477,12 +478,14 @@ struct UIEventFields {
         interface.getter("azimuthAngle") { .number(try pointer($0).azimuthAngle) }
         interface.getter("pointerType") { .string(try pointer($0).pointerType) }
         interface.getter("isPrimary") { .boolean(try pointer($0).isPrimary) }
-        interface.method("getCoalescedEvents", length: 0) { [weak context] receiver, _ in
-            _ = try pointer(receiver)
-            guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent else {
-                return .undefined
+        if isSecureContext {
+            interface.method("getCoalescedEvents", length: 0) { [weak context] receiver, _ in
+                _ = try pointer(receiver)
+                guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent else {
+                    return .undefined
+                }
+                return try context?.makeArray(event.coalescedEvents().map(wrap)) ?? .undefined
             }
-            return try context?.makeArray(event.coalescedEvents().map(wrap)) ?? .undefined
         }
         // The host predicts no samples.
         interface.method("getPredictedEvents", length: 0) { [weak context] receiver, _ in

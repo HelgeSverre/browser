@@ -1376,6 +1376,28 @@ import Testing
         )
     }
 
+    @Test(arguments: ["http://example.test/", "https://example.test/", "http://127.0.0.1/"])
+    func coalescedSamplesFollowTheSecureContext(address: String) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const event = new PointerEvent("pointermove", {pointerId: 7});
+                  addEventListener("pointermove", e => {
+                    document.title = [e.pointerId, e.getPredictedEvents().length,
+                      ("getCoalescedEvents" in PointerEvent.prototype) === isSecureContext,
+                      ("getCoalescedEvents" in e) === isSecureContext].join();
+                  });
+                  dispatchEvent(event);
+                </script>
+                """,
+            url: try #require(URL(string: address))
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "7,0,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     /// Pointer Events §4.2 and §4.3, DOM §2.5.
     @Test func trustedInputReportsItsPointerItsTimeAndTheMovesItStandsFor() async throws {
         let session = BrowserSession()

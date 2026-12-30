@@ -61,6 +61,7 @@ enum LazyWebAPIs {
     ])
     static let mediaCapabilities = schema(["MediaCapabilities"])
     static let plugins = schema(["Plugin", "MimeType", "PluginArray", "MimeTypeArray"])
+    static let insecureGeolocation = schema(["GeolocationPositionError", "Geolocation"])
     static let geolocation = schema([
         "GeolocationPositionError",
         "GeolocationCoordinates",
