@@ -222,16 +222,24 @@ public struct RTPDepacketizer: Sendable {
         let type = first & 0x1F
         switch type {
         case 1...23:
-            h264Assembly = nil
+            discardUnfinishedH264Unit()
             return [RTPFrame(timestamp: packet.timestamp, payload: packet.payload, marker: packet.marker)]
         case 24:
-            h264Assembly = nil
+            discardUnfinishedH264Unit()
             return try unpackStapA(packet)
         case 28:
             return try unpackFUA(packet)
         default:
             throw RTPError.invalidH264Payload
         }
+    }
+
+    // RFC 6184 §5.8 requires consecutive fragments. A new NAL unit can
+    // reveal a missing final fragment even without a broken continuation.
+    private mutating func discardUnfinishedH264Unit() {
+        guard h264Assembly != nil else { return }
+        h264Assembly = nil
+        h264Recovery = .awaitingIDR
     }
 
     private func unpackStapA(_ packet: RTPPacket) throws -> [RTPFrame] {
@@ -263,6 +271,7 @@ public struct RTPDepacketizer: Sendable {
         let reconstructed = (indicator & 0xE0) | (header & 0x1F)
         let fragment = packet.payload.dropFirst(2)
         if starts {
+            discardUnfinishedH264Unit()
             h264Assembly = H264Assembly(
                 timestamp: packet.timestamp,
                 expectedSequence: packet.sequenceNumber &+ 1,
