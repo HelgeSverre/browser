@@ -52,6 +52,7 @@ struct Frame: Sendable {
     let hasTextSelection: Bool
     var focus: FocusChange?
     let height: Double
+    var emulatedViewportHeight: Double?
     var request: FrameRequest
     let searchResults: PageSearch.Results
     var listBoxes: [ListBoxSnapshot] = []
@@ -629,8 +630,9 @@ actor Content {
         guard let layout else { return nil }
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
-        let documentRequestedScroll = page.takeRequestedScroll(in: layout)
-        let desired = documentRequestedScroll ?? scrolling?.latest ?? request.scroll
+        let current = scrolling?.latest ?? request.scroll
+        let documentRequestedScroll = page.takeRequestedScroll(in: layout, preserving: current)
+        let desired = documentRequestedScroll ?? current
         var matches = request.search.results(in: layout, scroll: desired)
         var offset =
             request.revealSearch
@@ -683,6 +685,15 @@ actor Content {
             resizeHandles: layout.resizeHandles(in: size, scroll: offset)
         )
         frame.usesDarkColorScheme = result.usesDarkColorScheme
+        if override != nil, size != request.cssSize {
+            // Layout and CDP screenshots use the chosen viewport. The window
+            // drawable still has its native size, even while emulating a page.
+            var canvas = DisplayList(size: request.cssSize)
+            canvas.append(result.displayList, at: .zero, clippedTo: CGRect(origin: .zero, size: canvas.size))
+            frame.emulatedViewportHeight = size.height
+            frame.scrollPreviewUnavailable = true
+            return (frame, canvas)
+        }
         if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
             !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty
         {

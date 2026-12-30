@@ -717,7 +717,10 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private var scrollRange: ScrollRange {
-        ScrollRange(viewportHeight: cssSize.height, contentHeight: frameData?.height ?? 0)
+        ScrollRange(
+            viewportHeight: frameData?.emulatedViewportHeight ?? cssSize.height,
+            contentHeight: frameData?.height ?? 0
+        )
     }
 
     var currentScrollOffset: Double { scroll }

@@ -298,11 +298,17 @@ struct AutomationLaunchTests {
             let request = FrameRequest(size: CGSize(width: 640, height: 480), scale: 1, scroll: 0)
             let content = tab.viewport.content
             let chosen = AutomationViewportOverride(width: 200, height: 100)
+            func drawWindow() async throws {
+                let frame = try await content.frame(for: request, target: nil)
+                let image = try #require(frame?.image)
+                #expect(image.width == 640)
+                #expect(image.height == 480)
+            }
             try await adapter.setViewport(targetId: id, override: chosen)
-            _ = try await content.prepareFrame(for: request, scrolling: nil)
+            try await drawWindow()
             #expect(try await width() == .int(200))
             try await adapter.setViewport(targetId: id, override: nil)
-            _ = try await content.prepareFrame(for: request, scrolling: nil)
+            try await drawWindow()
             #expect(try await width() != .int(200))
         }
 

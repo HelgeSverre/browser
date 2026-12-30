@@ -1002,8 +1002,9 @@ extension Page {
         }
     }
 
-    /// A headless host has no display refresh to collect observer entries.
-    package var automationNeedsObserverPaint: Bool {
+    /// A headless host has no display refresh to adjust scroll or collect observer entries.
+    package var automationNeedsPresentation: Bool {
+        if needsScrollAnchorUpdate { return true }
         guard let scripts,
             scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
         else { return false }
@@ -1385,7 +1386,13 @@ extension Page {
                 if remaining.dy != 0 {
                     let maxScroll = max(0, layout.contentHeight - viewport.height)
                     newScroll = min(max(0, scroll + remaining.dy), maxScroll)
-                    _ = clientGeometry?.scrollViewport(to: newScroll)
+                    if clientGeometry?.scrollViewport(to: newScroll) == true,
+                        let moved = clientGeometry?.viewport
+                    {
+                        // Wheel input can trigger a scroll handler before another
+                        // paint. Select the anchor using the pre-handler layout.
+                        recordScroll(in: layout, viewport: moved)
+                    }
                 }
             }
             return (update, newScroll)
