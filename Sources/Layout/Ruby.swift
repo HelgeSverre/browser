@@ -53,6 +53,7 @@ struct RubyPairLayout {
 
     /// Space required above the base line box before allowing overlap with leading.
     let extraAscent: Double
+    let extraDescent: Double
 
     /// All annotation tracks (over tracks top-to-bottom, then under tracks top-to-bottom).
     var annotationTracks: [RubyAnnotationTrack] { overTracks + underTracks }
@@ -627,7 +628,7 @@ enum RubyLayout {
     // CSS Ruby line spacing places annotations against the base text, inside any
     // spare line leading. Use the font's typographic proportions to find
     // the em box and trim only whole device pixels from the text metrics.
-    private struct EmBox {
+    struct EmBox {
         let above: Double
         let below: Double
 
@@ -727,7 +728,8 @@ enum RubyLayout {
             width: totalWidth,
             height: totalHeight,
             baseline: baseLocalBaseline,
-            extraAscent: overTracks.isEmpty ? 0 : max(0, -upper)
+            extraAscent: overTracks.isEmpty ? 0 : max(0, -upper),
+            extraDescent: totalHeight - baseHeight
         )
     }
 

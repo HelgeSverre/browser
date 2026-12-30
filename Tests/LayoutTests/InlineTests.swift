@@ -2634,6 +2634,20 @@ struct InlineTests {
         #expect(uBase.origin.y == plainBase.origin.y)
         #expect(abs((uNext.origin.y - plainNext.origin.y) - 8) < 0.01)
 
+        // A following line in the same block can share its spare leading.
+        // A lower track followed by an upper one needs room for both.
+        let lower = "<ruby style='ruby-position:under'>One<rt>a</rt></ruby>"
+        for (after, advance) in [
+            ("Two", 26.0),
+            ("<ruby style='ruby-position:under'>Two<rt>b</rt></ruby>", 26.0),
+            ("<ruby>Two<rt>b</rt></ruby>", 35.0),
+        ] {
+            let pair = render("\(lower)!<br>\(after)", style: baseCSS)
+            let first = try #require(pair.runs.first { $0.text == "One" })
+            let second = try #require(pair.runs.first { $0.text == "Two" })
+            #expect(Double(second.origin.y - first.origin.y) == advance)
+        }
+
         // 4. Annotation wider than base centers base horizontally and advances sibling text past annotation width.
         let wide = render(
             "<p style='margin:0'><ruby>X<rt>longannotation</rt></ruby>!</p>",
