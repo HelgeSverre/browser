@@ -2790,29 +2790,6 @@ struct InlineTests {
             )
             return CTLineGetTypographicBounds(line, nil, nil, nil)
         }
-        func glyphSpan(_ run: Run) -> (start: Double, end: Double, gap: Double) {
-            let chars = Array(run.text)
-            let first = CTLineGetTypographicBounds(
-                CTLineCreateWithAttributedString(
-                    NSAttributedString(string: String(chars[0]), attributes: [.font: run.font])
-                ),
-                nil,
-                nil,
-                nil
-            )
-            let last = CTLineGetTypographicBounds(
-                CTLineCreateWithAttributedString(
-                    NSAttributedString(string: String(chars[1]), attributes: [.font: run.font])
-                ),
-                nil,
-                nil,
-                nil
-            )
-            let start = Double(run.origin.x)
-            let gap = run.spacing.letter
-            return (start, start + first + gap + last, gap)
-        }
-
         // start: shorter base begins flush with annotation left edge.
         let startRuns = render("start")
         let sBase = try #require(startRuns.first { $0.text == "AB" })
@@ -2829,30 +2806,39 @@ struct InlineTests {
         #expect(abs(Double(cBase.origin.x - cNote.origin.x) - extra / 2) < 0.5)
         #expect(cBase.spacing.letter == 0)
 
-        // space-between: first cluster at left edge, last cluster ends at right edge.
-        let betweenRuns = render("space-between")
-        let bBase = try #require(betweenRuns.first { $0.text == "AB" })
-        let bNote = try #require(betweenRuns.first { $0.text == "nnnnnnnnnn" })
-        let bSpan = glyphSpan(bBase)
-        #expect(abs(bSpan.start - Double(bNote.origin.x)) < 0.5)
-        #expect(abs(bSpan.end - (Double(bNote.origin.x) + width(bNote))) < 0.5)
+        // With no internal justification opportunity both distributed modes center
+        // the text, including a single letter and a word split by a style change.
+        for align in ["space-between", "space-around"] {
+            for text in ["X", "AB"] {
+                let runs = render(align, base: text)
+                let base = try #require(runs.first { $0.text == text })
+                let note = try #require(runs.first { $0.text == "nnnnnnnnnn" })
+                #expect(abs(Double(base.origin.x - note.origin.x) - (width(note) - width(base)) / 2) < 0.5)
+                #expect(base.spacing.letter == 0)
+            }
+            let short = render(align, base: "Extended", annotation: "note")
+            let base = try #require(short.first { $0.text == "Extended" })
+            let note = try #require(short.first { $0.text == "note" })
+            #expect(abs(Double(note.origin.x - base.origin.x) - (width(base) - width(note)) / 2) < 0.5)
+            #expect(note.spacing.letter == 0)
 
-        // space-around: equal half-gap before first and after last, full gap between.
-        let aroundRuns = render("space-around")
-        let aBase = try #require(aroundRuns.first { $0.text == "AB" })
-        let aNote = try #require(aroundRuns.first { $0.text == "nnnnnnnnnn" })
-        let aSpan = glyphSpan(aBase)
-        let leftMargin = aSpan.start - Double(aNote.origin.x)
-        let rightMargin = (Double(aNote.origin.x) + width(aNote)) - aSpan.end
-        #expect(leftMargin > 1)
-        #expect(abs(leftMargin - rightMargin) < 0.5)
-        #expect(abs(aSpan.gap - leftMargin * 2) < 0.5)
+            let styled = render(align, base: "Extended", annotation: "no<span style='color:blue'>te</span>")
+            let first = try #require(styled.first { $0.text == "no" })
+            let last = try #require(styled.first { $0.text == "te" })
+            #expect(abs(first.origin.x - note.origin.x) < 0.5)
+            #expect(abs(Double(last.origin.x - first.origin.x) - width(first)) < 0.5)
 
-        // space-between with a single base character aligns to start (no division by zero).
-        let singleBetween = render("space-between", base: "X")
-        let sbX = try #require(singleBetween.first { $0.text == "X" })
-        let sbNote = try #require(singleBetween.first { $0.text == "nnnnnnnnnn" })
-        #expect(abs(Double(sbX.origin.x - sbNote.origin.x)) < 0.5)
+            // Spaces and adjacent ideographs still distribute. An annotation's
+            // outer half-gaps each take at most one em.
+            for (text, left, right) in [("on it", "on", "it"), ("日月", "日", "月")] {
+                let runs = render(align, base: "Extended", annotation: text)
+                let start = try #require(runs.first { $0.text == left })
+                let end = try #require(runs.first { $0.text == right })
+                let inset = align == "space-around" ? CTFontGetSize(start.font) : 0
+                #expect(abs(start.origin.x - base.origin.x - inset) < 0.5)
+                #expect(abs(Double(end.origin.x - base.origin.x + inset) + width(end) - width(base)) < 0.5)
+            }
+        }
 
         // Shorter annotation also aligns via inherited ruby-align, and <rt> can override it.
         let shortStart = render("start", base: "BASEWORD", annotation: "rt")
