@@ -221,6 +221,8 @@ struct ParserTests {
             "thirtyOneByteIdentifierNameHere",
             "caféIdentifier",
             "longNonAsciiIdentifierName_é😀_end",
+            String(repeating: "λ", count: 32_768),
+            String(repeating: "λ", count: 32_768) + "x",
         ]
         for sample in boundarySamples {
             let id = table.intern(sample)
