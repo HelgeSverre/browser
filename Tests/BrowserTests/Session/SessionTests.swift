@@ -115,6 +115,12 @@ extension ViewportTests {
             await settle(tab)
             #expect(tab.current == address)
             #expect(tab.committedWebPage?.url == address)
+            let window = try #require(first.windows.first)
+            #expect(window.address.chips.map(\.title) == ["Not Secure"])
+            window.openTab()
+            #expect(window.address.chips.isEmpty)
+            window.select(tab)
+            #expect(window.address.chips.map(\.title) == ["Not Secure"])
             quit(first)
         }
         await released(directory)
@@ -125,6 +131,7 @@ extension ViewportTests {
         await settle(tab)
         #expect(tab.current == address)
         #expect(second.profile.history.value.visits.contains { $0.url == address })
+        #expect(second.windows.first?.address.chips.map(\.title) == ["Not Secure"])
     }
 
     @Test func anAddressSentDuringLaunchJoinsTheRestoredWindow() async throws {

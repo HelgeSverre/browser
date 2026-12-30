@@ -3,13 +3,15 @@ import Interface
 import Networking
 
 extension BrowserWindow {
-    /// A label in the address field for how a Gemini page arrived.
+    /// A label in the address field for how a page arrived.
     enum ServerChip: Equatable {
+        case unencryptedGopher
         case identity(ClientIdentity)
         case proxy(String)
 
         var icon: Icon {
             switch self {
+            case .unencryptedGopher: .warningMark
             case .identity: .shield
             case .proxy: .globe
             }
@@ -17,6 +19,7 @@ extension BrowserWindow {
 
         var title: String {
             switch self {
+            case .unencryptedGopher: "Not Secure"
             case .identity(let identity): identity.name
             case .proxy(let host): "Via \(host)"
             }
@@ -24,13 +27,22 @@ extension BrowserWindow {
     }
 
     func serverChips(for tab: BrowserTab) -> [ServerChip] {
-        guard tab.page == nil, let visit = tab.gemini else { return [] }
+        guard tab.page == nil else { return [] }
+        if tab.current?.isGopherAddress == true { return [.unencryptedGopher] }
+        guard let visit = tab.gemini else { return [] }
         let identity = visit.identity.flatMap { profile.credentials.value.identities[$0] }
         return [identity.map(ServerChip.identity), visit.proxy.map { .proxy($0.host) }].compactMap { $0 }
     }
 
     func open(_ chip: ServerChip, of tab: BrowserTab) {
         switch chip {
+        case .unencryptedGopher:
+            guard let window else { return }
+            let alert = NSAlert()
+            alert.messageText = "Gopher connections are unencrypted"
+            alert.informativeText =
+                "Others on the network can read or change the data you exchange with this server."
+            alert.beginSheetModal(for: window)
         case .proxy: tab.show(.settings(.privacy))
         case .identity(let identity):
             guard let window, let url = tab.current else { return }
