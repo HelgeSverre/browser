@@ -1173,6 +1173,34 @@ struct JavaScriptTests {
         }
     }
 
+    @Test("Promise resolvers are validated after the selected constructor returns")
+    func promiseCapabilityExecutor() throws {
+        let result = try JSContext().evaluate(
+            """
+            const events = [], accept = () => {}, decline = () => {};
+            function Retry(run) {
+              run();
+              run(accept, decline);
+            }
+            function Partial(run) {
+              run(undefined, 2);
+              events.push("returned");
+              try { run(accept, decline); } catch (e) { events.push(e.name); }
+            }
+            function Abrupt(run) {
+              run(null, decline);
+              throw "constructor";
+            }
+            const pair = Promise.withResolvers.call(Retry);
+            events.push(pair.resolve === accept && pair.reject === decline);
+            try { Promise.any.call(Partial, []); } catch (e) { events.push(e.name); }
+            try { Promise.allSettled.call(Abrupt, []); } catch (e) { events.push(String(e)); }
+            events.join()
+            """
+        )
+        #expect(result.description == "true,returned,TypeError,TypeError,constructor")
+    }
+
     @Test("Promise combinators preserve input order and settle through reactions")
     func promiseCombinators() throws {
         let context = JSContext()

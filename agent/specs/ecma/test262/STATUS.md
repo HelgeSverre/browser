@@ -359,20 +359,20 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
 | `built-ins/Promise` | 58 | 114 | 0 | 0 |
 | `built-ins/Promise/Symbol.species` | 5 | 10 | 0 | 0 |
-| `built-ins/Promise/all` | 98 | 190 | 0 | 6 |
+| `built-ins/Promise/all` | 98 | 194 | 0 | 2 |
 | `built-ins/Promise/allKeyed` | 45 | 0 | 90 | 0 |
-| `built-ins/Promise/allSettled` | 104 | 4 | 204 | 0 |
+| `built-ins/Promise/allSettled` | 104 | 208 | 0 | 0 |
 | `built-ins/Promise/allSettledKeyed` | 44 | 0 | 88 | 0 |
-| `built-ins/Promise/any` | 94 | 4 | 184 | 0 |
+| `built-ins/Promise/any` | 94 | 188 | 0 | 0 |
 | `built-ins/Promise/prototype` | 6 | 12 | 0 | 0 |
 | `built-ins/Promise/prototype/catch` | 14 | 28 | 0 | 0 |
-| `built-ins/Promise/prototype/finally` | 29 | 0 | 58 | 0 |
-| `built-ins/Promise/prototype/then` | 75 | 142 | 0 | 4 |
-| `built-ins/Promise/race` | 94 | 180 | 0 | 8 |
-| `built-ins/Promise/reject` | 15 | 26 | 0 | 4 |
-| `built-ins/Promise/resolve` | 30 | 56 | 0 | 4 |
+| `built-ins/Promise/prototype/finally` | 29 | 58 | 0 | 0 |
+| `built-ins/Promise/prototype/then` | 75 | 146 | 0 | 0 |
+| `built-ins/Promise/race` | 94 | 184 | 0 | 4 |
+| `built-ins/Promise/reject` | 15 | 30 | 0 | 0 |
+| `built-ins/Promise/resolve` | 30 | 60 | 0 | 0 |
 | `built-ins/Promise/try` | 15 | 30 | 0 | 0 |
-| `built-ins/Promise/withResolvers` | 6 | 0 | 12 | 0 |
+| `built-ins/Promise/withResolvers` | 6 | 12 | 0 | 0 |
 | `built-ins/Proxy` | 28 | 56 | 0 | 0 |
 | `built-ins/Proxy/apply` | 14 | 26 | 0 | 2 |
 | `built-ins/Proxy/construct` | 29 | 56 | 0 | 2 |
@@ -1133,7 +1133,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/module-code/namespace` | 2 | 1 | 0 | 1 |
 | `language/module-code/namespace/internals` | 36 | 23 | 2 | 11 |
 | `language/module-code/source-phase-import` | 3 | 0 | 4 | 0 |
-| `language/module-code/top-level-await` | 40 | 37 | 5 | 0 |
+| `language/module-code/top-level-await` | 40 | 40 | 2 | 0 |
 | `language/module-code/top-level-await/syntax` | 211 | 211 | 0 | 0 |
 | `language/punctuators` | 11 | 22 | 0 | 0 |
 | `language/reserved-words` | 27 | 53 | 0 | 0 |
@@ -1260,7 +1260,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 78408 | 1709 | 1081 |
+| **Total** | 41997 | 78889 | 1248 | 1061 |
 
 ## Skipped
 
@@ -1268,19 +1268,15 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: |
 | feature: align-detached-buffer-semantics-with-web-reality | 290 |
 | feature: SharedArrayBuffer | 224 |
-| feature: Promise.allSettled | 204 |
-| feature: Promise.any | 184 |
 | feature: await-dictionary | 178 |
 | feature: DataView.prototype.setUint8 | 112 |
 | feature: immutable-arraybuffer | 102 |
 | feature: error-stack-accessor | 70 |
-| feature: Promise.prototype.finally | 58 |
 | feature: decorators | 42 |
 | feature: tail-call-optimization | 34 |
 | feature: TypedArray.prototype.at | 26 |
 | feature: caller | 23 |
 | feature: arbitrary-module-namespace-names | 16 |
-| feature: promise-with-resolvers | 15 |
 | feature: DataView.prototype.getFloat32 | 14 |
 | feature: DataView.prototype.getInt16 | 14 |
 | feature: DataView.prototype.getInt32 | 14 |
@@ -1301,8 +1297,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 960 |
-| assertion | 73 |
-| exception: TypeError | 24 |
+| assertion | 63 |
+| exception: TypeError | 14 |
 | exception: HostError | 12 |
 | exception: SyntaxError | 10 |
 | wrong-error | 2 |
