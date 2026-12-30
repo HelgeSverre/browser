@@ -686,8 +686,10 @@ enum RubyLayout {
         if hasBase {
             base = bounds(allBaseRuns)
         } else {
-            let em = EmBox(ruby)
-            base = (em.above, em.below)
+            // An empty base has no text runs to trim to their em boxes.
+            // Align its annotation to the font edges of the empty inline.
+            let metrics = ruby.fontMetrics
+            base = (metrics.ascent, metrics.descent)
         }
         // Tracks stack outward from the base in source order. An over
         // track can extend above the line without moving its baseline.
