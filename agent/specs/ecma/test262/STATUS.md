@@ -359,7 +359,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
 | `built-ins/Promise` | 58 | 114 | 0 | 0 |
 | `built-ins/Promise/Symbol.species` | 5 | 10 | 0 | 0 |
-| `built-ins/Promise/all` | 98 | 194 | 0 | 2 |
+| `built-ins/Promise/all` | 98 | 196 | 0 | 0 |
 | `built-ins/Promise/allKeyed` | 45 | 0 | 90 | 0 |
 | `built-ins/Promise/allSettled` | 104 | 208 | 0 | 0 |
 | `built-ins/Promise/allSettledKeyed` | 44 | 0 | 88 | 0 |
@@ -368,7 +368,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Promise/prototype/catch` | 14 | 28 | 0 | 0 |
 | `built-ins/Promise/prototype/finally` | 29 | 58 | 0 | 0 |
 | `built-ins/Promise/prototype/then` | 75 | 146 | 0 | 0 |
-| `built-ins/Promise/race` | 94 | 184 | 0 | 4 |
+| `built-ins/Promise/race` | 94 | 188 | 0 | 0 |
 | `built-ins/Promise/reject` | 15 | 30 | 0 | 0 |
 | `built-ins/Promise/resolve` | 30 | 60 | 0 | 0 |
 | `built-ins/Promise/try` | 15 | 30 | 0 | 0 |
@@ -1260,7 +1260,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 78889 | 1248 | 1061 |
+| **Total** | 41997 | 78895 | 1248 | 1055 |
 
 ## Skipped
 
@@ -1297,7 +1297,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 960 |
-| assertion | 63 |
+| assertion | 57 |
 | exception: TypeError | 14 |
 | exception: HostError | 12 |
 | exception: SyntaxError | 10 |

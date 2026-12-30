@@ -1201,6 +1201,40 @@ struct JavaScriptTests {
         #expect(result.description == "true,returned,TypeError,TypeError,constructor")
     }
 
+    @Test("Promise combinators share only their result callbacks across inputs")
+    func promiseCombinatorCallbacks() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            const accept = () => {}, decline = () => {};
+            function Collect(run) { run(accept, decline); }
+            Collect.resolve = value => value;
+            const callbacks = [], input = { then(f, r) { callbacks.push([f, r]); } };
+            function pattern(method) {
+              callbacks.length = 0;
+              method.call(Collect, [input, input]);
+              const [first, second] = callbacks;
+              return first.map((f, i) => f !== second[i] ? "per" :
+                f === accept ? "accept" : f === decline ? "decline" : "other").join("/");
+            }
+            const kinds = [Promise.all, Promise.any, Promise.race, Promise.allSettled].map(pattern);
+            const original = Promise.resolve;
+            let outcome;
+            callbacks.length = 0;
+            Promise.resolve = Collect.resolve;
+            try { Promise.race([input, input]).then(v => outcome = v, e => outcome = e); }
+            finally { Promise.resolve = original; }
+            const [first, second] = callbacks;
+            first[0]({ then(resolve) { resolve("first"); } });
+            second[1]("late");
+            kinds.concat(first[0] === second[0], first[1] === second[1]).join()
+            """
+        )
+        #expect(result.description == "per/decline,accept/per,accept/decline,per/per,true,true")
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("outcome").description == "first")
+    }
+
     @Test("Promise combinators preserve input order and settle through reactions")
     func promiseCombinators() throws {
         let context = JSContext()
