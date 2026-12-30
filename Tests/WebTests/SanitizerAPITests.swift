@@ -156,6 +156,8 @@ struct SanitizerAPITests {
               cfg.comments,
               cfg.dataAttributes,
               removeListResults.join(','),
+              ['onpagereveal', 'onpageswap'].every(name =>
+                removeListSanitizer.get().removeAttributes.some(a => a.name === name)),
             ].join('|');
             """
         )
@@ -169,6 +171,7 @@ struct SanitizerAPITests {
                     "true",
                     "true",
                     "true,false,true,true,true,false,true,false",
+                    "true",
                 ].joined(separator: "|")
         )
     }
