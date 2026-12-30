@@ -1436,17 +1436,25 @@ final class PaintPass {
         let radii = topInset > 0 ? box.cornerRadii(in: local.size) : radii
 
         let shadows = box.shadows(in: bounds, radii: radii)
-        for var shadow in shadows where !shadow.inset {
+        for shadow in shadows where !shadow.inset {
             let margin = shadow.blur * 1.5
             if shadow.silhouette.insetBy(dx: -margin, dy: -margin).intersects(viewport) {
-                shadow.coveredByOpaqueBackground =
+                // With no blur, the opaque background paints the inner edge once. Use
+                // the same coverage as a filled box for the expanded outer edge.
+                let solidOutset =
                     shadow.blur == 0 && shadow.spread > 0 && box !== canvasSource
                     && box.border.horizontal == 0 && box.border.vertical == 0
                     && (box["background-clip"].isEmpty
                         || (!box["background-clip"].contains(",")
                             && BackgroundBox(box["background-clip"], default: .paddingBox) == .borderBox))
                     && box.backgroundColor?.w == 1
-                result.displayList.commands.append(.shadow(shadow))
+                if solidOutset {
+                    result.displayList.commands.append(
+                        .fill(shadow.silhouette, shadow.color, radii: shadow.silhouetteRadii)
+                    )
+                } else {
+                    result.displayList.commands.append(.shadow(shadow))
+                }
             }
         }
         guard bounds.intersects(viewport) else { return }

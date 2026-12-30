@@ -1552,7 +1552,6 @@ public struct BoxShadow: Hashable, Sendable {
     public let offset: CGSize
     public let spread: Double
     public let inset: Bool
-    package var coveredByOpaqueBackground = false
 
     public init(
         _ box: CGRect,
