@@ -621,7 +621,7 @@ final class JSPromiseCombinatorState: JSReferenceHolder {
     }
 
     let kind: JSPromiseCombinator
-    let target: Target
+    var target: Target
     var values: [JSValue] = []
     var remaining = 1
 
@@ -647,30 +647,15 @@ final class JSPromiseCombinatorState: JSReferenceHolder {
     }
 }
 
-private final class JSPromiseCombinatorElement {
-    var wasCalled = false
-}
-
-/// One of the two reactions a combinator attaches to each input promise.
-private final class JSPromiseCombinatorHandler: JSReferenceHolder {
-    let kind: JSPromiseCombinator
+/// Handlers for a single input share a guard, including both branches of allSettled.
+private final class JSPromiseCombinatorElement: JSReferenceHolder {
     let state: JSPromiseCombinatorState
-    let element: JSPromiseCombinatorElement
     let index: Int
-    let fulfilled: Bool
+    var wasCalled = false
 
-    init(
-        kind: JSPromiseCombinator,
-        state: JSPromiseCombinatorState,
-        element: JSPromiseCombinatorElement,
-        index: Int,
-        fulfilled: Bool
-    ) {
-        self.kind = kind
+    init(_ state: JSPromiseCombinatorState, index: Int) {
         self.state = state
-        self.element = element
         self.index = index
-        self.fulfilled = fulfilled
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(record: state) }
@@ -1342,7 +1327,6 @@ extension JSInterpreter {
             if case .combinator(let combinatorState, let index) = currentDestination {
                 currentDestination = .none
                 try runCombinatorReaction(
-                    combinatorState.kind,
                     state: combinatorState,
                     index: index,
                     fulfilled: currentKind == .fulfill,
@@ -1562,13 +1546,12 @@ extension JSInterpreter {
     }
 
     private func runCombinatorReaction(
-        _ kind: JSPromiseCombinator,
         state: JSPromiseCombinatorState,
         index: Int,
         fulfilled: Bool,
         value: JSValue
     ) throws {
-        switch kind {
+        switch state.kind {
         case .race:
             if fulfilled {
                 try resolveCombinator(state, with: value)
@@ -1603,73 +1586,42 @@ extension JSInterpreter {
         }
     }
 
-    private func combinatorHandler(
-        _ kind: JSPromiseCombinator,
-        state: JSPromiseCombinatorState,
-        element: JSPromiseCombinatorElement,
-        index: Int,
-        fulfilled: Bool
-    ) -> JSObject {
-        let handler = JSPromiseCombinatorHandler(
-            kind: kind,
-            state: state,
-            element: element,
-            index: index,
-            fulfilled: fulfilled
-        )
-        return makeBuiltin("", 1, capturing: handler) { handler, interpreter, arguments in
-            let (state, element, index, fulfilled) = (
-                handler.state, handler.element, handler.index, handler.fulfilled
-            )
-            let value = arguments.at(0)
-            switch handler.kind {
-            case .race:
-                if fulfilled {
-                    try interpreter.resolveCombinator(state, with: value)
-                } else {
-                    try interpreter.rejectCombinator(state, with: value)
-                }
-            case .all:
-                guard fulfilled else {
-                    try interpreter.rejectCombinator(state, with: value)
-                    return .undefined
-                }
-                guard !element.wasCalled else { return .undefined }
-                element.wasCalled = true
-                state.values[index] = value
-                state.remaining -= 1
-                if state.remaining == 0 { try interpreter.settleCombinator(state) }
-            case .allSettled:
-                guard !element.wasCalled else { return .undefined }
-                element.wasCalled = true
-                let result = interpreter.makeObject()
-                try interpreter.createDataProperty(
-                    result,
-                    "status",
-                    .string(fulfilled ? "fulfilled" : "rejected")
-                )
-                try interpreter.createDataProperty(result, fulfilled ? "value" : "reason", value)
-                state.values[index] = .object(result)
-                state.remaining -= 1
-                if state.remaining == 0 { try interpreter.settleCombinator(state) }
-            case .any:
-                if fulfilled {
-                    try interpreter.resolveCombinator(state, with: value)
-                    return .undefined
-                }
-                guard !element.wasCalled else { return .undefined }
-                element.wasCalled = true
-                state.values[index] = value
-                state.remaining -= 1
-                if state.remaining == 0 {
-                    try interpreter.rejectCombinator(
-                        state,
-                        with: .object(interpreter.makeAggregateError(state.values))
-                    )
-                }
+    /// A user-defined then can observe the identity of the result callbacks.
+    /// Materialize the native pair only on this path and share its settlement
+    /// guard with any reactions already queued for the same result.
+    private func combinatorHandlers(_ state: JSPromiseCombinatorState, index: Int) -> (JSObject, JSObject) {
+        func capability() -> JSPromiseCapability {
+            switch state.target {
+            case .capability(let result): return result
+            case .promise(let promise):
+                let pair = makePromiseResolvers(for: promise)
+                let result = JSPromiseCapability(promise: promise, resolve: pair.resolve, reject: pair.reject)
+                state.target = .capability(result)
+                return result
             }
-            return .undefined
         }
+
+        if state.kind == .race {
+            let result = capability()
+            return (result.resolve, result.reject)
+        }
+        let element = JSPromiseCombinatorElement(state, index: index)
+        func handler(fulfilled: Bool) -> JSObject {
+            makeBuiltin("", 1, capturing: element) { element, interpreter, arguments in
+                guard !element.wasCalled else { return .undefined }
+                element.wasCalled = true
+                try interpreter.runCombinatorReaction(
+                    state: element.state,
+                    index: element.index,
+                    fulfilled: fulfilled,
+                    value: arguments.at(0)
+                )
+                return .undefined
+            }
+        }
+        if state.kind == .all { return (handler(fulfilled: true), capability().reject) }
+        if state.kind == .any { return (capability().resolve, handler(fulfilled: false)) }
+        return (handler(fulfilled: true), handler(fulfilled: false))
     }
 
     private func performPromiseCombinator(
@@ -1797,21 +1749,7 @@ extension JSInterpreter {
                         index += 1
                         return
                     }
-                    let element = JSPromiseCombinatorElement()
-                    let fulfill = combinatorHandler(
-                        kind,
-                        state: state,
-                        element: element,
-                        index: index,
-                        fulfilled: true
-                    )
-                    let reject = combinatorHandler(
-                        kind,
-                        state: state,
-                        element: element,
-                        index: index,
-                        fulfilled: false
-                    )
+                    let (fulfill, reject) = combinatorHandlers(state, index: index)
                     let then = try getValue(nextPromise, "then")
                     _ = try call(then, this: nextPromise, [.object(fulfill), .object(reject)])
                     index += 1
