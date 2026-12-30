@@ -1033,7 +1033,7 @@ public class JSObject: CustomStringConvertible {
         return false
     }
 
-    private final func materializeLazyProperty(_ key: JSString, packed: PackedASCII? = nil) -> JSProperty? {
+    final func materializeLazyProperty(_ key: JSString, packed: PackedASCII? = nil) -> JSProperty? {
         var current = hostProperties?.lazy
         while let table = current {
             let indices = table.schema.indexByKey

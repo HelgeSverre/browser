@@ -1585,24 +1585,32 @@ struct FramePolicyTests {
                   const other = frame.contentWindow;
                   const target = other.eval("(function C() {})");
                   const arrayPrototype = other.Array.prototype;
-                  other.Array = function Replacement() {};
                   target.prototype = null;
+                  const first = Reflect.construct(WebAssembly.Memory, [{initial: 0}], target);
+                  const memoryPrototype = other.WebAssembly.Memory.prototype;
+                  const errorPrototype = other.WebAssembly.CompileError.prototype;
+                  other.Array = function Replacement() {};
+                  other.WebAssembly = {};
                   const bound = target.bind(null);
                   let reads = 0;
                   const wrapped = new Proxy(bound, {get(obj, name) {
                     if (name === "prototype") { reads++; return false; }
                     return Reflect.get(obj, name);
                   }});
-                  const proto = (ctor, next) => Object.getPrototypeOf(Reflect.construct(ctor, [], next));
+                  const proto = (ctor, next, args = []) => Object.getPrototypeOf(Reflect.construct(ctor, args, next));
                   const checks = {
                     direct: proto(Array, target) === arrayPrototype,
                     nested: proto(Array, wrapped) === arrayPrototype && reads === 1,
                     foreign: proto(Object, target) === other.Object.prototype,
+                    first: Object.getPrototypeOf(first) === memoryPrototype,
+                    memory: proto(WebAssembly.Memory, bound, [{initial: 0}]) === memoryPrototype,
+                    error: proto(WebAssembly.CompileError, target) === errorPrototype,
                     ordinary: proto(function Local() {}, bound) === other.Object.prototype
                   };
                   const explicit = {};
                   target.prototype = explicit;
                   checks.explicit = proto(Array, target) === explicit;
+                  checks.custom = proto(WebAssembly.Memory, target, [{initial: 0}]) === explicit;
                   document.title = Object.keys(checks).filter(k => !checks[k]).join() || 'ok';
                 };
                 </script>

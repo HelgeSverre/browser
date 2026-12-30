@@ -151,7 +151,7 @@ extension JSContext {
 extension JSObject {
     /// Only host views forward internal slots. Keep observable property reads
     /// and conversions on the view and leave script-created proxies opaque.
-    func checkedViewTarget() throws -> JSObject {
+    package func checkedViewTarget() throws -> JSObject {
         guard isProxy, let proxy, let object = proxy.viewed, let view = proxy.realmView else {
             return self
         }

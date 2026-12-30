@@ -256,7 +256,11 @@ final class JSInterpreter {
     /// Record built-in prototypes once, before host installation or any script
     /// can redefine the globals. Only a foreign newTarget needs the lookup.
     private(set) var installingIntrinsics = true
-    var intrinsicPrototypes: [String: JSObject] = [:]
+    enum IntrinsicName: Hashable {
+        case builtin(String)
+        case host(JSString, String)
+    }
+    var intrinsicPrototypes: [IntrinsicName: JSObject] = [:]
     let globalObject: JSObject
     /// The object environment record of the global object. `var` and function declarations live here.
     let globalObjectScope: JSScope
@@ -2776,9 +2780,15 @@ final class JSInterpreter {
             }
         }
         guard owner !== self,
-            let name = intrinsicPrototypes.first(where: { $0.value === fallback })?.key,
-            let prototype = owner.intrinsicPrototypes[name]
+            let name = intrinsicPrototypes.first(where: { $0.value === fallback })?.key
         else { return fallback }
+
+        // The other realm need not have used this namespace yet. Run only
+        // its pending installer, never a script-supplied getter.
+        if case .host(let namespace, _) = name, owner.intrinsicPrototypes[name] == nil {
+            _ = owner.globalObject.materializeLazyProperty(namespace)
+        }
+        guard let prototype = owner.intrinsicPrototypes[name] else { return fallback }
 
         // Reuse each realm's identity map, including for a chain of views
         // that passes through more than one frame.
