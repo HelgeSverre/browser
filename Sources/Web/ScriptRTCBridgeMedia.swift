@@ -54,6 +54,13 @@ final class ScriptRTCMediaBridge {
             lock.withLock { needsKeyFrame = true }
         }
 
+        func resetEncoder() {
+            lock.withLock {
+                encoder = nil
+                needsKeyFrame = true
+            }
+        }
+
         func encode(_ raw: RTCTrackRawFrame) {
             lock.lock()
             defer { lock.unlock() }
@@ -270,13 +277,17 @@ final class ScriptRTCMediaBridge {
         let receiverTrack = receiver.trackObject?.hostState as? ScriptMediaTrack
         let receiverID = receives ? receiverTrack.map(ObjectIdentifier.init) : nil
         let sendingTrack = sends && codec.canEncode ? sender.trackObject?.hostState as? ScriptMediaTrack : nil
-        // Adding another MID should not discard an existing stream's reference
-        // pictures or interrupt capture on an unchanged transceiver.
+        // Replacing a camera may change the encoder dimensions. It must
+        // not discard the remote decoder's parameter sets or references.
         if let current = endpoints[mid], current.codec == codec, current.localSSRC == localSSRC,
             current.remoteSSRC == remoteSSRC, current.receiverID == receiverID,
-            outgoingTracks[mid]?.track === sendingTrack,
-            sendingTrack == nil || outgoingTracks[mid]?.owner === sender.wrapperObject
+            current.outboundVideo === sender.transceiver?.outboundVideo
         {
+            if outgoingTracks[mid]?.track !== sendingTrack
+                || (sendingTrack != nil && outgoingTracks[mid]?.owner !== sender.wrapperObject)
+            {
+                replaceCapture(mid: mid, track: sendingTrack, owner: sender.wrapperObject)
+            }
             return
         }
         receiver.setAudioSource(receives ? remoteSSRC : nil)
@@ -292,15 +303,20 @@ final class ScriptRTCMediaBridge {
             transport: transport,
             inboundSink: sink,
             receiverID: receiverID,
-            outboundVideo: sends ? sender.transceiver?.outboundVideo : nil,
+            outboundVideo: sender.transceiver?.outboundVideo,
             inboundVideo: receives ? sender.transceiver?.inboundVideo : nil
         )
         endpoints[mid] = endpoint
+        replaceCapture(mid: mid, track: sendingTrack, owner: sender.wrapperObject)
+    }
+
+    private func replaceCapture(mid: String, track: ScriptMediaTrack?, owner: JSObject?) {
         if let previous = outgoingTracks.removeValue(forKey: mid) {
             previous.track.removeOutgoingFrameHandler(for: previous.owner)
+            endpoints[mid]?.resetEncoder()
         }
-        if let senderObject = sender.wrapperObject, let sendingTrack {
-            outgoingTracks[mid] = (sendingTrack, senderObject)
+        if let track, let owner {
+            outgoingTracks[mid] = (track, owner)
             if activeMids.contains(mid) { startSending(mid: mid) }
         }
     }

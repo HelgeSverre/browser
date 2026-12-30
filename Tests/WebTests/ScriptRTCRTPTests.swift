@@ -500,7 +500,7 @@ struct ScriptRTCRTPTests {
         #expect(mutations == 0)
     }
 
-    @Test func incomingAudioDecodesWithoutRunningDocumentTasks() async throws {
+    @Test func incomingAudioKeepsDecodingAcrossSenderChangesWithoutDocumentTasks() async throws {
         let context = JSContext()
         let events = EventInterfaces(context: context)
         let track = ScriptMediaTrack(kind: .audio, events: events)
@@ -522,8 +522,14 @@ struct ScriptRTCRTPTests {
             context.invalidate()
         }
         let samples = Mutex(0)
+        let resume = DispatchSemaphore(value: 0)
         track.addIncomingFrameHandler(for: receiver) { frame in
-            if case .audio(let pcm, _) = frame { samples.withLock { $0 += pcm.samples.count } }
+            guard case .audio(let pcm, _) = frame else { return }
+            let first = samples.withLock { total in
+                defer { total += pcm.samples.count }
+                return total == 0
+            }
+            if first { _ = resume.wait(timeout: .now() + 2) }
         }
         bridge.configure(
             mid: "0",
@@ -542,6 +548,25 @@ struct ScriptRTCRTPTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(samples.withLock { $0 } == 160)
+        // Leave the second frame queued on the serial decoder while the
+        // sender starts. Its receiver and SSRC have not changed.
+        receive("0", RTPFrame(timestamp: 160, payload: frame.payload))
+        try sender.replaceTrack(object, kind: "audio")
+        bridge.configure(
+            mid: "0",
+            codec: .pcmu,
+            remoteSSRC: 42,
+            sender: sender,
+            receiver: receiver,
+            sends: true,
+            receives: true
+        )
+        resume.signal()
+        for _ in 0..<100 {
+            if samples.withLock({ $0 >= 320 }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(samples.withLock { $0 } == 320)
     }
 
     @Test func mediaBridgeBindsOnlyNegotiatedSendAndReceiveDirections() throws {
