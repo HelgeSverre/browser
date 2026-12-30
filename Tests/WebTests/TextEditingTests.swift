@@ -429,6 +429,66 @@ import Testing
         )
     }
 
+    @Test func numberFieldsCommitNumericInputWithoutExposingSelection() async throws {
+        let page = Page(
+            html: """
+                <input type=number max=10 maxlength=1>
+                <input type=number readonly><input type=number disabled>
+                <script>
+                const field = document.querySelector("input");
+                document.addEventListener("beforeinput", e => {
+                    if (e.data === "4") e.preventDefault();
+                });
+                document.addEventListener("input", e => {
+                    document.title += e.target.value + (e.target.validity.badInput ? "?" : "") + "|";
+                });
+                document.addEventListener("change", e => { document.title += "change|"; });
+                field.onblur = () => {
+                    document.title += [field.selectionStart === null, field.validity.rangeOverflow,
+                                       field.validity.tooLong].join("/") + "|";
+                };
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let fields = page.document.descendants.filter { $0.tag == "input" }
+        func type(_ text: String, in field: Node) async throws {
+            _ = try await page.automationFocus(node: field, session: session)
+            for key in text {
+                _ = try await page.automationDispatchKey(
+                    kind: .keyDown,
+                    key: String(key),
+                    code: "",
+                    text: String(key),
+                    session: session
+                )
+                _ = try await page.automationDispatchKey(
+                    kind: .keyUp,
+                    key: String(key),
+                    code: "",
+                    text: "",
+                    session: session
+                )
+            }
+        }
+        try await type("142x", in: fields[0])
+        try await type("3", in: fields[1])
+        try await type("5", in: fields[2])
+        #expect(fields.map(\.controlValue) == ["12", "", ""])
+        #expect(page.title == "1|12|change|true/true/false|")
+        fields[0].setControlValue("")
+        try await type("-1.5", in: fields[0])
+        #expect(fields[0].controlValue == "-1.5")
+        #expect(page.title.hasSuffix("?|-1|?|-1.5|"))
+        fields[0].setControlValue("")
+        try await type("2e-1", in: fields[0])
+        #expect(page.title.hasSuffix("2|?|?|2e-1|"))
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func clipboardDefaultsRunOnlyAfterUncanceledEventsInTheSameEditor() async throws {
         let page = Page(
             html: """

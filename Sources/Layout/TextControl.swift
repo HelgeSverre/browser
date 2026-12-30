@@ -19,7 +19,7 @@ extension Box {
 
     /// Font selection must see the same string as shaping, including password masking.
     var textControlContent: (text: String, placeholder: Bool, offsets: [Int]) {
-        let value = node.controlValue
+        let value = node.editingValue.text
         if value.isEmpty, let hint = node["placeholder"], !hint.isEmpty {
             let display =
                 node.tag == "textarea"
@@ -419,7 +419,7 @@ final class TextControlGeometry {
     /// from the real input rather than replacement bullets, falling back to
     /// `placeholder` when the value is empty.
     private static func directionSourceText(for box: Box) -> String {
-        let value = box.node.controlValue
+        let value = box.node.editingValue.text
         if !value.isEmpty { return value }
         return box.node["placeholder"] ?? ""
     }

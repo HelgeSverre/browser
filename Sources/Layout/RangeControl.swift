@@ -540,8 +540,6 @@ extension Box {
             return CGSize(width: 38, height: 19)
         case "file":
             return CGSize(width: (zeroAdvance * 34).rounded(), height: textControlLineHeight + 6)
-        case "number":
-            return CGSize(width: textControlWidth, height: textControlHeight)
         case "date":
             return CGSize(width: (zeroAdvance * 17).rounded(), height: textControlLineHeight)
         case "time":
