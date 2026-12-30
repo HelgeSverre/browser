@@ -57,7 +57,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/ArrayBuffer/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/ArrayBuffer/isView` | 17 | 34 | 0 | 0 |
 | `built-ins/ArrayBuffer/prototype` | 2 | 4 | 0 | 0 |
-| `built-ins/ArrayBuffer/prototype/byteLength` | 10 | 16 | 4 | 0 |
+| `built-ins/ArrayBuffer/prototype/byteLength` | 10 | 18 | 2 | 0 |
 | `built-ins/ArrayBuffer/prototype/detached` | 11 | 18 | 4 | 0 |
 | `built-ins/ArrayBuffer/prototype/immutable` | 5 | 0 | 10 | 0 |
 | `built-ins/ArrayBuffer/prototype/maxByteLength` | 11 | 20 | 2 | 0 |
@@ -818,16 +818,16 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/TypedArray/prototype/findLastIndex/BigInt` | 13 | 24 | 0 | 0 |
 | `built-ins/TypedArray/prototype/forEach` | 27 | 54 | 0 | 0 |
 | `built-ins/TypedArray/prototype/forEach/BigInt` | 15 | 30 | 0 | 0 |
-| `built-ins/TypedArray/prototype/includes` | 31 | 58 | 4 | 0 |
-| `built-ins/TypedArray/prototype/includes/BigInt` | 14 | 24 | 4 | 0 |
-| `built-ins/TypedArray/prototype/indexOf` | 28 | 52 | 4 | 0 |
-| `built-ins/TypedArray/prototype/indexOf/BigInt` | 15 | 26 | 4 | 0 |
-| `built-ins/TypedArray/prototype/join` | 23 | 44 | 2 | 0 |
-| `built-ins/TypedArray/prototype/join/BigInt` | 9 | 16 | 2 | 0 |
+| `built-ins/TypedArray/prototype/includes` | 31 | 62 | 0 | 0 |
+| `built-ins/TypedArray/prototype/includes/BigInt` | 14 | 28 | 0 | 0 |
+| `built-ins/TypedArray/prototype/indexOf` | 28 | 56 | 0 | 0 |
+| `built-ins/TypedArray/prototype/indexOf/BigInt` | 15 | 30 | 0 | 0 |
+| `built-ins/TypedArray/prototype/join` | 23 | 46 | 0 | 0 |
+| `built-ins/TypedArray/prototype/join/BigInt` | 9 | 18 | 0 | 0 |
 | `built-ins/TypedArray/prototype/keys` | 15 | 30 | 0 | 0 |
 | `built-ins/TypedArray/prototype/keys/BigInt` | 4 | 8 | 0 | 0 |
-| `built-ins/TypedArray/prototype/lastIndexOf` | 28 | 52 | 4 | 0 |
-| `built-ins/TypedArray/prototype/lastIndexOf/BigInt` | 14 | 24 | 4 | 0 |
+| `built-ins/TypedArray/prototype/lastIndexOf` | 28 | 56 | 0 | 0 |
+| `built-ins/TypedArray/prototype/lastIndexOf/BigInt` | 14 | 28 | 0 | 0 |
 | `built-ins/TypedArray/prototype/length` | 14 | 28 | 0 | 0 |
 | `built-ins/TypedArray/prototype/length/BigInt` | 4 | 8 | 0 | 0 |
 | `built-ins/TypedArray/prototype/map` | 51 | 100 | 2 | 0 |
@@ -840,8 +840,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/TypedArray/prototype/reverse/BigInt` | 6 | 12 | 0 | 0 |
 | `built-ins/TypedArray/prototype/set` | 61 | 112 | 10 | 0 |
 | `built-ins/TypedArray/prototype/set/BigInt` | 49 | 92 | 6 | 0 |
-| `built-ins/TypedArray/prototype/slice` | 54 | 94 | 14 | 0 |
-| `built-ins/TypedArray/prototype/slice/BigInt` | 38 | 64 | 12 | 0 |
+| `built-ins/TypedArray/prototype/slice` | 54 | 106 | 2 | 0 |
+| `built-ins/TypedArray/prototype/slice/BigInt` | 38 | 76 | 0 | 0 |
 | `built-ins/TypedArray/prototype/some` | 28 | 56 | 0 | 0 |
 | `built-ins/TypedArray/prototype/some/BigInt` | 16 | 32 | 0 | 0 |
 | `built-ins/TypedArray/prototype/sort` | 26 | 50 | 2 | 0 |
@@ -893,20 +893,20 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/TypedArrayConstructors/ctors/typedarray-arg` | 14 | 28 | 0 | 0 |
 | `built-ins/TypedArrayConstructors/from` | 31 | 58 | 2 | 0 |
 | `built-ins/TypedArrayConstructors/from/BigInt` | 28 | 54 | 0 | 0 |
-| `built-ins/TypedArrayConstructors/internals/DefineOwnProperty` | 29 | 44 | 14 | 0 |
-| `built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt` | 26 | 38 | 14 | 0 |
-| `built-ins/TypedArrayConstructors/internals/Delete` | 20 | 0 | 28 | 0 |
-| `built-ins/TypedArrayConstructors/internals/Delete/BigInt` | 19 | 0 | 26 | 0 |
-| `built-ins/TypedArrayConstructors/internals/Get` | 14 | 12 | 16 | 0 |
-| `built-ins/TypedArrayConstructors/internals/Get/BigInt` | 14 | 12 | 16 | 0 |
-| `built-ins/TypedArrayConstructors/internals/GetOwnProperty` | 13 | 16 | 10 | 0 |
-| `built-ins/TypedArrayConstructors/internals/GetOwnProperty/BigInt` | 12 | 16 | 8 | 0 |
-| `built-ins/TypedArrayConstructors/internals/HasProperty` | 17 | 18 | 15 | 0 |
-| `built-ins/TypedArrayConstructors/internals/HasProperty/BigInt` | 15 | 14 | 15 | 0 |
+| `built-ins/TypedArrayConstructors/internals/DefineOwnProperty` | 29 | 56 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt` | 26 | 52 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Delete` | 20 | 26 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Delete/BigInt` | 19 | 24 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Get` | 14 | 26 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Get/BigInt` | 14 | 26 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/internals/GetOwnProperty` | 13 | 24 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/internals/GetOwnProperty/BigInt` | 12 | 24 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/internals/HasProperty` | 17 | 33 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/internals/HasProperty/BigInt` | 15 | 29 | 0 | 0 |
 | `built-ins/TypedArrayConstructors/internals/OwnPropertyKeys` | 6 | 12 | 0 | 0 |
 | `built-ins/TypedArrayConstructors/internals/OwnPropertyKeys/BigInt` | 4 | 8 | 0 | 0 |
-| `built-ins/TypedArrayConstructors/internals/Set` | 30 | 16 | 38 | 2 |
-| `built-ins/TypedArrayConstructors/internals/Set/BigInt` | 27 | 8 | 46 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Set` | 30 | 50 | 4 | 2 |
+| `built-ins/TypedArrayConstructors/internals/Set/BigInt` | 27 | 54 | 0 | 0 |
 | `built-ins/TypedArrayConstructors/of` | 15 | 28 | 2 | 0 |
 | `built-ins/TypedArrayConstructors/of/BigInt` | 12 | 24 | 0 | 0 |
 | `built-ins/TypedArrayConstructors/prototype` | 2 | 4 | 0 | 0 |
@@ -1260,14 +1260,13 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 79139 | 1018 | 1041 |
+| **Total** | 41997 | 79423 | 734 | 1041 |
 
 ## Skipped
 
 | Reason | Scenarios |
 | --- | ---: |
-| feature: align-detached-buffer-semantics-with-web-reality | 290 |
-| feature: SharedArrayBuffer | 224 |
+| feature: SharedArrayBuffer | 230 |
 | feature: await-dictionary | 178 |
 | feature: immutable-arraybuffer | 102 |
 | feature: error-stack-accessor | 70 |
