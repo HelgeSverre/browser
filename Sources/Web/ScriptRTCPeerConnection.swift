@@ -1604,20 +1604,21 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             transceiver.configureVideoStatistics(sending: direction.sends, remoteSSRC: remoteSSRC)
             let sequence = mediaSequenceNumbers[mid] ?? UInt16.random(in: .min ... .max)
             mediaSequenceNumbers[mid] = sequence
-            media.append(
-                .init(
-                    section: .init(
-                        mid: mid,
-                        mediaType: transceiver.kind == "audio" ? .audio : .video,
-                        codecs: formats.payloads,
-                        rtcpMux: localSection.rtcpMux && remoteSection.rtcpMux,
-                        localSSRC: transceiver.localSSRC,
-                        remoteSSRC: remoteSSRC
-                    ),
-                    codec: codec,
-                    initialSequenceNumber: sequence
-                )
+            var configuration = PeerTransport.Media(
+                section: .init(
+                    mid: mid,
+                    mediaType: transceiver.kind == "audio" ? .audio : .video,
+                    codecs: formats.payloads,
+                    rtcpMux: localSection.rtcpMux && remoteSection.rtcpMux,
+                    localSSRC: transceiver.localSSRC,
+                    remoteSSRC: remoteSSRC
+                ),
+                codec: codec,
+                initialSequenceNumber: sequence
             )
+            configuration.outboundVideo = direction.sends ? transceiver.outboundVideo?.traffic : nil
+            configuration.inboundVideo = direction.receives ? transceiver.inboundVideo?.traffic : nil
+            media.append(configuration)
             mediaBridge.configure(
                 mid: mid,
                 codec: codec,

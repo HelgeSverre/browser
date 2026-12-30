@@ -67,6 +67,8 @@ public final class PeerTransport: Sendable {
         public let section: NegotiatedMediaSection
         public let codec: RTPCodec
         public let initialSequenceNumber: UInt16
+        package var outboundVideo: RTPVideoTraffic?
+        package var inboundVideo: RTPVideoTraffic?
 
         public init(
             section: NegotiatedMediaSection,
