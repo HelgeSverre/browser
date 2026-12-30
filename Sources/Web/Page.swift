@@ -4471,6 +4471,13 @@ public final class Page {
     }
 
     private static func decode(_ data: Data, keepCropSource: Bool) -> DecodedImage? {
+        if let decoded = PNGDecoder.decode(
+            data,
+            maximumSide: DecodedImage.maximumTextureDimension,
+            keepCropSource: keepCropSource
+        ) {
+            return decoded
+        }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = metadata[kCGImagePropertyPixelWidth] as? Int,
