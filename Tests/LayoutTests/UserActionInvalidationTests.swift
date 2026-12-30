@@ -9,6 +9,37 @@ import Testing
 
 @Suite("Dynamic selector invalidation")
 struct UserActionInvalidationTests {
+    @Test func layoutCreatedDuringScriptHandlesFirstAndSubsequentInput() throws {
+        let document = HTMLParser.parse("<section><span>child</span></section>")
+        let section = try #require(document.descendants.first { $0.tag == "section" })
+        let viewport = CGSize(width: 120, height: 80)
+        let sheet = LayoutEngine.styleSheet(
+            css: "@media (min-width: 100px) { section:hover span::before { content: 'shown' } }",
+            scriptingEnabled: true,
+            viewport: viewport
+        )
+        let prepared = PreparedLayout(
+            document,
+            sheet: sheet,
+            viewport: viewport,
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
+        )
+        let timeline = DocumentTimeline()
+        var result: LayoutEngine?
+        timeline.withScriptTime { result = LayoutEngine(prepared, timeline: timeline) }
+        let engine = try #require(result)
+        _ = engine.paint(scroll: 0)
+        section.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        #expect(textColor(named: "shown", in: engine.paint(scroll: 0).displayList.commands) != nil)
+        section.userActionState.remove(.hover)
+        #expect(engine.updateUserActions(.hover))
+        #expect(textColor(named: "shown", in: engine.paint(scroll: 0).displayList.commands) == nil)
+    }
+
     @Test func paintOnlyActionStylesMatchFreshLayout() throws {
         let document = HTMLParser.parse("<button>control</button><p>copy</p>")
         let control = try #require(document.descendants.first { $0.tag == "button" })

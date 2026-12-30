@@ -351,7 +351,12 @@ public final class LayoutEngine {
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = tree.root.node.flatTreeDescendants.filter(\.canReceiveInteraction)
         engine.layoutDocument(root)
-        userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
+        // Synchronous geometry reads can build and discard many layouts in one
+        // script turn. If one survives, updateUserActions builds its index on
+        // first input using the same full restyle as after a tree mutation.
+        if !timeline.isRunningScript {
+            userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
+        }
     }
 
     /// Rebuild the edited element's boxes to bind the new text nodes. Other
