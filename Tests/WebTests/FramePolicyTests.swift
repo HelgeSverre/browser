@@ -621,6 +621,32 @@ struct FramePolicyTests {
         #expect(frame.page.title == "early-loading:script:late-complete:")
     }
 
+    @Test func messagesToSiblingFramesUsePostingOrder() async throws {
+        let page = Page(
+            html: """
+                <title>received</title>
+                <iframe srcdoc="<script>onmessage = e => parent.record(e.data)</script>"></iframe>
+                <iframe srcdoc="<script>onmessage = e => parent.record(e.data)</script>"></iframe>
+                <script>
+                function record(value) { document.title += value; }
+                onload = () => {
+                    frames[1].postMessage("a", "*");
+                    frames[0].postMessage("b", "*");
+                    frames[1].postMessage("c", "*");
+                    frames[0].postMessage("d", "*");
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "receivedabcd")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: ["", "sandbox='allow-scripts'"])
     func windowMessagesRespectOriginsAndTransferPorts(_ sandbox: String) async throws {
         FramePolicyProtocol.reset()

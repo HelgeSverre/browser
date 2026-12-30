@@ -108,12 +108,7 @@ import Testing
           frame.contentWindow.eval("while (true) {}");
         }
         """,
-        """
-        onunload = () => {
-          onunhandledrejection = () => { Promise.reject(); };
-          Promise.reject();
-        }
-        """,
+        "onunload = () => { Promise.resolve().then(spin); }",
     ])
     func endlessScriptsCannotKeepADocument(script: String) async throws {
         let page = try await open(
@@ -131,6 +126,25 @@ import Testing
         page.unload(session: session, within: .milliseconds(50))
         #expect(ContinuousClock.now - start >= .milliseconds(50))
         #expect(page.title == "left")
+    }
+
+    @Test func unloadingCannotReenterThroughAPendingRejection() async throws {
+        let page = try await open(
+            """
+            <title>leaving</title><script>
+              onunload = () => {
+                onunhandledrejection = () => { document.title = "reentered"; };
+                Promise.reject();
+              };
+            </script>
+            """
+        )
+        page.unload(session: session)
+        #expect(page.title == "leaving")
+        #expect(page.nextTaskDeadline != nil)
+        page.close()
+        #expect(page.nextTaskDeadline == nil)
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func waitingForAnAnswerTakesNoTimeFromTheListeners() async throws {

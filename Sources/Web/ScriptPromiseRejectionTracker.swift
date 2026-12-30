@@ -22,6 +22,7 @@ final class ScriptPromiseRejectionTracker {
     private let reportException: (Error) -> Void
     private let reportUnhandled: (PageConsole.Rejection) -> Void
     private var pending: [Pending] = []
+    private var queued: [ObjectIdentifier: Pending] = [:]
     private var active: [Pending] = []
     private let outstandingReason = JSHostSlot("outstandingRejectionReason")
     private(set) var isNotifying = false
@@ -56,6 +57,10 @@ final class ScriptPromiseRejectionTracker {
                 return true
             }
             if removedPending { return }
+            if let entry = queued.removeValue(forKey: ObjectIdentifier(promise)) {
+                entry.isHandled = true
+                return
+            }
             for entry in active where entry.promise === promise {
                 entry.isHandled = true
                 return
@@ -81,11 +86,29 @@ final class ScriptPromiseRejectionTracker {
         }
     }
 
+    /// Windows snapshot the rejected list at the checkpoint and dispatch a
+    /// DOM manipulation task later. A handler can still arrive in between.
+    func queueNotification() {
+        guard hasPending, let taskOwner else { return }
+        let batch = pending
+        pending = []
+        for entry in batch { queued[ObjectIdentifier(entry.promise)] = entry }
+        timers.queueTask(for: taskOwner) { [weak self] _ in
+            guard let self else { return }
+            for entry in batch { queued.removeValue(forKey: ObjectIdentifier(entry.promise)) }
+            dispatch(batch)
+        }
+    }
+
     func notify() {
         guard !isNotifying else { return }
-        isNotifying = true
         let batch = pending
-        pending.removeAll(keepingCapacity: true)
+        pending = []
+        dispatch(batch)
+    }
+
+    private func dispatch(_ batch: [Pending]) {
+        isNotifying = true
         active = batch
         defer {
             active.removeAll(keepingCapacity: false)
@@ -116,6 +139,7 @@ final class ScriptPromiseRejectionTracker {
 
     func close() {
         pending.removeAll()
+        queued.removeAll()
         active.removeAll()
     }
 }

@@ -236,6 +236,27 @@ extension ScriptBridge {
 
     /// Primitives can cross directly. Reuse each realm's DOM and WindowProxy
     /// wrappers, and forward ordinary objects without copying or moving them.
+    /// A borrowed Web IDL operation still operates on the receiver's internal slots.
+    /// Only same-origin frame views may cross here. Ordinary script proxies keep
+    /// their own identity and must pass the usual brand check.
+    static func withFrameReceiver(
+        _ receiver: JSValue,
+        argument: JSValue = .undefined,
+        _ operation: (JSValue, JSValue) throws -> JSValue
+    ) throws -> JSValue {
+        guard case .object(let object) = receiver, let view = object.hostState as? FrameObject else {
+            return try operation(receiver, argument)
+        }
+        let (local, owner) = try view.realms()
+        guard let target = view.value else { throw JSError.type("Inactive receiver") }
+        let input = try owner.importValue(argument, from: local)
+        return try owner.context.withRealmAccess(
+            translatingErrors: { try local.importValue($0, from: owner) }
+        ) {
+            try local.importValue(operation(.object(target), input), from: owner)
+        }
+    }
+
     private func importValue(_ value: JSValue, from source: ScriptBridge) throws -> JSValue {
         guard case .object(let object) = value, source !== self else { return value }
         guard canReach(source) else {

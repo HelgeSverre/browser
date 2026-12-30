@@ -946,6 +946,17 @@ final class ScriptBridge {
         }
     }
 
+    /// A removed frame no longer runs document tasks. Objects retained by another
+    /// realm can still enqueue promise reactions in its JavaScript context.
+    private var pendingDetachedContext: JSContext? {
+        guard let page = frames?.page, page.windowRealm === self else { return nil }
+        for frame in page.detachedFrames.allObjects {
+            guard let realm = frame.windowRealm, realm.isDetached else { continue }
+            if !realm.context.isExecuting, realm.context.hasQueuedJobs { return realm.context }
+        }
+        return nil
+    }
+
     var nextTaskDeadline: ContinuousClock.Instant? {
         var task = nextNonRenderingDeadline
         if let frame = animationFrames.nextDeadline { task = min(task ?? frame, frame) }
@@ -969,7 +980,7 @@ final class ScriptBridge {
         }
         var deadline = timers.nextDeadline
         // A task of another frame can settle a promise of this one.
-        if !context.isExecuting, context.hasQueuedJobs { return now }
+        if !context.isExecuting, context.hasQueuedJobs || pendingDetachedContext != nil { return now }
         if readyLoad != nil || screen.hasChanges { return now }
         if let scrollDeadline { deadline = min(deadline ?? scrollDeadline, scrollDeadline) }
         if let scrollEndDeadline { deadline = min(deadline ?? scrollEndDeadline, scrollEndDeadline) }
@@ -992,7 +1003,10 @@ final class ScriptBridge {
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = navigatorChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
-        if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
+        // Sibling frames compete by deadline. Keep the posting time instead of
+        // letting the order in which we visit their inboxes choose the winner.
+        if let ready = windowDocument.inbox.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if !selectionEvents.isEmpty || imageRequests.hasEvents
             || workers?.hasEvents == true || loadedCanvases?.hasFrames == true
         {
             deadline = min(deadline ?? now, now)
@@ -1016,6 +1030,10 @@ final class ScriptBridge {
         lastTaskWasMedia = false
         // The checkpoint after this task runs them.
         if context.hasQueuedJobs { return }
+        if let detached = pendingDetachedContext {
+            try detached.performMicrotaskCheckpoint()
+            return
+        }
         if let load = readyLoad {
             pendingLoad = nil
             try load()
@@ -1217,21 +1235,17 @@ final class ScriptBridge {
             try video.reconcile(in: self)
             try mediaPresentation.reconcile(in: self)
             textTracks.registerAllTracks(in: document, bridge: self)
-            while true {
-                let result = try context.withExceptionCapture { take in
-                    try context.performMicrotaskCheckpoint { error in
-                        if let value = take() { reportThrownValue(value) } else { reportException(error) }
-                    }
+            let result = try context.withExceptionCapture { take in
+                try context.performMicrotaskCheckpoint { error in
+                    if let value = take() { reportThrownValue(value) } else { reportException(error) }
                 }
-                if needsLayout {
-                    try video.reconcile(in: self)
-                    try mediaPresentation.reconcile(in: self)
-                }
-                // A rejection handler can cause the next rejection without end.
-                guard result.pendingJobs == 0, promiseRejections.hasPending,
-                    !context.interruptionRequested
-                else { break }
-                promiseRejections.notify()
+            }
+            if needsLayout {
+                try video.reconcile(in: self)
+                try mediaPresentation.reconcile(in: self)
+            }
+            if result.pendingJobs == 0, !context.interruptionRequested {
+                promiseRejections.queueNotification()
             }
             loadedCanvases?.realm.sendFrames()
         } catch {
