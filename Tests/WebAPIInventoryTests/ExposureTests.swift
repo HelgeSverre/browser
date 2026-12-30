@@ -10,7 +10,10 @@ struct ExposureTests {
         return RealmSnapshot(
             worker: worker,
             secure: secure,
-            global: ["Container": function, "iterate": function, "extra": function],
+            global: [
+                "Container": function, "iterate": function, "extra": function,
+                "Tools": RealmProperty(own: true, kind: "object"),
+            ],
             statics: [:],
             prototypes: ["Container": ["close": attribute, "iterate": function, "check": attribute]],
             instances: ["Container": ["read": function, "check": attribute]],
@@ -39,6 +42,14 @@ struct ExposureTests {
                 href: "https://example.test/"
             )
         }
+        #expect(
+            secure.measure(property("Container", placement: .object, kind: "callback interface")) == .observed
+        )
+        #expect(
+            secure.measure(property("Tools", placement: .object, kind: "callback interface")) == .wrongKind
+        )
+        #expect(secure.measure(property("Tools", placement: .object, kind: "namespace")) == .observed)
+        #expect(secure.measure(property("Container", placement: .object, kind: "namespace")) == .wrongKind)
         #expect(secure.measure(property("iterate")) == .observed)
         #expect(secure.measure(property("read")) == .partial)
         #expect(secure.measure(property("read", placement: .instance)) == .observed)

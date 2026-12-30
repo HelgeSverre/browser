@@ -4,6 +4,36 @@ import Testing
 @testable import WebAPIInventory
 
 struct WPTIndexTests {
+    @Test func evidenceChecksEveryPathInSourceAndTestLists() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let table = "agent/qa/web-api-evidence.tsv"
+        let files = [
+            "Sources/A.swift", "Sources/B.swift", "Tests/A.swift", "agent/specs/wpt/tests/case.html",
+        ]
+        for path in files + [table] {
+            let url = root.appending(path: path)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try Data().write(to: url)
+        }
+        func load(_ last: String) throws -> [BehavioralEvidence] {
+            let row =
+                "Feature\tspec\thttps://example.test/\tSources/A.swift; Sources/B.swift\tTests/A.swift; \(last)\tBehavior\t-"
+            try Data(row.utf8).write(to: root.appending(path: table))
+            return try BehavioralEvidence.load(from: root, specs: ["spec"])
+        }
+        let evidence = try #require(load(files[3]).first)
+        #expect(evidence.paths == files)
+        #expect(evidence.source == "Sources/A.swift; Sources/B.swift")
+        #expect(evidence.test == "Tests/A.swift; agent/specs/wpt/tests/case.html")
+        for invalid in ["Tests/missing.swift", "Tests/../Sources/A.swift", table, "Tests/", "-"] {
+            #expect(throws: InventoryError.self) { try load(invalid) }
+        }
+    }
+
     @Test func separatesDeclaredDirectoriesFromDirectIDLTargetsAndRunnerURLs() throws {
         let webref = """
             {"results":[

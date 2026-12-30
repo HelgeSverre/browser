@@ -10,6 +10,7 @@ struct BehavioralEvidence: Encodable {
     let test: String
     let behavior: String
     let gap: String
+    let paths: [String]
 
     static func load(from root: URL, specs: Set<String>) throws -> [Self] {
         let path = root.appending(path: "agent/qa/web-api-evidence.tsv")
@@ -18,12 +19,23 @@ struct BehavioralEvidence: Encodable {
         return try lines.enumerated().map { index, line in
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard fields.count == 7, !fields.contains(""), seen.insert(fields[0]).inserted,
-                specs.contains(fields[1]), URL(string: fields[2])?.scheme == "https",
-                fields[3...4].allSatisfy({ file in
-                    file == "-"
-                        || (file.hasPrefix("Sources/") || file.hasPrefix("Tests/"))
-                            && !file.contains("..")
-                            && FileManager.default.fileExists(atPath: root.appending(path: file).path)
+                specs.contains(fields[1]), URL(string: fields[2])?.scheme == "https"
+            else { throw InventoryError.badEvidence(index + 1) }
+            // Preserve the original fields for JSON readers and link each cited file separately.
+            let paths = fields[3...4].filter { $0 != "-" }.flatMap { $0.components(separatedBy: "; ") }
+            guard
+                paths.allSatisfy({ file in
+                    guard
+                        file.hasPrefix("Sources/") || file.hasPrefix("Tests/")
+                            || file.hasPrefix("agent/specs/wpt/tests/"),
+                        !file.contains("..")
+                    else { return false }
+                    var directory: ObjCBool = false
+                    return FileManager.default.fileExists(
+                        atPath: root.appending(path: file).path,
+                        isDirectory: &directory
+                    )
+                        && !directory.boolValue
                 })
             else { throw InventoryError.badEvidence(index + 1) }
             return Self(
@@ -33,7 +45,8 @@ struct BehavioralEvidence: Encodable {
                 source: fields[3],
                 test: fields[4],
                 behavior: fields[5],
-                gap: fields[6]
+                gap: fields[6],
+                paths: paths
             )
         }
     }
