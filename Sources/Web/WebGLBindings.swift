@@ -147,50 +147,48 @@ final class WebGLBindings {
     }
 
     private static func withTypedSequence<T>(
-        _ rawBytes: [UInt8],
+        _ raw: UnsafeRawBufferPointer,
         as type: T.Type,
         offset: Int,
         length: Int,
         gl: WebGLContext,
         _ body: (UnsafeBufferPointer<T>) -> Void
     ) -> Bool {
-        rawBytes.withUnsafeBytes { raw in
-            let stride = MemoryLayout<T>.stride
-            let totalCount = raw.count / stride
-            guard offset >= 0, length >= 0, offset <= totalCount else {
+        let stride = MemoryLayout<T>.stride
+        let totalCount = raw.count / stride
+        guard offset >= 0, length >= 0, offset <= totalCount else {
+            gl.recordError(WebGLConstants.invalidValue)
+            return false
+        }
+        let remaining = totalCount - offset
+        let count: Int
+        if length > 0 {
+            guard length <= remaining else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return false
             }
-            let remaining = totalCount - offset
-            let count: Int
-            if length > 0 {
-                guard length <= remaining else {
-                    gl.recordError(WebGLConstants.invalidValue)
-                    return false
-                }
-                count = length
-            } else {
-                count = remaining
-            }
-            guard count > 0, let base = raw.baseAddress else {
-                body(UnsafeBufferPointer<T>(start: nil, count: 0))
-                return true
-            }
-            let byteStart = offset * stride
-            let byteEnd = byteStart + count * stride
-            let slice = UnsafeRawBufferPointer(rebasing: raw[byteStart..<byteEnd])
-            if Int(bitPattern: slice.baseAddress) & (MemoryLayout<T>.alignment - 1) == 0 {
-                slice.withMemoryRebound(to: T.self) { body($0) }
-            } else {
-                let aligned = UnsafeMutableBufferPointer<T>.allocate(capacity: count)
-                defer { aligned.deallocate() }
-                if let dst = aligned.baseAddress {
-                    memcpy(dst, base.advanced(by: byteStart), count * stride)
-                }
-                body(UnsafeBufferPointer(aligned))
-            }
+            count = length
+        } else {
+            count = remaining
+        }
+        guard count > 0, let base = raw.baseAddress else {
+            body(UnsafeBufferPointer<T>(start: nil, count: 0))
             return true
         }
+        let byteStart = offset * stride
+        let byteEnd = byteStart + count * stride
+        let slice = UnsafeRawBufferPointer(rebasing: raw[byteStart..<byteEnd])
+        if Int(bitPattern: slice.baseAddress) & (MemoryLayout<T>.alignment - 1) == 0 {
+            slice.withMemoryRebound(to: T.self) { body($0) }
+        } else {
+            let aligned = UnsafeMutableBufferPointer<T>.allocate(capacity: count)
+            defer { aligned.deallocate() }
+            if let dst = aligned.baseAddress {
+                memcpy(dst, base.advanced(by: byteStart), count * stride)
+            }
+            body(UnsafeBufferPointer(aligned))
+        }
+        return true
     }
 
     private static func withSequenceSlice<T>(
@@ -231,12 +229,15 @@ final class WebGLBindings {
         gl: WebGLContext,
         _ body: (UnsafeBufferPointer<Float>) -> Void
     ) throws -> Bool {
-        // NOTE: JSBufferView currently only exposes copiedBytes() (source is fileprivate in JavaScript),
-        // so this eliminates the secondary [Float] and slice copies; a future JSBufferView.withUnsafeBytes
-        // API can remove the remaining single byte copy.
-        if value.typedArrayKind == .float32, let view = try? js.bufferView(value) {
-            let raw = try view.copiedBytes()
-            return withTypedSequence(raw, as: Float.self, offset: srcOffset, length: srcLength, gl: gl, body)
+        if let matched = try js.withTypedArrayBytes(
+            value,
+            kind: .float32,
+            operation: "WebGL uniform upload",
+            { raw in
+                withTypedSequence(raw, as: Float.self, offset: srcOffset, length: srcLength, gl: gl, body)
+            }
+        ) {
+            return matched
         }
         var all: [Float] = []
         let ok = try js.forEachIterable(value) { item in
@@ -255,9 +256,15 @@ final class WebGLBindings {
         gl: WebGLContext,
         _ body: (UnsafeBufferPointer<Int32>) -> Void
     ) throws -> Bool {
-        if value.typedArrayKind == .int32, let view = try? js.bufferView(value) {
-            let raw = try view.copiedBytes()
-            return withTypedSequence(raw, as: Int32.self, offset: srcOffset, length: srcLength, gl: gl, body)
+        if let matched = try js.withTypedArrayBytes(
+            value,
+            kind: .int32,
+            operation: "WebGL uniform upload",
+            { raw in
+                withTypedSequence(raw, as: Int32.self, offset: srcOffset, length: srcLength, gl: gl, body)
+            }
+        ) {
+            return matched
         }
         var all: [Int32] = []
         let ok = try js.forEachIterable(value) { item in
@@ -276,16 +283,15 @@ final class WebGLBindings {
         gl: WebGLContext,
         _ body: (UnsafeBufferPointer<UInt32>) -> Void
     ) throws -> Bool {
-        if value.typedArrayKind == .uint32, let view = try? js.bufferView(value) {
-            let raw = try view.copiedBytes()
-            return withTypedSequence(
-                raw,
-                as: UInt32.self,
-                offset: srcOffset,
-                length: srcLength,
-                gl: gl,
-                body
-            )
+        if let matched = try js.withTypedArrayBytes(
+            value,
+            kind: .uint32,
+            operation: "WebGL uniform upload",
+            { raw in
+                withTypedSequence(raw, as: UInt32.self, offset: srcOffset, length: srcLength, gl: gl, body)
+            }
+        ) {
+            return matched
         }
         var all: [UInt32] = []
         let ok = try js.forEachIterable(value) { item in
@@ -303,9 +309,15 @@ final class WebGLBindings {
         gl: WebGLContext,
         _ body: (UnsafeRawBufferPointer) -> Void
     ) throws {
-        if let view = try? js.bufferView(value) {
-            let bytes = try view.copiedBytes()
-            let elemSize = view.elementSize
+        try js.withBufferSourceBytes(value, operation: "WebGL buffer operation") { bytes, elemSize, isView in
+            if !isView {
+                guard srcOffset == 0 && length == 0 else {
+                    gl.recordError(WebGLConstants.invalidValue)
+                    return
+                }
+                body(bytes)
+                return
+            }
             guard srcOffset >= 0, length >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return
@@ -327,17 +339,8 @@ final class WebGLBindings {
             } else {
                 byteCount = remaining
             }
-            bytes.withUnsafeBytes { raw in
-                body(UnsafeRawBufferPointer(rebasing: raw[byteStart..<(byteStart + byteCount)]))
-            }
-            return
+            body(UnsafeRawBufferPointer(rebasing: bytes[byteStart..<(byteStart + byteCount)]))
         }
-        let bytes = try js.bufferSourceBytes(value, operation: "WebGL buffer operation")
-        guard srcOffset == 0 && length == 0 else {
-            gl.recordError(WebGLConstants.invalidValue)
-            return
-        }
-        bytes.withUnsafeBytes(body)
     }
 
     // MARK: - Object Extraction Helpers
@@ -435,7 +438,7 @@ final class WebGLBindings {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return nil
             }
-            guard let activeProg = gl.currentProgram?.hostState as? WebGLProgramState,
+            guard let activeProg = gl.currentProgramState,
                 loc.isValid(for: activeProg)
             else {
                 gl.recordError(WebGLConstants.invalidOperation)

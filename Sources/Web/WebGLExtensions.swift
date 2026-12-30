@@ -359,20 +359,27 @@ final class WebGLExtensionRegistry {
     }
 
     private static func extractInt32List(_ value: JSValue, in js: JSContext) throws -> [Int32] {
-        if value.typedArrayKind == .int32, let view = try? js.bufferView(value) {
-            let raw = try view.copiedBytes()
-            let count = raw.count / MemoryLayout<Int32>.stride
-            var out = [Int32](repeating: 0, count: count)
-            if count > 0 {
-                out.withUnsafeMutableBytes { dst in
-                    raw.withUnsafeBytes { src in
-                        if let dstBase = dst.baseAddress, let srcBase = src.baseAddress {
-                            dstBase.copyMemory(from: srcBase, byteCount: count * MemoryLayout<Int32>.stride)
+        if let result = try js.withTypedArrayBytes(
+            value,
+            kind: .int32,
+            operation: "WebGL multi-draw",
+            { raw in
+                let count = raw.count / MemoryLayout<Int32>.stride
+                var out = [Int32](repeating: 0, count: count)
+                if count > 0, let srcBase = raw.baseAddress {
+                    out.withUnsafeMutableBytes { dst in
+                        if let dstBase = dst.baseAddress {
+                            dstBase.copyMemory(
+                                from: srcBase,
+                                byteCount: count * MemoryLayout<Int32>.stride
+                            )
                         }
                     }
                 }
+                return out
             }
-            return out
+        ) {
+            return result
         }
         var items: [Int32] = []
         let ok = try js.forEachIterable(value) { item in
