@@ -7,6 +7,27 @@ import Testing
 
 @Suite("CSS cascade")
 struct StyleSheetTests {
+    @Test func marginAtRulesAreRecognizedOnlyWithinPages() throws {
+        let source = #"""
+            @right-top { color: red }
+            @page {
+              @left-middle { content: "a;b}" }
+              @bottom-middle { color: green }
+              @r\69ght-top { color: blue }
+              margin: 1px
+            }
+            """#
+        let rules = StyleSheet.cssRules(in: source, viewportWidth: 320)
+        let page = try #require(rules.first)
+        #expect(rules.count == 1)
+        #expect(page.kind == .page)
+        #expect(page.children.map(\.selectorText) == ["left-middle", "right-top"])
+        #expect(page.children.first?.cssText == #"@left-middle { content: "a;b}"; }"#)
+        #expect(page.style?.cssText == "margin: 1px;")
+        let parsed = try #require(StyleSheet.cssRule(page.cssText, viewportWidth: 320))
+        #expect(parsed.cssText == page.cssText)
+    }
+
     @Test func mediaSerializationPreservesRangeTokens() throws {
         let rule = try #require(
             StyleSheet.cssRule("@media (width<=600px), (width < = 600px) {}", viewportWidth: 320)

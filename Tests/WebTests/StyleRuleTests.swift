@@ -15,6 +15,57 @@ import Web
         return page.title.components(separatedBy: " | ")
     }
 
+    @Test func pageRulesKeepMarginBoxesInALiveRuleList() async throws {
+        let results = try await run(
+            """
+            <style>
+              @page :first {
+                margin: 2px;
+                @TOP-LEFT { color: red }
+                @unknown { color: blue }
+                color: green;
+              }
+              @page { margin: 0 }
+            </style>
+            <script>
+              const sheet = document.styleSheets[0];
+              const [page, empty] = sheet.cssRules;
+              const log = [page instanceof CSSGroupingRule, page.style.margin, page.style.color];
+              if (page.cssRules?.length) {
+                const list = page.cssRules;
+                const child = list[0];
+                log.push(page.cssRules === list, list.length, empty.cssRules.length,
+                  child instanceof CSSMarginRule, child.type, CSSRule.MARGIN_RULE, child.name,
+                  child.parentRule === page, child.parentStyleSheet === sheet, child.style.color);
+                child.style.color = "blue";
+                page.selectorText = ":left";
+                log.push(page.insertRule("@bottom-right-corner { color: black }", 0),
+                  list[1] === child, list[0].name, page.cssText);
+                for (const [target, text] of [
+                  [page, "p { color: red }"], [page, "@top-right extra {}"],
+                  [page, "@top-center {} @bottom-center {}"], [sheet, "@top-left {}"]
+                ]) {
+                  try { target.insertRule(text); log.push("accepted"); }
+                  catch (e) { log.push(e.name); }
+                }
+                page.deleteRule(1);
+                log.push(list.length, child.parentRule === null, child.parentStyleSheet === null, child.cssText);
+              }
+              document.title = log.join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == [
+                "true", "2px", "green", "true", "1", "0", "true", "9", "9", "top-left", "true", "true",
+                "red", "0", "true", "bottom-right-corner",
+                "@page :left { margin: 2px; color: green; @bottom-right-corner { color: black; } @top-left { color: blue; } }",
+                "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "1", "true", "true",
+                "@top-left { color: blue; }",
+            ]
+        )
+    }
+
     @Test func atRulesHaveTheirInterfaceTypeAndText() async throws {
         let results = try await run(
             """

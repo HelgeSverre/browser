@@ -853,11 +853,20 @@ final class CSSParser {
                 guard let pages = CSSRule.parsePageSelectors(String(prelude.dropFirst(name.count))) else {
                     return nil
                 }
-                return CSSRule(
-                    kind: .page,
-                    selectorText: pages,
-                    style: StyleSheet.inlineStyle(body, in: .page)
-                )
+                var page = CSSRule(kind: .page, selectorText: pages, style: nil)
+                var declarations: [CSSSpecifiedDeclaration] = []
+                for item in CSSComponentScanner.styleBlock(body) {
+                    switch item {
+                    case .declarations(let text):
+                        declarations.append(contentsOf: specifiedDeclarations(text))
+                    case .rule(let prelude, let content):
+                        if let margin = pageMarginRule(prelude, body: content) {
+                            page.children.append(margin)
+                        }
+                    }
+                }
+                page.style = CSSStyleDeclaration(declarations)
+                return page
             case "@media":
                 var rule = CSSRule(kind: .media, selectorText: "", style: nil)
                 rule.mediaQueries = CSSRule.parseMediaQueries(String(prelude.dropFirst(name.count)))
@@ -939,6 +948,25 @@ final class CSSParser {
         var rule = CSSRule(kind: .style, selectorText: serialized, style: nil)
         parseStyleBlock(body, into: &rule, depth: depth + 1, namespaces: namespaces)
         return rule
+    }
+
+    /// CSS Paged Media §5. The only rules allowed inside @page are the sixteen margin boxes.
+    static func pageMarginRule(_ prelude: String, body: Substring) -> CSSRule? {
+        guard prelude.first == "@", let name = cssIdentifier(String(prelude.dropFirst()))?.asciiLowercased
+        else {
+            return nil
+        }
+        switch name {
+        case "top-left-corner", "top-left", "top-center", "top-right", "top-right-corner",
+            "bottom-left-corner", "bottom-left", "bottom-center", "bottom-right", "bottom-right-corner",
+            "left-top", "left-middle", "left-bottom", "right-top", "right-middle", "right-bottom":
+            return CSSRule(
+                kind: .margin,
+                selectorText: name,
+                style: CSSStyleDeclaration(specifiedDeclarations(body))
+            )
+        default: return nil
+        }
     }
 
     private static func parseStyleBlock(

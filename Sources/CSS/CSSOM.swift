@@ -19,7 +19,8 @@ package func canonicalCSSProperty(_ property: String) -> String {
 /// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
-        case style, `import`, media, container, fontFace, fontFeatureValues, counterStyle, page, keyframes,
+        case style, `import`, media, container, fontFace, fontFeatureValues, counterStyle, page, margin,
+            keyframes,
             keyframe,
             supports, nestedDeclarations, layerBlock, layerStatement, property, scope, namespace,
             startingStyle, positionTry
@@ -34,6 +35,7 @@ package struct CSSRule: Sendable {
             case .page: 6
             case .keyframes: 7
             case .keyframe: 8
+            case .margin: 9
             case .namespace: 10
             case .supports: 12
             case .container, .fontFeatureValues, .counterStyle, .nestedDeclarations, .layerBlock,
@@ -134,6 +136,7 @@ package struct CSSRule: Sendable {
         case .startingStyle: prelude = "@starting-style"
         case .positionTry: prelude = "@position-try " + selectorText
         case .page: prelude = selectorText.isEmpty ? "@page" : "@page " + selectorText
+        case .margin: prelude = "@" + selectorText
         case .fontFace: prelude = "@font-face"
         default: prelude = selectorText
         }
@@ -145,6 +148,7 @@ package struct CSSRule: Sendable {
         }
         var parts = text.isEmpty ? [] : [text]
         parts.append(contentsOf: children.lazy.map(\.cssText).filter { !$0.isEmpty })
+        if kind == .page { return prelude + " { " + parts.joined(separator: " ") + " }" }
         let body = parts.joined(separator: "\n").replacingOccurrences(of: "\n", with: "\n  ")
         return prelude + " {\n  " + body + "\n}"
     }

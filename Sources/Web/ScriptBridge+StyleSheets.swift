@@ -20,6 +20,7 @@ struct RuleInterfaces {
     private let fontFeatureValuesMap: JSObject
     private let counterStyle: JSObject
     private let page: JSObject
+    private let margin: JSObject
     private let supports: JSObject
     private let layerBlock: JSObject
     private let layerStatement: JSObject
@@ -45,6 +46,7 @@ struct RuleInterfaces {
                 ("PAGE_RULE", .number(6)),
                 ("KEYFRAMES_RULE", .number(7)),
                 ("KEYFRAME_RULE", .number(8)),
+                ("MARGIN_RULE", .number(9)),
                 ("NAMESPACE_RULE", .number(10)),
                 ("SUPPORTS_RULE", .number(12)),
             ])
@@ -93,7 +95,7 @@ struct RuleInterfaces {
             mapPrototype: fontFeatureValuesMap
         )
         counterStyle = Self.installCounterStyleRule(in: context, rule: rule)
-        page = context.makeLazyHostInterface("CSSPageRule", inheriting: rule) { interface in
+        page = context.makeLazyHostInterface("CSSPageRule", inheriting: group) { interface in
             interface.accessor(
                 "selectorText",
                 get: { .string(try RuleBinding.from($0, kind: .page).rule.selectorText) },
@@ -106,6 +108,12 @@ struct RuleInterfaces {
                 }
             )
             bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .page).declarations }
+        }
+        margin = context.makeLazyHostInterface("CSSMarginRule", inheriting: rule) { interface in
+            interface.getter("name") {
+                .string(try RuleBinding.from($0, kind: .margin).rule.selectorText)
+            }
+            bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .margin).declarations }
         }
         layerBlock = context.makeLazyHostInterface("CSSLayerBlockRule", inheriting: group) { interface in
             interface.getter("name") {
@@ -170,6 +178,7 @@ struct RuleInterfaces {
         case "CSSFontFeatureValuesRule": fontFeatureValues
         case "CSSCounterStyleRule": counterStyle
         case "CSSPageRule": page
+        case "CSSMarginRule": margin
         case "CSSLayerBlockRule": layerBlock
         case "CSSScopeRule": scope
         case "CSSStartingStyleRule": startingStyle
@@ -659,6 +668,7 @@ struct RuleInterfaces {
         case .fontFeatureValues: fontFeatureValues
         case .counterStyle: counterStyle
         case .page: page
+        case .margin: margin
         case .supports: supports
         case .layerBlock: layerBlock
         case .layerStatement: layerStatement
@@ -1569,7 +1579,8 @@ extension ScriptBridge {
                 viewportWidth: viewportWidth,
                 nestingDepth: collection.depth,
                 namespaces: namespaces,
-                inScope: collection.parent?.kind == .scope
+                inScope: collection.parent?.kind == .scope,
+                inPage: collection.parent?.kind == .page
             )
         else {
             throw JSHostException("SyntaxError", "Expected a single CSS rule")
@@ -1593,7 +1604,7 @@ extension ScriptBridge {
         let binding = RuleBinding(rule, list: list, imported: imported)
         let object = context.makeHostObject(prototype: ruleInterfaces.prototype(for: rule.kind))
         object.hostState = binding
-        if rule.kind == .style || rule.kind.isGroup {
+        if rule.kind == .style || rule.kind == .page || rule.kind.isGroup {
             installRules(rule.children, on: object, parent: binding) {
                 binding.rule.children = $0
             }

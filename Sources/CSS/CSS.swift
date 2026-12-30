@@ -596,9 +596,15 @@ public struct StyleSheet: Sendable {
         viewportWidth: Double,
         nestingDepth: Int = 0,
         namespaces: NamespaceMap = NamespaceMap(),
-        inScope: Bool = false
+        inScope: Bool = false,
+        inPage: Bool = false
     ) -> CSSRule? {
         let source = CSSComponentScanner.strippingComments(text).trimmingASCIIWhitespace()
+        if inPage {
+            let items = CSSComponentScanner.styleBlock(source)
+            guard items.count == 1, case .rule(let prelude, let body) = items.first else { return nil }
+            return CSSParser.pageMarginRule(prelude, body: body)
+        }
         let boundary = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex)
         let statement = source[..<(boundary ?? source.endIndex)]
         if statement.prefix(7).lowercased() == "@import" {

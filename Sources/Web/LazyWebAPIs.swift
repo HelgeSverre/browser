@@ -392,6 +392,7 @@ enum LazyWebAPIs {
         "CSSFontFeatureValuesRule",
         "CSSCounterStyleRule",
         "CSSPageRule",
+        "CSSMarginRule",
         "CSSLayerBlockRule",
         "CSSScopeRule",
         "CSSStartingStyleRule",
