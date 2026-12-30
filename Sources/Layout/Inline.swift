@@ -961,6 +961,7 @@ private struct InlineLineAccumulator {
     private var decorationSpans: [ObjectIdentifier: (start: Double, end: Double)] = [:]
     /// The relative offset of the last decorated text. Lines do not continue at another offset.
     private var decorationOffset = CGPoint.zero
+    private var previousAnnotationDescent = 0.0
     /// Pre-measured atomic ruby pairs keyed by their placeholder `Box` identity.
     private var rubyPairs: [ObjectIdentifier: RubyPairLayout] = [:]
 
@@ -2644,13 +2645,16 @@ private struct InlineLineAccumulator {
 
     /// Resolve every box once in its nearest aligned subtree. A top or bottom
     /// alignment starts a separate subtree whose whole bounds meet the line edge.
-    private func alignLine() -> (
+    private mutating func alignLine() -> (
         positions: [ObjectIdentifier: InlinePosition], height: Double, baseline: Double
     ) {
         let root = AlignedSubtree(.baseline)
         let rootBox = (isFirstLine ? firstLineContainer : nil) ?? container
         let strut = rootBox.fontMetrics.baseline(lineHeight: rootBox.lineHeight)
         root.include(top: -strut, height: rootBox.lineHeight)
+        var contentBottom = root.bottom
+        var annotationBottom = root.bottom
+        var contentTop = Double.infinity
         var edges: [AlignedSubtree] = []
         var positions: [ObjectIdentifier: InlinePosition] = [:]
 
@@ -2701,9 +2705,25 @@ private struct InlineLineAccumulator {
             // Keep the base aligned with its siblings. Only the part of the
             // annotation outside the available leading needs extra line space.
             var extraAscent = 0.0
-            if atomic, let pair = rubyPairs[id], pair.extraAscent > 0 {
-                let leading = max(0, rootBox.lineHeight - strut - rootBox.fontMetrics.descent)
-                extraAscent = max(0, pair.extraAscent - (isFirstLine ? spaceAbove : leading))
+            if !rubyPairs.isEmpty {
+                let pair = atomic ? rubyPairs[id] : nil
+                if let pair, pair.extraAscent > 0 {
+                    let leading =
+                        previousAnnotationDescent > 0
+                        ? 0 : max(0, rootBox.lineHeight - strut - rootBox.fontMetrics.descent)
+                    extraAscent = max(0, pair.extraAscent - (isFirstLine ? spaceAbove : leading))
+                }
+                let descent = pair?.extraDescent ?? 0
+                if descent > 0 { annotationBottom = max(annotationBottom, top + height) }
+                contentBottom = max(contentBottom, top + height - descent)
+                if previousAnnotationDescent > 0 {
+                    if (atomic && pair == nil) || pair?.overTracks.isEmpty == false {
+                        contentTop = min(contentTop, top - extraAscent)
+                    } else {
+                        let em = RubyLayout.EmBox(pair?.ruby ?? box)
+                        contentTop = min(contentTop, top + baseline - em.above)
+                    }
+                }
             }
             group.include(top: top - extraAscent, height: height + extraAscent)
             let position = InlinePosition(group: group, top: top, baseline: top + baseline)
@@ -2756,6 +2776,15 @@ private struct InlineLineAccumulator {
         for edge in edges {
             height = max(height, edge.height)
             if edge.alignment == .bottom { above = max(above, edge.height - root.bottom) }
+        }
+        // A lower track can share space with the following line's top
+        // leading. Without a next line it keeps its full height. Floats
+        // and clamps have already committed to a particular line position.
+        if edges.isEmpty, floats == nil, clamp == nil {
+            cursor -= min(previousAnnotationDescent, max(0, above + contentTop))
+            previousAnnotationDescent = max(0, annotationBottom - contentBottom)
+        } else {
+            previousAnnotationDescent = 0
         }
         root.offset = cursor + above
         for edge in edges {
