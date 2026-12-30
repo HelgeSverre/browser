@@ -3068,4 +3068,126 @@ struct DeclarationTests {
             #expect(!StyleSheet.supports("text-emphasis-skip: \(invalid)"), "text-emphasis-skip: \(invalid)")
         }
     }
+
+    @Test(
+        "oklch and oklab fast path matches ColorArguments across units, relative colors, none, and invalid syntax"
+    )
+    func oklchAndOklabFastPathParity() throws {
+        let parser = ColorParser.standalone
+
+        func expectParsedClose(
+            _ actual: ParsedColor,
+            _ expected: ParsedColor,
+            tolerance: Double = 1e-12,
+            _ label: String
+        ) {
+            #expect(actual.space == expected.space, "\(label): space")
+            #expect(actual.missing == expected.missing, "\(label): missing")
+            #expect(abs(actual.components.x - expected.components.x) <= tolerance, "\(label): c0")
+            #expect(abs(actual.components.y - expected.components.y) <= tolerance, "\(label): c1")
+            #expect(abs(actual.components.z - expected.components.z) <= tolerance, "\(label): c2")
+            #expect(abs(actual.alpha - expected.alpha) <= tolerance, "\(label): alpha")
+        }
+
+        // Plain oklch numbers, percentages, angle units, compact slashes, and clamping.
+        let plainLCH = try #require(parser.parsedColor("oklch(0.623 0.214 259.815)"))
+        expectParsedClose(
+            plainLCH,
+            ParsedColor(space: .oklch, components: SIMD3(0.623, 0.214, 259.815), alpha: 1, missing: 0),
+            "plain oklch"
+        )
+        let pctLCH = try #require(parser.parsedColor("oklch(50% 50% 180deg / 25%)"))
+        expectParsedClose(
+            pctLCH,
+            ParsedColor(space: .oklch, components: SIMD3(0.5, 0.2, 180), alpha: 0.25, missing: 0),
+            "percent oklch"
+        )
+        let radLCH = try #require(parser.parsedColor("oklch(0.7 0.1 3.141592653589793rad/0.5)"))
+        expectParsedClose(
+            radLCH,
+            ParsedColor(space: .oklch, components: SIMD3(0.7, 0.1, 180), alpha: 0.5, missing: 0),
+            tolerance: 1e-9,
+            "rad oklch without space before slash"
+        )
+        let gradLCH = try #require(parser.parsedColor("oklch(0.7 0.1 200grad / 0.8)"))
+        expectParsedClose(
+            gradLCH,
+            ParsedColor(space: .oklch, components: SIMD3(0.7, 0.1, 180), alpha: 0.8, missing: 0),
+            "grad oklch"
+        )
+        let turnLCH = try #require(parser.parsedColor("oklch(0.7 0.1 0.5turn)"))
+        expectParsedClose(
+            turnLCH,
+            ParsedColor(space: .oklch, components: SIMD3(0.7, 0.1, 180), alpha: 1, missing: 0),
+            "turn oklch"
+        )
+        let clampedLCH = try #require(parser.parsedColor("oklch(1.5 -0.2 -30 / 2.5)"))
+        expectParsedClose(
+            clampedLCH,
+            ParsedColor(space: .oklch, components: SIMD3(1, 0, 330), alpha: 1, missing: 0),
+            "clamped negative oklch"
+        )
+        let sciLCH = try #require(parser.parsedColor("oklch(5e-1 1.5e-1 1.8e2 / 5e-1)"))
+        expectParsedClose(
+            sciLCH,
+            ParsedColor(space: .oklch, components: SIMD3(0.5, 0.15, 180), alpha: 0.5, missing: 0),
+            "scientific notation oklch"
+        )
+        let longFractionLCH = try #require(parser.parsedColor("oklch(0.5000000000000001 0.1 120)"))
+        #expect(abs(longFractionLCH.components.x - 0.5) < 1e-12)
+
+        // Plain oklab numbers, percentages, unclamped a/b, and compact slashes.
+        let plainLab = try #require(parser.parsedColor("oklab(0.5 0.1 -0.1)"))
+        expectParsedClose(
+            plainLab,
+            ParsedColor(space: .oklab, components: SIMD3(0.5, 0.1, -0.1), alpha: 1, missing: 0),
+            "plain oklab"
+        )
+        let pctLab = try #require(parser.parsedColor("oklab(150% -150% 150%/-20%)"))
+        expectParsedClose(
+            pctLab,
+            ParsedColor(space: .oklab, components: SIMD3(1, -0.6, 0.6), alpha: 0, missing: 0),
+            "percent oklab unclamped a/b"
+        )
+
+        // Fallback cases: relative `from`, `none`, and `calc()`.
+        let relLCH = try #require(parser.parsedColor("oklch(from #007ac2 calc(l + 0.1) c h / 0.75)"))
+        #expect(relLCH.space == .oklch && abs(relLCH.alpha - 0.75) < 1e-6)
+        let relLab = try #require(parser.parsedColor("oklab(from #007ac2 l a b / 50%)"))
+        #expect(relLab.space == .oklab && abs(relLab.alpha - 0.5) < 1e-6)
+        let noneLCH = try #require(parser.parsedColor("oklch(0.5 none 120 / none)"))
+        #expect(noneLCH.missing == ((1 << 1) | (1 << 3)) && noneLCH.components.y == 0 && noneLCH.alpha == 0)
+        let noneLab = try #require(parser.parsedColor("oklab(none 0.1 -0.1)"))
+        #expect(noneLab.missing == (1 << 0) && noneLab.components.x == 0)
+        let calcLCH = try #require(parser.parsedColor("oklch(calc(0.2 + 0.3) 0.1 calc(90deg + 30deg))"))
+        expectParsedClose(
+            calcLCH,
+            ParsedColor(space: .oklch, components: SIMD3(0.5, 0.1, 120), alpha: 1, missing: 0),
+            "calc oklch"
+        )
+
+        // Invalid syntax must return nil in both spaces.
+        for invalid in [
+            "oklch()",
+            "oklch(0.5 0.2)",
+            "oklch(0.5, 0.2, 120)",
+            "oklch(0.5 0.2 50%)",
+            "oklch(0.5 0.2 120px)",
+            "oklch(0.5 0.2 120 0.5)",
+            "oklch(0.5 0.2 120 /)",
+            "oklch(0.5 0.2 120 / 0.5 / 0.5)",
+            "oklch(0.5/0.2 120)",
+            "oklch(1. 0.2 120)",
+            "oklch(0.5 0.2 120 extra)",
+            "oklab()",
+            "oklab(0.5 0.1)",
+            "oklab(0.5, 0.1, -0.1)",
+            "oklab(0.5 0.1 -0.1 0.5)",
+            "oklab(0.5 0.1 -0.1deg)",
+            "oklab(0.5 0.1 -0.1 /)",
+            "oklab(0.5 0.1 -0.1 / 0.5 extra)",
+        ] {
+            #expect(parseColor(invalid) == nil, "Expected invalid: \(invalid)")
+        }
+    }
 }

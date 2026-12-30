@@ -56,7 +56,7 @@ package func parseColorStop(_ source: String, currentColor: SIMD4<Float>) -> (
 
 /// Whether the text is a color, also one that needs an element.
 func isCSSColor(_ source: String) -> Bool {
-    ColorParser.standalone.color(source.trimmingCharacters(in: .cssWhitespace).lowercased()) != nil
+    ColorParser.standalone.parsedColor(source.trimmingCSSWhitespace().asciiLowercased) != nil
 }
 
 /// CSS Color 4 legacy color spaces include both absolute rgb()/hsl()
@@ -104,34 +104,38 @@ struct ColorParser {
     }
 
     func parsedColor(_ input: String) -> ParsedColor? {
+        let utf8 = input.utf8
+        if let open = utf8.firstIndex(of: 0x28 /* ( */) {
+            guard utf8.last == 0x29 /* ) */ else { return nil }
+            let function = input[..<open]
+            let bodySlice = input[utf8.index(after: open)..<utf8.index(before: utf8.endIndex)]
+            switch function {
+            case "oklch": return oklchParsed(bodySlice)
+            case "oklab": return oklabParsed(bodySlice)
+            case "rgb", "rgba": return rgbParsed(String(bodySlice))
+            case "hsl", "hsla": return hslParsed(String(bodySlice))
+            case "hwb": return hwbParsed(String(bodySlice))
+            case "lab": return labParsed(String(bodySlice))
+            case "lch": return lchParsed(String(bodySlice))
+            case "color": return colorFunctionParsed(String(bodySlice))
+            case "color-mix" where NativeStackLimit().hasSpace: return parsedMix(String(bodySlice))
+            case "contrast-color" where NativeStackLimit().hasSpace:
+                return contrastColor(String(bodySlice)).map { ParsedColor(encodedSRGB: $0) }
+            case "light-dark" where NativeStackLimit().hasSpace:
+                return lightDarkParsed(String(bodySlice))
+            default: return nil
+            }
+        }
+        if utf8.first == 0x23 /* # */ {
+            return parseHexColor(utf8.dropFirst()).map { ParsedColor(encodedSRGB: $0) }
+        }
         if input == "currentcolor" { return currentColor }
         if input == "transparent" { return .zero }
-        if input.utf8.first == 0x23 {
-            return parseHexColor(input.utf8.dropFirst()).map { ParsedColor(encodedSRGB: $0) }
-        }
         if let rgb = CSSNamedColors.rgb[input] { return ParsedColor(encodedSRGB: CSS.color(rgb)) }
         if let system = CSSSystemColor(rawValue: input) {
             return ParsedColor(encodedSRGB: system.rgba(isDark: isDark ?? false))
         }
-
-        guard let open = input.firstIndex(of: "("), input.last == ")" else { return nil }
-        let function = String(input[..<open])
-        let body = String(input[input.index(after: open)..<input.index(before: input.endIndex)])
-        switch function {
-        case "rgb", "rgba": return rgbParsed(body)
-        case "hsl", "hsla": return hslParsed(body)
-        case "hwb": return hwbParsed(body)
-        case "lab": return labParsed(body)
-        case "lch": return lchParsed(body)
-        case "oklab": return oklabParsed(body)
-        case "oklch": return oklchParsed(body)
-        case "color": return colorFunctionParsed(body)
-        case "color-mix" where NativeStackLimit().hasSpace: return parsedMix(body)
-        case "contrast-color" where NativeStackLimit().hasSpace:
-            return contrastColor(body).map { ParsedColor(encodedSRGB: $0) }
-        case "light-dark" where NativeStackLimit().hasSpace: return lightDarkParsed(body)
-        default: return nil
-        }
+        return nil
     }
 
     /// CSS Color 5 §7. Selects white or black with higher WCAG 2.1 contrast.
