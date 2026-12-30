@@ -120,7 +120,7 @@ extension Engine {
                 finishLine(isForced: true)
             } else if item.isWordBreakOpportunity {
                 if constraint == .minContent { finishLine() }
-            } else if item.node.tag == "ruby", floatSide(of: item) == nil {
+            } else if item.displayKind == .ruby, floatSide(of: item) == nil {
                 for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
                     if constraint == .minContent { finishLine() }
                     append(pair.width)

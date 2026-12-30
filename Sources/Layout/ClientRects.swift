@@ -253,7 +253,9 @@ extension Box {
             let layout = border.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
             if box.node.isElement, !box.displayKind.isContents {
                 let id = ObjectIdentifier(box.node)
-                let fragments = box.isInlineContainer ? lines[id] : nil
+                let usesFragments =
+                    box.isInlineContainer || box.displayKind == .ruby || box.displayKind == .rubyText
+                let fragments = usesFragments ? lines[id] : nil
                 if let fragments {
                     var client = ClientBox()
                     client.append(fragments.rects, transform: boxTransform)

@@ -27,7 +27,7 @@ extension ComputedStyle {
 extension Box {
     /// Whether a block container lays this in-flow child out as a block, not as inline content.
     fileprivate var isBlockLevelInFlow: Bool {
-        !(isInlineContainer || displayKind == .inline || displayKind.isInlinePrefixed
+        !(displayKind.isInlineLevel
             || node.tag == "#text" || isWordBreakOpportunity)
     }
 

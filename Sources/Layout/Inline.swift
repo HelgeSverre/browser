@@ -385,7 +385,7 @@ extension Engine {
                         clear: clearMode(of: item, isRTL: container.directionKind.isRTL)
                     )
                     collapsingSpace = true
-                } else if item.node.tag == "ruby" {
+                } else if item.displayKind == .ruby {
                     for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
                         let breakBefore = output.allowsBreak(before: nil, in: context)
                         output.addRubyPair(pair, breakBefore: breakBefore, context: context)
@@ -2230,11 +2230,18 @@ private struct InlineLineAccumulator {
                     if !openGroups.isEmpty || context?.groups.isEmpty == false {
                         transition(to: context?.groups ?? [])
                     }
-                    let owner = cachedInteractionOwner(for: rubyPair.ruby.node)
-                    if let owner {
-                        let frame = box.frame.offsetBy(dx: offset.x, dy: offset.y)
-                        container.interactionFragments.append((frame, owner))
-                    }
+                    // The base and each annotation occupy distinct inline fragments.
+                    // The base's client rect excludes the extra line space for annotation tracks.
+                    let owner = rubyPair.ruby.node
+                    container.decoratedInlines.insert(ObjectIdentifier(owner))
+                    let metrics = rubyPair.ruby.fontMetrics
+                    let base = CGRect(
+                        x: x + offset.x,
+                        y: outerTop + offset.y + rubyPair.baseline - metrics.ascent,
+                        width: rubyPair.width,
+                        height: metrics.ascent + metrics.descent
+                    )
+                    container.interactionFragments.append((base, owner))
                     for slot in rubyPair.baseSlots {
                         paintRubyRuns(
                             slot.runs,
@@ -2249,14 +2256,27 @@ private struct InlineLineAccumulator {
                     separator = .block
                     for track in rubyPair.annotationTracks {
                         for slot in track.slots {
+                            let annotation = slot.runs.first?.annotation
+                            let baseline = outerTop + track.baseline + offset.y
+                            let start = x + offset.x + slot.xOffset
+                            if let annotation {
+                                let metrics = annotation.fontMetrics
+                                let rect = CGRect(
+                                    x: start,
+                                    y: baseline - metrics.ascent,
+                                    width: slot.slotWidth,
+                                    height: metrics.ascent + metrics.descent
+                                )
+                                container.interactionFragments.append((rect, annotation.node))
+                            }
                             paintRubyRuns(
                                 slot.runs,
                                 totalWidth: slot.slotWidth,
                                 runsWidth: slot.runsWidth,
                                 align: slot.align,
-                                startX: x + offset.x + slot.xOffset,
-                                baseline: outerTop + track.baseline + offset.y,
-                                owner: owner
+                                startX: start,
+                                baseline: baseline,
+                                owner: annotation?.node ?? owner
                             )
                             separator = .block
                         }

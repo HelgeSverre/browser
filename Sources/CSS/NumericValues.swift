@@ -1198,7 +1198,7 @@ package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double?
 
 extension CSSPropertyValue {
     private static let singleDisplayKeywords: Set<String> = [
-        "none", "contents",
+        "none", "contents", "ruby", "ruby-text",
         "inline-block", "inline-table", "inline-flex", "inline-grid",
         "-webkit-box", "-webkit-inline-box",
         "table-row-group", "table-header-group", "table-footer-group",
@@ -1226,7 +1226,7 @@ extension CSSPropertyValue {
             case "block", "inline":
                 guard outside == nil else { return nil }
                 outside = token
-            case "flow", "flow-root", "table", "flex", "grid":
+            case "flow", "flow-root", "table", "flex", "grid", "ruby":
                 guard inside == nil else { return nil }
                 inside = token
             case "list-item":
@@ -1257,6 +1257,7 @@ extension CSSPropertyValue {
         case ("inline", "grid"): return "inline-grid"
         case ("block", "table"): return "table"
         case ("inline", "table"): return "inline-table"
+        case ("inline", "ruby"): return "ruby"
         default: return nil
         }
     }

@@ -1759,6 +1759,10 @@ struct DeclarationTests {
             ("table block", "table"),
             ("inline table", "inline-table"),
             ("table inline", "inline-table"),
+            ("ruby", "ruby"),
+            ("ruby-text", "ruby-text"),
+            ("inline ruby", "ruby"),
+            ("RUBY INLINE", "ruby"),
             ("list-item", "list-item"),
             ("block list-item", "list-item"),
             ("list-item flow block", "list-item"),
@@ -1784,6 +1788,7 @@ struct DeclarationTests {
             "inline-block flex", "block inline-flex", "inline-flex list-item",
             "flex list-item", "grid list-item", "table list-item",
             "none block", "contents inline", "table-row block", "block none",
+            "ruby flex", "inline ruby-text", "ruby list-item", "ruby-annotation",
             "list-item list-item", "block flow list-item flex", "bogus",
         ] {
             #expect(StyleSheet.propertyValue(invalid, for: "display") == nil, "\(invalid)")

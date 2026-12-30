@@ -97,7 +97,7 @@ extension Engine {
     /// Unlike in `display: flex`, adjoining inline children form one anonymous item.
     func wrapInlineChildren(of box: Box) {
         func isInline(_ child: Box) -> Bool {
-            child.node.tag == "#text" || child.displayKind == .inline || child.displayKind.isInlinePrefixed
+            child.node.tag == "#text" || child.displayKind.isInlineLevel
         }
         var result: [Box] = []
         var run: [Box] = []

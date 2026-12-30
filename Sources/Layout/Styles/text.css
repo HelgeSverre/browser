@@ -117,7 +117,12 @@ rp {
     display: none;
 }
 
+ruby {
+    display: ruby;
+}
+
 rt {
+    display: ruby-text;
     font-size: 50%;
     line-height: 1;
 }

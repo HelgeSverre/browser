@@ -561,7 +561,7 @@ final class PaintPass {
                         paintChild(child, in: frame, bandChecked: bandChecked)
                     } else if engine.floatSide(of: child) != nil {
                         layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                    } else if child.displayKind == .inline || child.displayKind.isInlinePrefixed {
+                    } else if child.displayKind.isInlineLevel {
                         layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
                     } else if child.displayKind != .block || child.clipsContents || child.hasTransformEffect
                         || child.isReplaced && child.hasBorderRadius
