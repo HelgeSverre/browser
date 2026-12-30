@@ -3113,37 +3113,106 @@ struct ResourceLoadingTests {
         closing.close()
     }
 
-    @Test("Parser async scripts do not block DOMContentLoaded and still finish before window load")
-    func parserAsyncScriptsDoNotBlockDOMContentLoaded() async throws {
-        let session = moduleSession()
-        let page = Page(
-            html: """
-                <title></title>
-                <script>
-                  const events = [];
-                  window.record = label => { events.push(label); document.title = events.join(','); };
-                  document.addEventListener('DOMContentLoaded', () => record('dcl'));
-                  window.addEventListener('load', () => record('load'));
-                </script>
-                <script async src="/logs.js" onload="record('classic-load')"></script>
-                <script type="module" async src="/entry.js" onload="record('mod-load')"></script>
-                <script defer src="/logs.js" onload="record('defer-load')"></script>
-                """,
-            url: URL(string: "https://example.test/")!
-        )
-        defer { page.close() }
-        try await page.prepare(session: session)
-        let events = page.title.split(separator: ",").map(String.init)
-        let dcl = try #require(events.firstIndex(of: "dcl"))
-        let deferLoad = try #require(events.firstIndex(of: "defer-load"))
-        let classicLoad = try #require(events.firstIndex(of: "classic-load"))
-        let modLoad = try #require(events.firstIndex(of: "mod-load"))
-        let windowLoad = try #require(events.firstIndex(of: "load"))
-        #expect(deferLoad < dcl)
-        #expect(dcl < classicLoad)
-        #expect(dcl < modLoad)
-        #expect(classicLoad < windowLoad)
-        #expect(modLoad < windowLoad)
+    @Test(
+        "Ready async scripts can run before deferred scripts while load waits for the rest",
+        arguments: ["", "type=module"]
+    )
+    func parserAsyncScriptsDoNotBlockDOMContentLoaded(attributes: String) async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
+        configuration.httpMaximumConnectionsPerHost = 3
+        let session = BrowserSession(configuration: configuration)
+        let url = URL(string: "https://example.test/")!
+        let domReady = Mutex(false)
+        let task = Task {
+            let page = Page(
+                html: """
+                    <title></title>
+                    <script>
+                      document.addEventListener('DOMContentLoaded', () => document.title += 'D');
+                      window.addEventListener('load', () => document.title += 'L');
+                    </script>
+                    <script async src="/slow.js" onload="document.title += 's'"></script>
+                    <script async \(attributes) src="/fast.js" onload="document.title += 'f'"></script>
+                    <script defer src="/deferred.js" onload="document.title += 'a'"></script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            try await page.prepare(
+                session: session,
+                progress: { progress in
+                    if progress == .domReady { domReady.withLock { $0 = true } }
+                }
+            )
+            return page.title
+        }
+        defer { task.cancel() }
+        try await ResourceWindowProtocol.waitForRequests(3)
+        let requests = ResourceWindowProtocol.pending.withLock { $0 }
+        try #require(requests.first { $0.path == "/fast.js" })
+            .finish(source: "document.title += 'F'; document.cookie = 'phase=ready'")
+        let deadline = ContinuousClock.now + eventWaitLimit
+        while await session.documentCookie(for: url) != "phase=ready", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(await session.documentCookie(for: url) == "phase=ready")
+        try #require(requests.first { $0.path == "/deferred.js" }).finish(source: "document.title += 'A'")
+        try await waitUntil { domReady.withLock { $0 } }
+        try #require(domReady.withLock { $0 })
+        try #require(requests.first { $0.path == "/slow.js" }).finish(source: "document.title += 'S'")
+        #expect(try await task.value == "FfAaDSsL")
+    }
+
+    @Test("An async module with a pending import leaves deferred scripts free to run")
+    func parserAsyncModuleWaitsForImports() async throws {
+        ResourceWindowProtocol.reset()
+        let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
+        let task = Task {
+            let page = Page(
+                html: """
+                    <title></title>
+                    <script>document.addEventListener('DOMContentLoaded', () => document.title += 'D')</script>
+                    <script type=module async>import '/held.js'; document.title += 'M'</script>
+                    <script defer src="/deferred.js"></script>
+                    """,
+                url: URL(string: "https://example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            return page.title
+        }
+        defer { task.cancel() }
+        func finish(_ path: String, _ letter: String) async throws {
+            try await waitUntil {
+                ResourceWindowProtocol.pending.withLock { $0.contains { $0.path == path } }
+            }
+            try #require(ResourceWindowProtocol.pending.withLock { $0.first { $0.path == path } })
+                .finish(source: "document.title += '\(letter)'")
+        }
+        try await finish("/deferred.js", "A")
+        try await finish("/held.js", "I")
+        #expect(try await task.value == "ADIM")
+    }
+
+    @Test("Cancelling a deferred wait releases both async and deferred downloads")
+    func cancelParserScriptDownloads() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
+        let session = BrowserSession(configuration: configuration)
+        let task = Task {
+            let page = Page(
+                html: "<script async src='/async.js'></script><script defer src='/defer.js'></script>",
+                url: URL(string: "https://example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+        }
+        defer { task.cancel() }
+        try await ResourceWindowProtocol.waitForRequests(2)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        try await ResourceWindowProtocol.waitForRequests(0)
     }
 
     @Test("Speculatively preparsed modules honor document import maps and report syntax errors")
