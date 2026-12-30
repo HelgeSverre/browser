@@ -995,25 +995,30 @@ final class JSRealm {
             var brokeAny = false
             if scopes.hasRecentEntries {
                 sweepingClosureCycles = true
-                let heap = JSThreadHeap.unretained.takeUnretainedValue()
-                scopes.snapshotRecent(into: &sweepScopeBuffer)
+                scopes.snapshotRecent(
+                    where: { $0.canFormIsolatedClosureCycle },
+                    into: &sweepScopeBuffer
+                )
                 let count = sweepScopeBuffer.count
-                for index in 0..<count {
-                    let scopeRef = sweepScopeBuffer[index]
-                    if allowsObjectPooling,
-                        scopeRef._withUnsafeGuaranteedRef({
-                            $0.tryBreakIsolatedClosureCycle(in: self, heap: heap, callerRetains: 1)
-                        })
-                    {
-                        brokeAny = true
+                if count > 0 {
+                    let heap = JSThreadHeap.unretained.takeUnretainedValue()
+                    for index in 0..<count {
+                        let scopeRef = sweepScopeBuffer[index]
+                        if allowsObjectPooling,
+                            scopeRef._withUnsafeGuaranteedRef({
+                                $0.tryBreakIsolatedClosureCycle(in: self, heap: heap, callerRetains: 1)
+                            })
+                        {
+                            brokeAny = true
+                        }
+                        scopeRef.release()
                     }
-                    scopeRef.release()
-                }
-                sweepScopeBuffer.removeAll(keepingCapacity: true)
-                if brokeAny {
-                    heap.drainIfNeeded()
-                    droppedObjects += objects.dropRecent()
-                    droppedScopes += scopes.dropRecent()
+                    sweepScopeBuffer.removeAll(keepingCapacity: true)
+                    if brokeAny {
+                        heap.drainIfNeeded()
+                        droppedObjects += objects.dropRecent()
+                        droppedScopes += scopes.dropRecent()
+                    }
                 }
                 sweepingClosureCycles = false
             }

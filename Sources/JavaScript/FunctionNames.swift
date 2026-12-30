@@ -16,17 +16,23 @@ struct JSLocalNameTable {
         var id: JSNameID = 0
     }
 
-    private var slots: [Slot] = []
-    private var slotCount = 0
-    /// Indexed by `JSNameID`. `state == 0` marks a long/non-ASCII entry stored in `longByID`.
+    private var slots: [Slot]
+    private var slotCount = 1
+    /// Indexed by `JSNameID`. `state == 0` marks a long/non-ASCII entry whose index into `longStrings`
+    /// is stored in `word0`.
     private var packedByID: [PackedASCII] = []
     private var longIDs: [JSString: JSNameID] = [:]
-    private var longByID: [JSNameID: JSString] = [:]
+    private var longStrings: [JSString] = []
 
     init() {
+        var initialSlots = [Slot](repeating: Slot(), count: 16)
+        initialSlots[Self.argumentsPacked.hash & 15] = Slot(
+            packed: Self.argumentsPacked,
+            id: Self.argumentsID
+        )
+        slots = initialSlots
         packedByID.reserveCapacity(16)
         packedByID.append(Self.argumentsPacked)
-        insertSlot(Self.argumentsPacked, id: Self.argumentsID)
     }
 
     var count: Int { packedByID.count }
@@ -41,7 +47,7 @@ struct JSLocalNameTable {
     func string(of id: JSNameID) -> JSString {
         let packed = packedByID[Int(id)]
         if packed.state != 0 { return JSString.unpackPackedASCII(packed) }
-        return longByID[id]!
+        return longStrings[Int(packed.word0)]
     }
 
     @inline(__always)
@@ -78,27 +84,48 @@ struct JSLocalNameTable {
     mutating func intern(packed: PackedASCII) -> JSNameID {
         var key = packed
         key.state = 1
-        if let existing = findSlot(key) { return existing }
+        let capacity = slots.count
+        let mask = capacity - 1
+        let hash = key.hash
+        var index = hash & mask
+        while true {
+            let slot = slots[index]
+            if slot.packed.state == 0 { break }
+            if slot.packed.length == key.length, slot.packed.word0 == key.word0,
+                slot.packed.word1 == key.word1
+            {
+                return slot.id
+            }
+            index = (index + 1) & mask
+        }
         let id = JSNameID(packedByID.count)
         packedByID.append(key)
-        insertSlot(key, id: id)
+        if (slotCount + 1) * 4 > capacity * 3 {
+            rehash(to: capacity << 1)
+            let newMask = slots.count - 1
+            index = hash & newMask
+            while slots[index].packed.state != 0 { index = (index + 1) & newMask }
+        }
+        slots[index] = Slot(packed: key, id: id)
+        slotCount += 1
         return id
     }
 
     mutating func intern(long text: JSString) -> JSNameID {
         if let existing = longIDs[text] { return existing }
         let id = JSNameID(packedByID.count)
-        packedByID.append(PackedASCII())
+        let longIndex = longStrings.count
+        longStrings.append(text)
+        var entry = PackedASCII()
+        entry.word0 = UInt64(longIndex)
+        packedByID.append(entry)
         longIDs[text] = id
-        longByID[id] = text
         return id
     }
 
     @inline(__always)
     private func findSlot(_ packed: PackedASCII) -> JSNameID? {
-        let capacity = slots.count
-        guard capacity > 0 else { return nil }
-        let mask = capacity - 1
+        let mask = slots.count - 1
         var index = packed.hash & mask
         while true {
             let slot = slots[index]
@@ -112,24 +139,24 @@ struct JSLocalNameTable {
         }
     }
 
-    private mutating func insertSlot(_ packed: PackedASCII, id: JSNameID) {
-        if slots.isEmpty || (slotCount + 1) * 4 > slots.count * 3 {
-            rehash(to: slots.isEmpty ? 16 : slots.count << 1)
-        }
-        let mask = slots.count - 1
-        var index = packed.hash & mask
-        while slots[index].packed.state != 0 { index = (index + 1) & mask }
-        slots[index] = Slot(packed: packed, id: id)
-        slotCount += 1
-    }
-
     private mutating func rehash(to capacity: Int) {
         var next = [Slot](repeating: Slot(), count: capacity)
         let mask = capacity - 1
-        for slot in slots where slot.packed.state != 0 {
-            var index = slot.packed.hash & mask
-            while next[index].packed.state != 0 { index = (index + 1) & mask }
-            next[index] = slot
+        var remaining = slotCount
+        next.withUnsafeMutableBufferPointer { dst in
+            let dstBase = dst.baseAddress.unsafelyUnwrapped
+            slots.withUnsafeBufferPointer { src in
+                let srcBase = src.baseAddress.unsafelyUnwrapped
+                for offset in 0..<src.count {
+                    let slot = srcBase[offset]
+                    guard slot.packed.state != 0 else { continue }
+                    var index = slot.packed.hash & mask
+                    while dstBase[index].packed.state != 0 { index = (index + 1) & mask }
+                    dstBase[index] = slot
+                    remaining -= 1
+                    if remaining == 0 { break }
+                }
+            }
         }
         slots = next
     }
