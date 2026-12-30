@@ -158,8 +158,15 @@ func require(_ query: String) -> AXUIElement {
 
 // MARK: Events
 
+/// NSWorkspace updates its cached front application on the main run loop.
+/// Drain pending changes before deciding where to send input or restore focus.
+func frontApplication() -> NSRunningApplication? {
+    CFRunLoopRunInMode(.defaultMode, 0, false)
+    return NSWorkspace.shared.frontmostApplication
+}
+
 func isFrontmost(_ targetPid: pid_t) -> Bool {
-    NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid
+    frontApplication()?.processIdentifier == targetPid
 }
 
 func isFrontmost() -> Bool { isFrontmost(pid) }
@@ -535,7 +542,8 @@ case "activate":
     activate()
     print(isFrontmost() ? "front" : "not front")
 case "front":
-    print(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none", isFrontmost() ? "(target)" : "")
+    let front = frontApplication()
+    print(front?.localizedName ?? "none", front?.processIdentifier == pid ? "(target)" : "")
 case "close-window":
     // close-window <title>: press the close button of the first window with that title.
     guard let window = windows().first(where: { text($0, kAXTitleAttribute) == arguments[0] }),
@@ -653,17 +661,17 @@ case "burst":
     // Someone else at work shows as a moving pointer or a change of the application in front.
     var still = 0
     var last = CGEvent(source: nil)!.location
-    var front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    var front = frontApplication()?.processIdentifier
     for _ in 0..<100 where still < 12 {
         usleep(100_000)
         let now = CGEvent(source: nil)!.location
-        let inFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let inFront = frontApplication()?.processIdentifier
         still = now == last && inFront == front ? still + 1 : 0
         last = now
         front = inFront
     }
     guard still >= 12 else { fail("BUSY: the pointer or the front application kept changing") }
-    let previous = NSWorkspace.shared.frontmostApplication
+    let previous = frontApplication()
     let home = CGEvent(source: nil)!.location
     requireFront()
     afterBurst = {
