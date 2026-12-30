@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Networking
+import Synchronization
 import Testing
 import Web
 
@@ -13,7 +14,13 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
+    static let waitingForReplacement = Mutex(false)
+
     override func startLoading() {
+        if request.url?.path == "/waiting" {
+            Self.waitingForReplacement.withLock { $0 = true }
+            return
+        }
         var headers = ["Content-Type": "text/html"]
         if ["/file", "/file-pending"].contains(request.url?.path) {
             respondWithFile(isWhole: request.url?.path == "/file")
@@ -36,6 +43,10 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
             body = "<title>\(request.value(forHTTPHeaderField: "Cookie") ?? "missing")</title>"
         } else if request.url?.path == "/file-link" {
             body = "<style>body{margin:0}a{display:block;height:40px}</style><a href='/file'>File</a>"
+        } else if request.url?.path == "/schedule" {
+            let method = request.url?.query == "frame" ? "requestAnimationFrame" : "setTimeout"
+            let destination = request.url?.query == "slow" ? "/waiting" : "/result"
+            body = "<script>\(method)(() => location.href = '\(destination)')</script>"
         } else if request.url?.path == "/observers" {
             body = """
                 <!doctype html><div style="width:40px;height:20px"></div>
@@ -83,7 +94,11 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
         if isWhole { client?.urlProtocolDidFinishLoading(self) }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        if request.url?.path == "/waiting" {
+            Self.waitingForReplacement.withLock { $0 = false }
+        }
+    }
 }
 
 @Suite("HeadlessBrowserHost automation backend")
@@ -388,9 +403,7 @@ struct HeadlessBrowserHostTests {
     }
 
     @Test func clickingALinkInAFrameNavigatesTheFrame() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [HeadlessFrameProtocol.self]
-        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        let host = frameHost()
         defer { Task { await host.closeBrowser() } }
         let target = try await host.createTarget(
             url: "about:blank",
@@ -690,9 +703,7 @@ struct HeadlessBrowserHostTests {
     }
 
     @Test func aLinkFromAnotherSitesFrameSendsNoStrictCookies() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [HeadlessFrameProtocol.self]
-        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        let host = frameHost()
         defer { Task { await host.closeBrowser() } }
         let target = try await host.createTarget(
             url: "about:blank",
@@ -738,10 +749,102 @@ struct HeadlessBrowserHostTests {
         #expect(try await title() == .string("missing"))
     }
 
-    @Test func deliversGeometryObserversWithoutCaptureOrAwaitingAPromise() async throws {
+    private func frameHost() -> HeadlessBrowserHost {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [HeadlessFrameProtocol.self]
-        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        return HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+    }
+
+    @Test(arguments: ["frame", "timer"])
+    func navigationFromADocumentTaskKeepsTheNextDocumentRunning(_ source: String) async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let origin = "https://frame.example.test"
+        let target = try await host.createTarget(
+            url: origin + "/schedule?" + source,
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await host.listTargets().first?.title != "settled" {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let history = try await host.navigationHistory(targetId: target.id)
+        #expect(history.entries.map(\.url) == [origin + "/schedule?" + source, origin + "/result"])
+    }
+
+    @Test func explicitNavigationSupersedesASlowScriptNavigation() async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let origin = "https://frame.example.test"
+        let target = try await host.createTarget(
+            url: origin + "/schedule?slow",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !HeadlessFrameProtocol.waitingForReplacement.withLock({ $0 }) {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: origin + "/chosen",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        let history = try await host.navigationHistory(targetId: target.id)
+        #expect(history.entries.map(\.url) == [origin + "/schedule?slow", origin + "/chosen"])
+    }
+
+    @Test func sessionStorageFollowsOneTargetAcrossNavigationsAndReload() async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let origin = "https://parent.example.test"
+        let target = try await host.createTarget(
+            url: origin + "/a",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        func read(_ target: AutomationTargetInfo, setting: Bool = false) async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: (setting ? "sessionStorage.marker = 'kept'; " : "")
+                    + "sessionStorage.getItem('marker')",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        func navigate(_ url: String) async throws {
+            _ = try await host.navigate(targetId: target.id, url: url, frameId: nil, waitUntil: .complete)
+        }
+        #expect(try await read(target, setting: true) == .string("kept"))
+        try await navigate(origin + "/b")
+        #expect(try await read(target) == .string("kept"))
+        try await host.reload(targetId: target.id, ignoreCache: false)
+        #expect(try await read(target) == .string("kept"))
+        try await navigate("https://frame.other.test/c")
+        #expect(try await read(target) == .null)
+        try await navigate("about:blank")
+        try await navigate(origin + "/d")
+        #expect(try await read(target) == .string("kept"))
+        let other = try await host.createTarget(
+            url: origin + "/d",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        #expect(try await read(other) == .null)
+    }
+
+    @Test func deliversGeometryObserversWithoutCaptureOrAwaitingAPromise() async throws {
+        let host = frameHost()
         defer { Task { await host.closeBrowser() } }
         let target = try await host.createTarget(
             url: "https://parent.example.test/observers",
@@ -777,9 +880,7 @@ struct HeadlessBrowserHostTests {
     }
 
     @Test func servicesDynamicFramesAndDescendantTimersAfterEvaluation() async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [HeadlessFrameProtocol.self]
-        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        let host = frameHost()
         defer { Task { await host.closeBrowser() } }
 
         let target = try await host.createTarget(

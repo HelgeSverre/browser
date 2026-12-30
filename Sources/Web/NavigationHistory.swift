@@ -53,6 +53,12 @@ package struct NavigationHistory: Sendable {
         sessionStorage = opener?.sessionStorage.copy() ?? LocalStorage()
     }
 
+    /// Automation hosts maintain their own entry list, but every document
+    /// in one target shares its map of storage areas partitioned by origin.
+    init(sharingStorageWith previous: NavigationHistory?) {
+        sessionStorage = previous?.sessionStorage ?? LocalStorage()
+    }
+
     var length: Int { entries.count }
     var currentIndex: Int { index }
     package var current: Entry? { entry(offset: 0) }

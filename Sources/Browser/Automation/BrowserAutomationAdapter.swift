@@ -1643,6 +1643,7 @@ extension Content {
                 source: source,
                 session: session,
                 viewport: LayoutViewport(size: size, scale: scale),
+                previousHistory: page?.history,
                 preferences: state.emulatedPreferences ?? snapshot.preferences,
                 visibility: visibility,
                 downloadFolder: snapshot.downloadFolder,

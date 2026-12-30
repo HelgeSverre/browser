@@ -1038,6 +1038,7 @@ private actor HeadlessTarget {
     /// after the command that created it returns.
     private var documentTaskPump: Task<Void, Never>?
     private var documentTaskPumpGeneration = 0
+    private var pumpRunningPageTask = false
     private var documentTaskPreloads: [String] = []
     private var documentTaskPumpWake: AsyncStream<Void>.Continuation?
     private var runsDocumentTask = false
@@ -1169,6 +1170,7 @@ private actor HeadlessTarget {
                 source: source,
                 session: session,
                 viewport: layoutViewport,
+                previousHistory: page?.history,
                 preferences: preferences,
                 visibility: visibility,
                 downloadFolder: downloadFolder,
@@ -1344,7 +1346,10 @@ private actor HeadlessTarget {
 
     private func stopDocumentTaskPump() {
         documentTaskPumpGeneration &+= 1
-        documentTaskPump?.cancel()
+        // Supersede a sleeping pump by finishing its stream. Only interrupt
+        // in-flight page work here. A navigation returned by that work can be
+        // running on this very task, and owns a separately cancellable load.
+        if pumpRunningPageTask { documentTaskPump?.cancel() }
         documentTaskPump = nil
         documentTaskPumpWake?.finish()
         documentTaskPumpWake = nil
@@ -1390,6 +1395,7 @@ private actor HeadlessTarget {
     }
 
     private func signalDocumentTaskPump() {
+        guard pendingReplacements == 0 else { return }
         if let wake = documentTaskPumpWake {
             wake.yield()
         } else {
@@ -1414,6 +1420,8 @@ private actor HeadlessTarget {
     }
 
     private func runDocumentTaskPump(generation: Int) async {
+        // A replacement may have stopped this task before it got its first turn.
+        guard generation == documentTaskPumpGeneration else { return }
         let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         documentTaskPumpWake = wake
         defer {
@@ -1444,6 +1452,8 @@ private actor HeadlessTarget {
                     }
                     let update: Page.TaskUpdate?
                     do {
+                        pumpRunningPageTask = true
+                        defer { pumpRunningPageTask = false }
                         update = try await current.runDueTask(session: session)
                     } catch {
                         endDocumentTask()
