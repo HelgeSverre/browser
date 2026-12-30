@@ -25,6 +25,7 @@ final class FontBook {
     // Page faces retain their descriptors. Rules sharing a file can reuse its
     // axis bounds even when they request different sizes or coordinates.
     private var pageAxes: [ObjectIdentifier: [VariationAxis]] = [:]
+    private var metricsBackings: [ObjectIdentifier: FontMetricsBacking] = [:]
     private var viewportWidth: Double
     private var viewportHeight: Double?
     private var featureValues: CSSFontFeatureValues
@@ -66,6 +67,7 @@ final class FontBook {
         guard self.featureValues != featureValues else { return false }
         self.featureValues = featureValues
         resolved.removeAll(keepingCapacity: true)
+        metricsBackings.removeAll(keepingCapacity: true)
         return true
     }
 
@@ -86,7 +88,10 @@ final class FontBook {
                     != media.matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight)
             }
         }
-        if changed { resolved.removeAll(keepingCapacity: true) }
+        if changed {
+            resolved.removeAll(keepingCapacity: true)
+            metricsBackings.removeAll(keepingCapacity: true)
+        }
         viewportWidth = width
         viewportHeight = height
         return changed
@@ -101,6 +106,10 @@ final class FontBook {
         cascade(
             for: FontRequest(family: family, size: size, weight: weight, style: italic ? .italic : .normal)
         ).primary
+    }
+
+    func metricsBacking(for font: CTFont) -> FontMetricsBacking {
+        metricsBackings[ObjectIdentifier(font)] ?? .system
     }
 
     func cascade(for request: FontRequest) -> FontCascade {
@@ -136,24 +145,38 @@ final class FontBook {
                 }
             }
             if let systemFont = Self.systemCache.font(named: key, for: familyRequest) {
-                return FontCascade(
+                let cascade = FontCascade(
                     faces: faces,
                     fallback: systemFont,
                     requestedSize: familyRequest.size,
                     sizeAdjust: familyRequest.details?.sizeAdjust
                 )
+                markAdjustedFontsIfNeeded(cascade, sizeAdjust: familyRequest.details?.sizeAdjust)
+                return cascade
             }
         }
         let fallbackRequest = request.clearingAlternates()
         let fallback =
             Self.systemCache.font(named: "serif", for: fallbackRequest)
             ?? Self.systemCache.systemUI(for: fallbackRequest)
-        return FontCascade(
+        let cascade = FontCascade(
             faces: faces,
             fallback: fallback,
             requestedSize: fallbackRequest.size,
             sizeAdjust: fallbackRequest.details?.sizeAdjust
         )
+        markAdjustedFontsIfNeeded(cascade, sizeAdjust: fallbackRequest.details?.sizeAdjust)
+        return cascade
+    }
+
+    private func markAdjustedFontsIfNeeded(_ cascade: FontCascade, sizeAdjust: CSSFontSizeAdjust?) {
+        guard sizeAdjust != nil else { return }
+        for font in cascade.loadedFonts {
+            let id = ObjectIdentifier(font)
+            if metricsBackings[id] == nil {
+                metricsBackings[id] = .localOnly
+            }
+        }
     }
 
     private static func rank(_ rule: FontFaceRule?, for request: FontRequest) -> (Int, Double, Int, Double) {
@@ -168,12 +191,18 @@ final class FontBook {
     private func face(_ source: FontSource, for request: FontRequest, matchedWidth: Double)
         -> FontCascade.Face?
     {
-        guard let descriptors = source.file?.descriptors else {
+        guard let descriptors = source.file?.descriptors, let file = source.file else {
             return source.pending.map {
                 .init(source: .pending($0, demand), ranges: source.rule?.unicodeRange)
             }
         }
-        let font = pageFont(descriptors, rule: source.rule, for: request, matchedWidth: matchedWidth)
+        let font = pageFont(
+            descriptors,
+            file: file,
+            rule: source.rule,
+            for: request,
+            matchedWidth: matchedWidth
+        )
         return .init(
             source: .loaded(font, CTFontCopyCharacterSet(font.font) as CharacterSet),
             ranges: source.rule?.unicodeRange,
@@ -183,6 +212,7 @@ final class FontBook {
 
     private func pageFont(
         _ descriptors: [CTFontDescriptor],
+        file: FontFile,
         rule: FontFaceRule?,
         for request: FontRequest,
         matchedWidth: Double
@@ -249,12 +279,37 @@ final class FontBook {
             }
             isSlanted = isSlanted || face.isItalic
         }
-        return StyledFont(
+        let styled = StyledFont(
             font,
             details: details,
             ruleFeatures: rule?.features ?? [],
             synthesis: FontSynthesis(for: request, size: size, faceWeight: faceWeight, isSlanted: isSlanted)
         )
+        let primaryKey = FontFile.VariantKey(
+            descriptor: ObjectIdentifier(descriptor),
+            sizeBits: Double(CTFontGetSize(styled.font)).bitPattern,
+            variations: variations.rawValues,
+            details: details,
+            ruleFeatures: rule?.features ?? [],
+            language: request.language,
+            synthesis: fontSynthesis(of: styled.font) ?? FontSynthesis(),
+            isReduced: false
+        )
+        metricsBackings[ObjectIdentifier(styled.font)] = .fontFile(file, primaryKey)
+        if let reduced = styled.reduced {
+            let reducedKey = FontFile.VariantKey(
+                descriptor: ObjectIdentifier(descriptor),
+                sizeBits: Double(CTFontGetSize(reduced)).bitPattern,
+                variations: variations.rawValues,
+                details: details,
+                ruleFeatures: rule?.features ?? [],
+                language: request.language,
+                synthesis: fontSynthesis(of: reduced) ?? FontSynthesis(),
+                isReduced: true
+            )
+            metricsBackings[ObjectIdentifier(reduced)] = .fontFile(file, reducedKey)
+        }
+        return styled
     }
 
     /// The face of a font collection with the requested style, or else the requested weight.

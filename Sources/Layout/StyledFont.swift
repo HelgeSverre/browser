@@ -13,7 +13,7 @@ struct StyledFont {
     private static let subBaselineRatio: CGFloat = -0.2
 
     private(set) var font: CTFont
-    private var reduced: CTFont?
+    private(set) var reduced: CTFont?
     private var reducesLowercase = false
     private var reducesUppercase = false
     let emojiVariant: FontEmojiVariant
