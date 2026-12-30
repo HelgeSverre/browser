@@ -1620,6 +1620,29 @@ struct BaselineJITTests {
         _ = try expectDifferential(source)
     }
 
+    @Test("A built-in called with a spread array acts on the receiver of the call")
+    func spreadCallOfBuiltInKeepsReceiver() throws {
+        let source = """
+            function append(target, source) { return target.push(...source); }
+            // An element that leaves the front of an array keeps its place in front of the others.
+            const removed = [];
+            const shortened = [removed, 1, 2];
+            shortened.shift();
+            const whole = [3, 4, 5];
+            const out = [];
+            let lengths = 0;
+            for (let i = 0; i < 300; i++) {
+                const target = [i];
+                lengths += append(target, shortened) + append(target, whole) + append(target, target);
+                if (i === 299) out.push(target.join(","));
+            }
+            out.push(lengths, removed.length, shortened.join(","), whole.join(","));
+            out.join("|");
+            """
+        let result = try expectDifferential(source)
+        #expect(result.description == "299,1,2,3,4,5,299,1,2,3,4,5|6300|0|1,2|3,4,5")
+    }
+
     @Test("JSFrame/JSFunction/JSBytecode B4 metadata offsets and .auto skip rules")
     func b4MetadataAndAutoSkipRules() throws {
         let offsets = JSJITOffsets.shared
