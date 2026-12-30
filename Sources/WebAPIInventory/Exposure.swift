@@ -115,7 +115,7 @@ extension RealmSnapshot {
         if row.expectsFunction {
             if property.accessor { return .unverified }
             guard property.callable else { return .wrongKind }
-        } else if row.kind == "namespace" || row.kind == "callback interface" {
+        } else if row.kind == "namespace" {
             if property.accessor { return .unverified }
             guard property.kind == "object" else { return .wrongKind }
         }
@@ -143,7 +143,9 @@ extension WebIDLRow {
 
     fileprivate var expectsFunction: Bool {
         switch kind {
-        case "operation", "constructor", "interface", "stringifier", "LegacyFactoryFunction",
+        // Web IDL §3.11.1 gives a callback interface with constants a built-in function object.
+        case "operation", "constructor", "interface", "callback interface", "stringifier",
+            "LegacyFactoryFunction",
             "LegacyWindowAlias", "iterable", "async_iterable":
             true
         case "maplike", "setlike": property != "size"
