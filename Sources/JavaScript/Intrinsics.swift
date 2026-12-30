@@ -92,7 +92,7 @@ extension JSInterpreter {
         prototype: JSObject,
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
-        if installingIntrinsics { intrinsicPrototypes[name] = prototype }
+        if installingIntrinsics { intrinsicPrototypes[.builtin(name)] = prototype }
         let function = makeBuiltin(name, length, constructs: true, body)
         // Both gain many keys, and no other object has the same ones.
         function.useDictionaryProperties()
@@ -112,6 +112,13 @@ extension JSInterpreter {
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
         let function = makeConstructor(name, length, prototype: prototype, body)
+        // Host namespaces are installed after the built-ins. Capture the qualified
+        // name at installation so a later fallback never consults script properties.
+        if !installingIntrinsics, let namespace,
+            case .data(.string(let tag))? = namespace.ownProperty(.symbol(symbols.toStringTag))?.slot
+        {
+            intrinsicPrototypes[.host(tag, name)] = prototype
+        }
         (namespace ?? globalObject).defineOwn(name, .hidden(.object(function)))
         return function
     }

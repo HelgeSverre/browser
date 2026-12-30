@@ -30,6 +30,31 @@ struct ScriptWebAssemblyTests {
         #expect(page.title == "true")
     }
 
+    @Test func compiledModulesCrossFramesButNotScriptProxies() async throws {
+        let page = Page(
+            html: """
+                <iframe></iframe><script>
+                const other = document.querySelector("iframe").contentWindow;
+                const binary = new other.Uint8Array([0,97,115,109,1,0,0,0]);
+                const module = new other.WebAssembly.Module(binary);
+                let rejected = false;
+                try { new WebAssembly.Instance(new Proxy(module, {})) }
+                catch (error) { rejected = error instanceof TypeError }
+                const local = new WebAssembly.Instance(module);
+                WebAssembly.instantiate(module).then(instance => {
+                  document.title = String(rejected && local instanceof WebAssembly.Instance &&
+                    instance instanceof WebAssembly.Instance && WebAssembly.Module.exports(module).length === 0);
+                });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true")
+    }
+
     @Test func storageUsesItsDeclaredAddressType() async throws {
         let page = Page(
             html: """

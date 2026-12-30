@@ -25,6 +25,18 @@ package final class WebAssemblyHost {
             self.module = module
             self.options = options
         }
+
+        // Compiled code and options contain no objects from the source realm.
+        // Keep instance state and other live wrappers in their owning realm.
+        static func from(_ value: JSValue?) throws -> Compiled? {
+            guard case .object(let object) = value else { return nil }
+            return try object.checkedViewTarget().hostState as? Compiled
+        }
+
+        static func require(_ value: JSValue?) throws -> Compiled {
+            guard let module = try from(value) else { throw JSError.type("Expected a WebAssembly.Module") }
+            return module
+        }
     }
 
     private final class Instance {
@@ -151,7 +163,7 @@ package final class WebAssemblyHost {
         }
         guard case .object(let constructor) = type.prototype["constructor"] else { return }
         method("exports", on: constructor, length: 1) { host, args in
-            let module: Compiled = try state(args.first)
+            let module = try Compiled.require(args.first)
             return try host.context.makeArray(
                 module.module.declarations.exports.map { item in
                     let result = try host.context.makeObject()
@@ -162,7 +174,7 @@ package final class WebAssemblyHost {
             )
         }
         method("imports", on: constructor, length: 1) { host, args in
-            let module: Compiled = try state(args.first)
+            let module = try Compiled.require(args.first)
             return try host.context.makeArray(
                 module.module.declarations.imports
                     .filter { !module.options.handles($0) }
@@ -176,7 +188,7 @@ package final class WebAssemblyHost {
             )
         }
         method("customSections", on: constructor, length: 2) { host, args in
-            let module: Compiled = try state(args.first)
+            let module = try Compiled.require(args.first)
             guard args.count >= 2 else { throw JSError.type("The custom section name is required") }
             let name = try host.context.javaScriptString(args[1])
             // A section name is valid UTF-8, so it cannot match a lone surrogate.
@@ -188,7 +200,7 @@ package final class WebAssemblyHost {
 
     private func installInstance() {
         let type = interface("Instance", length: 1) { host, object, args in
-            let module: Compiled = try state(args.first)
+            let module = try Compiled.require(args.first)
             object.hostState = try host.instantiate(module, imports: args.imports)
         }
         type.getter("exports") { receiver in
@@ -214,7 +226,7 @@ package final class WebAssemblyHost {
         }
         method("instantiate", on: namespace, length: 1) { host, args in
             try host.promise { promise in
-                if case .object(let object) = args.first, let module = object.hostState as? Compiled {
+                if let module = try Compiled.from(args.first) {
                     let imports = try args.imports
                     try host.enqueue(promise) { host in
                         .object(try host.wrap("Instance", host.instantiate(module, imports: imports)))
