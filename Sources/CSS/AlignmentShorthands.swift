@@ -21,6 +21,15 @@ func alignmentValues(_ shorthand: String, _ value: String) -> (align: String, ju
     return (blockValue, justify.value)
 }
 
+/// Parse a single item alignment with the same grammar as its place-items axis.
+func itemAlignment(_ value: String, inline: Bool) -> String? {
+    let tokens = splitWhitespace(value.asciiLowercased)
+    guard let parsed = alignmentValue(tokens[...], for: "place-items", inline: inline),
+        parsed.count == tokens.count
+    else { return nil }
+    return inline && tokens == ["legacy"] ? "legacy" : parsed.value
+}
+
 private func alignmentValue(
     _ tokens: ArraySlice<String>,
     for shorthand: String,
@@ -32,7 +41,8 @@ private func alignmentValue(
 
     let positions =
         ["center", "start", "end", "flex-start", "flex-end"]
-        + (isContent ? [] : ["self-start", "self-end", "anchor-center"])
+        + (isContent ? [] : ["self-start", "self-end"])
+        + (shorthand == "place-self" ? ["anchor-center"] : [])
         + (inline ? ["left", "right"] : [])
     if inline, shorthand == "place-items" {
         // `legacy` alone takes the value of the parent if that is a legacy value, else `normal`.

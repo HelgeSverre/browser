@@ -312,6 +312,8 @@ enum CSSPropertyValue {
             return normalizedCursor(input)
         case "display":
             return normalizedDisplay(input)
+        case "align-items", "justify-items":
+            return itemAlignment(input, inline: name == "justify-items")
         case "all":
             // Only CSS-wide keywords and pending substitutions (above) are valid.
             return nil

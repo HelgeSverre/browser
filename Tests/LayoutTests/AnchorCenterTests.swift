@@ -33,14 +33,17 @@ struct AnchorCenterTests {
         #expect(StyleSheet.supports("align-self: unsafe anchor-center"))
         #expect(StyleSheet.supports("place-self: anchor-center"))
         #expect(StyleSheet.supports("place-self: safe anchor-center unsafe anchor-center"))
-        #expect(StyleSheet.supports("place-items: anchor-center"))
-        #expect(StyleSheet.supports("place-items: start safe anchor-center"))
+        for property in ["place-items", "align-items", "justify-items"] {
+            #expect(!StyleSheet.supports("\(property): anchor-center"))
+            #expect(!StyleSheet.supports("\(property): unsafe anchor-center"))
+        }
+        #expect(!StyleSheet.supports("place-items: start safe anchor-center"))
         #expect(!StyleSheet.supports("place-content: anchor-center"))
 
         let sheet = StyleSheet(
             """
             .a { place-self: safe anchor-center; }
-            .b { place-items: unsafe anchor-center end; }
+            .b { place-items: start end; place-items: unsafe anchor-center center; align-items: anchor-center; justify-items: safe anchor-center; }
             """,
             viewportWidth: 400
         )
@@ -49,7 +52,7 @@ struct AnchorCenterTests {
         #expect(styleA["justify-self"] == "safe anchor-center")
 
         let styleB = sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))
-        #expect(styleB["align-items"] == "unsafe anchor-center")
+        #expect(styleB["align-items"] == "start")
         #expect(styleB["justify-items"] == "end")
     }
 
@@ -127,22 +130,22 @@ struct AnchorCenterTests {
         #expect(try frame(of: "r-unsafe", in: rendered).minX == 250)
     }
 
-    @Test func fallsBackToCenterWithoutDefaultAnchorAndResolvesAutoFromItems() throws {
+    @Test func fallsBackToCenterOnlyWithoutDefaultAnchor() throws {
         // Without a default anchor, `anchor-center` falls back to `center` inside the containing block (300x200).
-        // Container `place-items: anchor-center` supplies `align-self`/`justify-self` when `auto`.
         let rendered = render(
             """
             <style>
             * { margin: 0; padding: 0; }
-            .cb { position: relative; width: 300px; height: 200px; place-items: anchor-center; }
+            .cb { position: relative; width: 300px; height: 200px; }
             .anchor { position: absolute; left: 40px; top: 20px; width: 40px; height: 20px; anchor-name: --a; }
+            #no-anchor, #anchored { place-self: anchor-center; }
             #no-anchor { position: absolute; inset: 0; width: 60px; height: 40px; }
-            #from-items { position: absolute; position-anchor: --a; width: 20px; height: 10px; }
+            #anchored { position: absolute; position-anchor: --a; width: 20px; height: 10px; }
             </style>
             <div class="cb">
               <div class="anchor"></div>
               <div id="no-anchor"></div>
-              <div id="from-items"></div>
+              <div id="anchored"></div>
             </div>
             """
         )
@@ -150,10 +153,10 @@ struct AnchorCenterTests {
         let noAnchor = try frame(of: "no-anchor", in: rendered)
         #expect(noAnchor == CGRect(x: 120, y: 80, width: 60, height: 40))
 
-        // Inherited from container `place-items: anchor-center` on anchor (40,20,40,20) mid=(60,30):
+        // Anchor (40,20,40,20) has midpoint (60,30).
         // x = 60 - 10 = 50, y = 30 - 5 = 25
-        let fromItems = try frame(of: "from-items", in: rendered)
-        #expect(fromItems == CGRect(x: 50, y: 25, width: 20, height: 10))
+        let anchored = try frame(of: "anchored", in: rendered)
+        #expect(anchored == CGRect(x: 50, y: 25, width: 20, height: 10))
     }
 
     @Test func preservesAnchorCenterAcrossPositionTryFlipFallbacks() throws {
