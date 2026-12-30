@@ -2704,6 +2704,43 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testUnblurredShadowUnderOpaqueBoxMatchesAnExpandedFill() throws {
+        // Half corner coverage gives an outset radius of 4 + 5 × (1 − 0.2³ × (1 − 0.5³)).
+        let size = CGSize(width: 30, height: 22)
+        for scale in [1.0, 2.0] {
+            func scene(_ shadow: Bool) -> DisplayList {
+                let style = shadow ? "box-shadow: 0 0 0 5px black" : ""
+                return LayoutEngine.render(
+                    HTMLParser.parse(shadow ? "<div></div>" : "<aside></aside><div></div>"),
+                    css: """
+                        body { margin: 0; background: white }
+                        aside { position: absolute; left: 2px; top: 2px; width: 26px; height: 18px;
+                                background: black; border-radius: 8.965px }
+                        div { position: absolute; left: 7px; top: 7px; width: 16px; height: 8px;
+                              background: green; border-radius: 4px; \(style) }
+                        """,
+                    viewport: size,
+                    scale: scale
+                ).displayList
+            }
+            let actual = scene(true)
+            let expected = scene(false)
+            func check(_ render: (DisplayList) throws -> CGImage) throws {
+                let lhs = try rgbaBytes(render(actual))
+                let rhs = try rgbaBytes(render(expected))
+                XCTAssertTrue(
+                    lhs.elementsEqual(rhs),
+                    "Expanded shadow differs from its reference fill at \(scale)×"
+                )
+            }
+            try check { try SoftwareRenderer.render($0, scale: scale) }
+            if MTLCreateSystemDefaultDevice() != nil {
+                let renderer = try MetalRenderer()
+                try check { try renderer.render($0, scale: scale) }
+            }
+        }
+    }
+
     func testShadowsRespectSpreadAndClipToTheOriginalBoxAtEachScale() throws {
         let rect = CGRect(x: 10, y: 10, width: 8, height: 8)
         let list = DisplayList(

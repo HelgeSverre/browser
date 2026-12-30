@@ -813,17 +813,15 @@ private enum SVGDisplayListPlayer {
                 context.setFillColor(color.cgColor)
                 context.fillPath(using: .evenOdd)
             } else {
-                if !shadow.coveredByOpaqueBackground {
-                    let clipRect = context.boundingBoxOfClipPath
-                    let base = silhouette.union(shadow.box)
-                    let outer =
-                        isFiniteRect(clipRect)
-                        ? clipRect.union(base).insetBy(dx: -2, dy: -2)
-                        : base.insetBy(dx: -2, dy: -2)
-                    context.addRect(outer)
-                    context.addPath(shadow.radii.path(in: shadow.box))
-                    context.clip(using: .evenOdd)
-                }
+                let clipRect = context.boundingBoxOfClipPath
+                let base = silhouette.union(shadow.box)
+                let outer =
+                    isFiniteRect(clipRect)
+                    ? clipRect.union(base).insetBy(dx: -2, dy: -2)
+                    : base.insetBy(dx: -2, dy: -2)
+                context.addRect(outer)
+                context.addPath(shadow.radii.path(in: shadow.box))
+                context.clip(using: .evenOdd)
                 context.setFillColor(color.cgColor)
                 context.addPath(shadow.silhouetteRadii.path(in: silhouette))
                 context.fillPath()
@@ -896,16 +894,13 @@ private enum SVGDisplayListPlayer {
             blurAlpha(&silhouetteMask, width: paddedW, height: paddedH, sigma: sigma)
         }
 
-        let cutoutMask: [Float]? =
-            (!shadow.inset && shadow.coveredByOpaqueBackground)
-            ? nil
-            : rasterizeAlphaMask(
-                shadow.box,
-                radii: shadow.radii,
-                pixelBounds: grid.pixelBounds,
-                width: grid.width,
-                height: grid.height
-            )
+        let cutoutMask = rasterizeAlphaMask(
+            shadow.box,
+            radii: shadow.radii,
+            pixelBounds: grid.pixelBounds,
+            width: grid.width,
+            height: grid.height
+        )
 
         let ink = SIMD4<Float>(color.x * color.w, color.y * color.w, color.z * color.w, color.w)
         var rgba = Data(count: grid.width * grid.height * 4)
@@ -916,7 +911,7 @@ private enum SVGDisplayListPlayer {
                 let srcRow = (y + blurPad) * paddedW + blurPad
                 for x in 0..<grid.width {
                     let amount = min(Float(1), max(Float(0), silhouetteMask[srcRow + x]))
-                    let inside = cutoutMask?[dstRow + x] ?? 0
+                    let inside = cutoutMask[dstRow + x]
                     let opacity = shadow.inset ? inside * (1 - amount) : (1 - inside) * amount
                     let pixel = simd_clamp(ink * opacity * 255, .zero, SIMD4(repeating: 255))
                         .rounded(.toNearestOrAwayFromZero)

@@ -7,11 +7,15 @@ import Platform
 extension Box {
     func cornerRadii(in size: CGSize, slice: InlineSlice = .whole) -> CornerRadii {
         guard hasBorderRadius, size.width > 0, size.height > 0 else { return .zero }
+        // Corners describe a curve inside the resolved box. Keep fractional radii
+        // through fitting and paint, including values smaller than a layout unit.
+        let lengths = self.lengths
         func corner(_ key: String) -> CGSize {
             guard let value = style[key] else { return .zero }
             let pair = splitWhitespace(value)
             guard let horizontal = pair.first, let vertical = pair.last,
-                let x = length(horizontal, size.width), let y = length(vertical, size.height)
+                let x = lengths.resolve(horizontal, basis: size.width),
+                let y = lengths.resolve(vertical, basis: size.height)
             else { return .zero }
             return CGSize(width: max(0, x), height: max(0, y))
         }
