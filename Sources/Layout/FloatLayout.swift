@@ -319,8 +319,7 @@ extension Engine {
                 let inlineParent = InlineContext(
                     child,
                     parent: inlineContext,
-                    isContainingBlock: isContainingBlock,
-                    hasRubyChild: hasRuby && child.children.contains { $0.displayKind == .ruby }
+                    isContainingBlock: isContainingBlock
                 )
                 if isContainingBlock { needsInlinePositions = true }
                 if inlineParent.decorated {
