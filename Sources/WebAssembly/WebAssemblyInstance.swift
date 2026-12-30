@@ -78,7 +78,8 @@ public final class WebAssemblyInstance {
                     )):
                 globals.append(global)
             case (.tag(let index), .tag(let tag))
-            where tag.parameters == module.declarations.functionTypes[Int(index)].parameters: tags.append(tag)
+            where tag.matches(index, in: module.declarations):
+                tags.append(tag)
             case (.memory, _), (.table, _):
                 try storage.link(
                     item,
@@ -92,7 +93,7 @@ public final class WebAssemblyInstance {
         }
         for index in module.segments.tagTypes {
             try budget.consume()
-            tags.append(WebAssemblyTag(parameters: module.declarations.functionTypes[Int(index)].parameters))
+            tags.append(WebAssemblyTag(typeIndex: index, in: module.declarations))
         }
         for global in module.segments.globals {
             try budget.consume()
