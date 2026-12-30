@@ -1026,8 +1026,7 @@ private actor HeadlessTarget {
     private var childFrameIDs: [ObjectIdentifier: String] = [:]
     private var nextChildFrameID = 1
 
-    private var activeLoadTask: Task<Void, Error>?
-    private var arrivedPage: Page?
+    private var activeLoadTask: Task<URL, Error>?
     /// Navigations and a close that wait for their turn. A script must not hold them up with a
     /// promise that never settles.
     private var pendingReplacements = 0
@@ -1123,7 +1122,7 @@ private actor HeadlessTarget {
         frameId: String?,
         waitUntil: AutomationWaitUntil,
         globalPreloads: [String],
-        historyMode: HistoryUpdateMode = .push,
+        historyMode: Page.AutomationHistoryMode = .push,
         source: NavigationSource = .direct
     ) async throws -> AutomationNavigateResult {
         if let frameId, frameId != targetId {
@@ -1159,7 +1158,7 @@ private actor HeadlessTarget {
         let completion: Page.LoadCompletion =
             switch waitUntil {
             case .none, .interactive: .interactive
-            case .complete: .windowLoad(timeout: .seconds(30))
+            case .complete: .windowLoadAfterInstallation(timeout: .seconds(30))
             }
         let layoutViewport = LayoutViewport(size: viewport, scale: scale)
 
@@ -1171,6 +1170,7 @@ private actor HeadlessTarget {
                 session: session,
                 viewport: layoutViewport,
                 previousHistory: page?.history,
+                historyMode: historyMode,
                 preferences: preferences,
                 visibility: visibility,
                 downloadFolder: downloadFolder,
@@ -1181,21 +1181,21 @@ private actor HeadlessTarget {
                 automation: options
             )
         }
-        let loadedPage: Page
+        let loadedURL: URL
         do {
-            let task = Task { arrivedPage = try await load(url) }
-            activeLoadTask = task
-            defer {
-                activeLoadTask = nil
-                arrivedPage = nil
+            let task = Task {
+                let loaded = try await load(url)
+                try Task.checkCancellation()
+                try await commitLoadedPage(loaded, loaderId: loaderId, historyMode: historyMode)
+                return loaded.url
             }
-            try await withTaskCancellationHandler {
+            activeLoadTask = task
+            defer { activeLoadTask = nil }
+            loadedURL = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
             }
-            guard let arrivedPage else { throw CancellationError() }
-            loadedPage = arrivedPage
         } catch let transfer as Page.DownloadStarted {
             await downloads.add(
                 transfer.download,
@@ -1205,7 +1205,7 @@ private actor HeadlessTarget {
             )
             // A new target has no document to keep.
             if page == nil, let blank = URL(string: "about:blank") {
-                await commitLoadedPage(try await load(blank), loaderId: loaderId, historyMode: .push)
+                try await commitLoadedPage(try await load(blank), loaderId: loaderId, historyMode: .push)
             }
             return .download(frameId: targetId, loaderId: loaderId, url: url)
         } catch is CancellationError {
@@ -1214,26 +1214,19 @@ private actor HeadlessTarget {
             throw AutomationError.navigationFailed(String(describing: error))
         }
 
-        await commitLoadedPage(loadedPage, loaderId: loaderId, historyMode: historyMode)
         return AutomationNavigateResult(
             frameId: targetId,
             loaderId: loaderId,
-            url: loadedPage.url.absoluteString,
+            url: loadedURL.absoluteString,
             errorText: nil
         )
-    }
-
-    enum HistoryUpdateMode {
-        case push
-        case replace
-        case selectIndex(Int)
     }
 
     private func commitLoadedPage(
         _ newPage: Page,
         loaderId: String,
-        historyMode: HistoryUpdateMode
-    ) async {
+        historyMode: Page.AutomationHistoryMode
+    ) async throws {
         consoleTask?.cancel()
         if let oldContext = currentContextID {
             eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
@@ -1264,7 +1257,7 @@ private actor HeadlessTarget {
             }
             historyEntries.append(entry)
             historyIndex = historyEntries.count - 1
-        case .replace:
+        case .replace, .reload:
             if historyEntries.indices.contains(historyIndex) {
                 let preserved = historyEntries[historyIndex].id
                 historyEntries[historyIndex] = AutomationNavigationEntry(
@@ -1318,12 +1311,27 @@ private actor HeadlessTarget {
                 timestamp: now
             )
         )
+        consoleTask = Self.startConsoleForwarder(
+            console: newPage.console,
+            targetId: targetId,
+            eventBus: eventBus
+        )
+        try await newPage.waitForInstalledLoad(session: session)
+        if historyEntries.indices.contains(historyIndex), historyEntries[historyIndex].title != newPage.title
+        {
+            historyEntries[historyIndex] = AutomationNavigationEntry(
+                id: historyEntries[historyIndex].id,
+                url: newPage.url.absoluteString,
+                title: newPage.title
+            )
+        }
+        let loadedAt = Date().timeIntervalSince1970
         eventBus.emit(
             .loadEventFired(
                 targetId: targetId,
                 frameId: targetId,
                 url: newPage.url.absoluteString,
-                timestamp: now
+                timestamp: loadedAt
             )
         )
         eventBus.emit(
@@ -1332,16 +1340,10 @@ private actor HeadlessTarget {
                 frameId: targetId,
                 loaderId: loaderId,
                 name: "load",
-                timestamp: now
+                timestamp: loadedAt
             )
         )
         eventBus.emit(.targetInfoChanged(targetInfo()))
-
-        consoleTask = Self.startConsoleForwarder(
-            console: newPage.console,
-            targetId: targetId,
-            eventBus: eventBus
-        )
         startDocumentTaskPump()
     }
 
@@ -1510,7 +1512,7 @@ private actor HeadlessTarget {
             frameId: nil,
             waitUntil: .complete,
             globalPreloads: globalPreloads,
-            historyMode: .replace
+            historyMode: .reload
         )
     }
 
