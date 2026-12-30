@@ -172,6 +172,64 @@ struct ScrollbarGutterTests {
         #expect(classicGeom.verticalThumb != nil)
     }
 
+    @Test(
+        "A styled vertical scrollbar reserves child space and paints its full track",
+        arguments: [ScrollbarStyle.classic, .overlay]
+    )
+    func styledVerticalScrollbar(style: ScrollbarStyle) throws {
+        let (_, layout) = makeLayout(
+            """
+            <section id="port"><div id="content"></div></section>
+            <section id="hidden" style="scrollbar-width:none"><div></div></section>
+            """,
+            css: """
+                body { margin:0; --bar:18px }
+                section { overflow-y:scroll; width:130px; height:80px }
+                div { height:200px }
+                section::-webkit-scrollbar { width:var(--bar) }
+                section::-webkit-scrollbar-track { background:blue }
+                section::-webkit-scrollbar-thumb { background:red }
+                """,
+            scrollbarStyle: style
+        )
+        let port = try box(id: "port", in: layout)
+        let hidden = try box(id: "hidden", in: layout)
+        let clients = layout.clientBoxes(scroll: 0)
+        let client = try #require(clients[ObjectIdentifier(port.node)])
+        #expect(client.size.width == 112)
+        #expect(client.scrollSize == CGSize(width: 112, height: 200))
+        let content = try box(id: "content", in: layout)
+        #expect(content.frame.width == 112)
+        #expect(clients[ObjectIdentifier(hidden.node)]?.size.width == 130)
+        let track = CGRect(x: 112, y: 0, width: 18, height: 80)
+        for offset in [0.0, 60.0, 120.0] {
+            _ = layout.scroll(client, to: CGPoint(x: 0, y: offset))
+            let painted = fills(in: layout.paint(scroll: 0).displayList.commands)
+            #expect(painted.filter { $0.color == Color(0, 0, 1, 1) }.map(\.rect) == [track])
+            let thumb = CGRect(x: 112, y: 48 * offset / 120, width: 18, height: 32)
+            #expect(painted.filter { $0.color == Color(1, 0, 0, 1) }.map(\.rect) == [thumb])
+        }
+    }
+
+    @Test("An automatic vertical gutter can leave a fixed child extending past the scrollport")
+    func automaticGutterChangesReachableWidth() throws {
+        let (_, layout) = makeLayout(
+            "<section id='port'><div></div></section>",
+            css: """
+                section { width: 110px; height: 50px; overflow: hidden auto }
+                section::-webkit-scrollbar { width: 14px }
+                div { width: 104px; height: 100px }
+                """
+        )
+        let port = try box(id: "port", in: layout)
+        let id = ObjectIdentifier(port.node)
+        let client = try #require(layout.clientBoxes(scroll: 0)[id])
+        #expect(client.size.width == 96)
+        #expect(client.scrollSize.width == 104)
+        #expect(layout.scroll(client, to: CGPoint(x: 20, y: 20)))
+        #expect(layout.clientBoxes(scroll: 0)[id]?.scrollOffset == CGPoint(x: 8, y: 20))
+    }
+
     @Test("Overlay colors do not reveal an idle bar", arguments: [true, false])
     func overlayColorsWaitForScrolling(vertical: Bool) throws {
         let (_, layout) = makeLayout(

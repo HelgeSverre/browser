@@ -109,12 +109,14 @@ enum Scrollbar {
         overflowsX: Bool,
         overflowsY: Bool,
         direction: String,
-        writingMode: String
+        writingMode: String,
+        verticalWidth: Double? = nil
     ) -> Edges {
         guard width != .none else { return Edges() }
         let thickness = reservedThickness(for: width)
         guard thickness > 0 else { return Edges() }
 
+        let verticalThickness = verticalWidth ?? thickness
         let mode = WritingMode(writingMode)
         let verticalMode = mode.isVertical
         let rtl = TextDirection(direction).isRTL
@@ -128,7 +130,8 @@ enum Scrollbar {
         let reserveStable = gutter.stable && blockAxisIsGutter
 
         let reservesVertical =
-            (style == .classic && (overflow.y == .scroll || (overflow.allowsWheelY && overflowsY)))
+            ((style == .classic || verticalWidth != nil)
+                && (overflow.y == .scroll || (overflow.allowsWheelY && overflowsY)))
             || (!verticalMode && reserveStable)
         let reservesHorizontal =
             (style == .classic && (overflow.x == .scroll || (overflow.allowsWheelX && overflowsX)))
@@ -155,24 +158,24 @@ enum Scrollbar {
             if reservesVertical {
                 let blockEndOnLeft = mode.isBlockRightToLeft
                 if blockEndOnLeft {
-                    edges.left = thickness
+                    edges.left = verticalThickness
                 } else {
-                    edges.right = thickness
+                    edges.right = verticalThickness
                 }
             }
         } else {
             // In horizontal writing modes, the inline axis is horizontal.
             if reservesVertical {
                 if rtl {
-                    edges.left = thickness
+                    edges.left = verticalThickness
                 } else {
-                    edges.right = thickness
+                    edges.right = verticalThickness
                 }
                 if gutter.bothEdges && reserveStable {
                     if rtl {
-                        edges.right = thickness
+                        edges.right = verticalThickness
                     } else {
-                        edges.left = thickness
+                        edges.left = verticalThickness
                     }
                 }
             }
@@ -199,7 +202,8 @@ enum Scrollbar {
             overflowsX: overflowsX,
             overflowsY: overflowsY,
             direction: box["direction"],
-            writingMode: box["writing-mode"]
+            writingMode: box["writing-mode"],
+            verticalWidth: box.scrollbarState?.vertical?.width
         )
     }
 
@@ -227,7 +231,8 @@ enum Scrollbar {
         let overflowsX = overflow.allowsWheelX && extent.width > 0
         let overflowsY = overflow.allowsWheelY && extent.height > 0
 
-        let hasVerticalBar = overflow.y == .scroll || overflowsY
+        let custom = box.scrollbarState?.vertical
+        let hasVerticalBar = (overflow.y == .scroll || overflowsY) && custom?.width != 0
         let hasHorizontalBar = overflow.x == .scroll || overflowsX
         guard hasVerticalBar || hasHorizontalBar else {
             return ScrollbarGeometry(
@@ -298,13 +303,20 @@ enum Scrollbar {
                 } else {
                     progress = 0
                 }
-                verticalThumb = thumbRect(
-                    in: track,
-                    vertical: true,
-                    viewportSize: innerHeight,
-                    contentSize: innerHeight + extent.height,
-                    progress: progress
-                )
+                verticalThumb =
+                    custom?.thumbRect(
+                        in: track,
+                        viewport: innerHeight,
+                        extent: extent.height,
+                        progress: progress
+                    )
+                    ?? thumbRect(
+                        in: track,
+                        vertical: true,
+                        viewportSize: innerHeight,
+                        contentSize: innerHeight + extent.height,
+                        progress: progress
+                    )
             } else {
                 verticalThumb = nil
             }
@@ -433,8 +445,12 @@ enum Scrollbar {
         }
 
         var commands: [DrawCommand] = []
-        if shouldPaintTrack(geom.verticalReservesSpace), let track = geom.verticalTrack {
-            commands.append(.fill(track.snapped(to: scale), trackColor, radius: 0))
+        let custom = box.scrollbarState?.vertical
+        let verticalTrackColor = custom?.track ?? trackColor
+        if shouldPaintTrack(geom.verticalReservesSpace), verticalTrackColor.w > 0,
+            let track = geom.verticalTrack
+        {
+            commands.append(.fill(track.snapped(to: scale), verticalTrackColor, radius: 0))
         }
         if shouldPaintTrack(geom.horizontalReservesSpace), let track = geom.horizontalTrack {
             commands.append(.fill(track.snapped(to: scale), trackColor, radius: 0))
@@ -444,8 +460,8 @@ enum Scrollbar {
         }
         if shouldPaintThumb(geom.verticalReservesSpace), let thumb = geom.verticalThumb {
             let snapped = thumb.snapped(to: scale)
-            let radius = min(snapped.width, snapped.height) / 2
-            let color = geom.verticalReservesSpace ? reservedThumbColor : overlayThumbColor
+            let radius = custom == nil ? min(snapped.width, snapped.height) / 2 : 0
+            let color = custom?.thumb ?? (geom.verticalReservesSpace ? reservedThumbColor : overlayThumbColor)
             if color.w > 0 {
                 commands.append(.fill(snapped, color, radius: radius))
             }
@@ -462,36 +478,61 @@ enum Scrollbar {
     }
 }
 
-/// Weak-keyed cache storing resolved scrollbar gutters per `Box` without adding stored
-/// properties to `Box` in `Layout.swift`.
-final class ScrollbarGutterCache: @unchecked Sendable {
-    static let shared = ScrollbarGutterCache()
+/// Allocate only for boxes that actually reserve a gutter or style a part.
+final class ScrollbarState {
+    var gutters = Edges()
+    var vertical: VerticalScrollbar?
+    var overflowGeneration: UInt64?
+}
 
-    private final class Entry {
-        let edges: Edges
-        init(_ edges: Edges) { self.edges = edges }
-    }
+/// An explicit legacy width makes the vertical bar a regular part of layout,
+/// even when the platform normally overlays scrollbars on top of content.
+struct VerticalScrollbar: Equatable {
+    let width: Double
+    let track: Color
+    let thumb: Color
 
-    private let lock = NSLock()
-    private let table = NSMapTable<Box, Entry>(
-        keyOptions: [.weakMemory, .objectPointerPersonality],
-        valueOptions: .strongMemory
-    )
+    init?(box: Box, style: ComputedStyle, sheet: StyleSheet) {
+        guard box.overflow.allowsWheelY, sheet.hasPseudoElementRules("-webkit-scrollbar"),
+            box.isScrollContainer, !box.usesTextControl,
+            ScrollbarWidth(style["scrollbar-width"] ?? "") == .auto,
+            (style["scrollbar-color"] ?? "auto") == "auto"
+        else { return nil }
 
-    func gutters(for box: Box) -> Edges {
-        lock.lock()
-        defer { lock.unlock() }
-        return table.object(forKey: box)?.edges ?? Edges()
-    }
-
-    func setGutters(_ edges: Edges, for box: Box) {
-        lock.lock()
-        defer { lock.unlock() }
-        if edges == Edges() {
-            table.removeObject(forKey: box)
-        } else {
-            table.setObject(Entry(edges), forKey: box)
+        func part(_ name: String) -> ComputedStyle {
+            let rules = sheet.match(box.node, pseudoElement: name)
+            return sheet.style(
+                for: rules,
+                inheriting: style,
+                containers: box.childContainers,
+                rootFontSize: box.rootFontSize
+            )
         }
+
+        let bar = part("-webkit-scrollbar")
+        if bar.displayKind == .none {
+            width = 0
+        } else {
+            guard let value = bar.resolveDimension("width", using: box.lengths, basis: 0), value.isFinite
+            else { return nil }
+            width = max(0, value.rounded())
+        }
+        func background(_ name: String) -> Color {
+            let pseudo = part(name)
+            let current = pseudo.resolvedColorProperty("color", currentColor: box.color) ?? box.color
+            return pseudo.resolvedColorProperty("background-color", currentColor: current) ?? .zero
+        }
+        track = background("-webkit-scrollbar-track")
+        thumb = background("-webkit-scrollbar-thumb")
+    }
+
+    func thumbRect(in track: CGRect, viewport: Double, extent: Double, progress: Double) -> CGRect {
+        // Custom parts fill the track cross-section. Keep a usable minimum
+        // grip, round its length and truncate travel to whole CSS pixels.
+        let length = min(track.height, max(20, (track.height * viewport / (viewport + extent)).rounded()))
+        let travel = track.height - length
+        let offset = progress > 0 ? min(travel, max(1, floor(progress * travel))) : 0
+        return CGRect(x: track.minX, y: track.minY + offset, width: track.width, height: length)
     }
 }
 
@@ -499,12 +540,11 @@ extension Box {
     var scrollbarWidth: ScrollbarWidth { ScrollbarWidth(self["scrollbar-width"]) }
     var scrollbarGutter: ScrollbarGutter { ScrollbarGutter(self["scrollbar-gutter"]) }
 
-    var scrollbarGutters: Edges {
-        ScrollbarGutterCache.shared.gutters(for: self)
-    }
+    var scrollbarGutters: Edges { scrollbarState?.gutters ?? Edges() }
 
     func setScrollbarGutters(_ gutters: Edges) {
-        ScrollbarGutterCache.shared.setGutters(gutters, for: self)
+        if scrollbarState == nil && gutters != Edges() { scrollbarState = ScrollbarState() }
+        scrollbarState?.gutters = gutters
     }
 
     func scrollbarGeometry(in paddingBox: CGRect, style: ScrollbarStyle) -> ScrollbarGeometry {

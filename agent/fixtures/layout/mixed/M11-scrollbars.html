@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><meta name="show-scrollbars"><link rel="stylesheet" href="../common.css"><title>Vertical scrollbar parts</title>
+<style>
+section > div { display:flex; gap:12px; padding:8px }
+div > div { overflow-y:scroll; width:136px; height:80px; --bar:18px }
+div > div::-webkit-scrollbar { width:var(--bar) }
+div > div::-webkit-scrollbar-track { background:#7445c7 }
+div > div::-webkit-scrollbar-thumb { background:#b4530a }
+b { height:200px }
+</style>
+<section title="An explicit track narrows the child unless scrollbars are hidden"><div>
+<div><b></b></div>
+<div style="scrollbar-width:none"><b></b></div>
+</div></section>
+<section title="A narrower bar and an empty gutter on a short automatic scroller"><div>
+<div style="--bar:10px;overflow-y:auto"><b></b></div>
+<div style="--bar:10px;overflow-y:auto"><b style="height:40px"></b></div>
+</div></section>
