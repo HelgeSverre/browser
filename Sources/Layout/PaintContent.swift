@@ -79,9 +79,16 @@ extension PaintPass {
 
     func recordHit(of text: TextSource, at origin: CGPoint = .zero, in target: BoxPaintTarget) {
         guard let owner = text.owner else { return }
+        // Run bounds use fractional glyph metrics for selection. Hit testing
+        // follows the same snapped font edges as the inline fragment.
+        var bounds = text.bounds
+        if let metrics = text.styleSource?.fontMetrics {
+            bounds.origin.y = text.origin.y - metrics.ascent
+            bounds.size.height = metrics.ascent + metrics.descent
+        }
         interactions.recordHit(
             owner,
-            bounds: text.bounds.offsetBy(dx: origin.x, dy: origin.y),
+            bounds: bounds.offsetBy(dx: origin.x, dy: origin.y),
             clippingTo: target.contentClip,
             cursor: text.cursor,
             pointerEvents: text.pointerEvents,

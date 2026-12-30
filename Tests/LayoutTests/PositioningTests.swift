@@ -148,10 +148,16 @@ struct PositioningTests {
         }
     }
 
-    @Test("Relative offsets move an inline box with its text, atomic boxes and hit area")
-    func relativeInlineOffset() throws {
+    @Test(
+        "Relative offsets move an inline box with its text, atomic boxes and hit area",
+        arguments: ["Menlo", "Arial"]
+    )
+    func relativeInlineOffset(family: String) throws {
         func page(_ offset: String) -> Page {
-            Page("<div>x<u style='position:relative;\(offset)'>word<b></b></u><s>after</s></div>")
+            Page(
+                "<div>x<u style='position:relative;\(offset)'>word<b></b></u><s>after</s></div>",
+                css: Self.css + " u { font-family:\(family) }"
+            )
         }
         func text(_ page: Page) -> [String: CGPoint] {
             var origins: [String: CGPoint] = [:]
@@ -174,11 +180,17 @@ struct PositioningTests {
         #expect(text(moved)["word"] == CGPoint(x: origin.x + shift.x, y: origin.y + shift.y))
         #expect(text(moved)["after"] == text(still)["after"])
 
-        let word = try #require(moved.rects("u").first)
-        let hit = moved.engine.paint(scroll: 0).hitRegions.last {
-            $0.contains(CGPoint(x: word.minX + 1, y: 24))
+        let word = try moved.rect("u")
+        let regions = moved.engine.paint(scroll: 0).hitRegions
+        let owner = try moved.id("u")
+        func hitsWord(at y: CGFloat) -> Bool {
+            regions.last { $0.contains(CGPoint(x: word.minX + 1, y: y)) }?.nodeID == owner
         }
-        #expect(try hit?.nodeID == moved.id("u"))
+        #expect(!hitsWord(at: word.minY - 1))
+        #expect(hitsWord(at: word.minY))
+        #expect(hitsWord(at: word.maxY - 1))
+        #expect(!hitsWord(at: word.maxY))
+        #expect(!hitsWord(at: 24))
     }
 
     @Test(
