@@ -358,8 +358,8 @@ extension Engine {
             let cascaded = cascadedStyle(for: box.node, parent: styleParent, pseudoElement: box.pseudoElement)
             if !box.hasViewportTypography, hasViewportTypography(cascaded) { return false }
             let updated = resolvedFontSize(in: cascaded, parent: styleParent)
-            if box.overflow.allowsWheelY,
-                VerticalScrollbar(box: box, style: updated, sheet: sheet) != box.scrollbarState?.vertical
+            if box.overflow.allowsWheelX || box.overflow.allowsWheelY,
+                ScrollbarParts(box: box, style: updated, sheet: sheet) != box.scrollbarState?.parts
             {
                 return false
             }
