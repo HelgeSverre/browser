@@ -790,12 +790,61 @@ import Testing
                   gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts, 2, Number.MAX_SAFE_INTEGER);
                   const overflowErr3 = gl.getError();
 
+                  // Non-zero byteOffset subarray uploads must read strictly inside the view.
+                  const backing = new ArrayBuffer(32 * 4);
+                  const fullF32 = new Float32Array(backing);
+                  fullF32.fill(99);
+                  fullF32[4 + 0] = 1; fullF32[4 + 5] = 1; fullF32[4 + 10] = 1; fullF32[4 + 15] = 1;
+                  fullF32[4 + 1] = 0; fullF32[4 + 2] = 0; fullF32[4 + 3] = 0;
+                  fullF32[4 + 4] = 0; fullF32[4 + 6] = 0; fullF32[4 + 7] = 0;
+                  fullF32[4 + 8] = 0; fullF32[4 + 9] = 0; fullF32[4 + 11] = 0;
+                  fullF32[4 + 12] = 0; fullF32[4 + 13] = 0; fullF32[4 + 14] = 0;
+                  fullF32[22] = 0; fullF32[23] = 0; fullF32[24] = 1; fullF32[25] = 1;
+                  const matSub = new Float32Array(backing, 4 * 4, 16);
+                  const vecSub = new Float32Array(backing, 22 * 4, 4);
+                  gl.uniformMatrix4fv(gl.getUniformLocation(p, "uM"), false, matSub);
+                  gl.uniform4fv(gl.getUniformLocation(p, "uC"), vecSub);
+                  gl.drawArrays(gl.TRIANGLES, 0, 3);
+                  const pxSub = new Uint8Array(4);
+                  gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pxSub);
+
+                  // DataView slice upload into bufferSubData + ArrayBuffer non-zero offset rejection.
+                  const dv = new DataView(verts.buffer, 2 * 4, 6 * 4);
+                  gl.bufferSubData(gl.ARRAY_BUFFER, 0, dv);
+                  const abErr = (() => {
+                    gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts.buffer, 1, 0);
+                    return gl.getError() === gl.INVALID_VALUE;
+                  })();
+
+                  // Resizable ArrayBuffer views are rejected for fixed-length WebGL buffer/uniform APIs.
+                  let resizableUniformThrew = false;
+                  let resizableBufferThrew = false;
+                  try {
+                    const rab = new ArrayBuffer(16 * 4, { maxByteLength: 32 * 4 });
+                    const rview = new Float32Array(rab);
+                    try { gl.uniformMatrix4fv(gl.getUniformLocation(p, "uM"), false, rview); }
+                    catch (e) { resizableUniformThrew = e instanceof TypeError; }
+                    try { gl.bufferSubData(gl.ARRAY_BUFFER, 0, rview); }
+                    catch (e) { resizableBufferThrew = e instanceof TypeError; }
+                  } catch {}
+
+                  // Clearing the active program must invalidate cached uniform program state.
+                  const locC = gl.getUniformLocation(p, "uC");
+                  gl.useProgram(null);
+                  gl.uniform4fv(locC, vecSub);
+                  const noProgErr = gl.getError() === gl.INVALID_OPERATION;
+
                   document.title = [
                     Array.from(pxTyped).join(","),
                     Array.from(pxArray).join(","),
+                    Array.from(pxSub).join(","),
                     overflowErr1 === gl.INVALID_VALUE,
                     overflowErr2 === gl.INVALID_VALUE,
                     overflowErr3 === gl.INVALID_VALUE,
+                    abErr,
+                    resizableUniformThrew,
+                    resizableBufferThrew,
+                    noProgErr,
                     gl.getError()
                   ].join("|");
                 </script>
@@ -804,7 +853,7 @@ import Testing
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "0,255,0,255|255,0,0,255|true|true|true|0")
+        #expect(page.title == "0,255,0,255|255,0,0,255|0,0,255,255|true|true|true|true|true|true|true|0")
     }
 
     @Test func webgl1GatesBlendMinMaxBehindExtBlendMinMax() async throws {

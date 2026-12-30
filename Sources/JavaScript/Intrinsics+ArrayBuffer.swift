@@ -198,6 +198,37 @@ final class JSArrayBuffer {
         }
     }
 
+    /// Borrows the raw bytes in `range` without allocating for owned storage.
+    /// `body` must not re-enter JavaScript or detach/resize this buffer.
+    @inline(__always)
+    func withUnsafeBytes<Result>(
+        in range: Range<Int>,
+        _ body: (UnsafeRawBufferPointer) throws -> Result
+    ) throws -> Result {
+        if let pointer = ownedBasePointer {
+            guard range.lowerBound >= 0, range.upperBound <= ownedCount else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            guard !range.isEmpty else {
+                return try body(UnsafeRawBufferPointer(start: nil, count: 0))
+            }
+            return try body(
+                UnsafeRawBufferPointer(
+                    start: pointer.advanced(by: range.lowerBound),
+                    count: range.count
+                )
+            )
+        }
+        return try withBytes { bytes in
+            guard range.lowerBound >= 0, range.upperBound <= bytes.count else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            return try bytes.withUnsafeBytes { raw in
+                try body(UnsafeRawBufferPointer(rebasing: raw[range]))
+            }
+        }
+    }
+
     /// Typed arrays use the platform's native byte order.
     @inline(__always)
     func integer<T: FixedWidthInteger & BitwiseCopyable>(at offset: Int, as type: T.Type) throws -> T {
