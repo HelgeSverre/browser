@@ -2067,6 +2067,36 @@ struct ViewportTests {
         #expect(window.window?.title == "First")
     }
 
+    @Test func viewportAnchorsAfterStickyResizeUnlessScrollChanges() async throws {
+        let content = Content()
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try """
+        <style>
+          body { margin:0 } header { position:sticky; top:10px; height:70px }
+          .small { height:45px } article { height:200px }
+        </style>
+        <div style="height:180px"></div><header></header><article></article><article></article>
+        <script>const bar = document.querySelector('header')</script>
+        """.write(to: url, atomically: true, encoding: .utf8)
+        _ = try await content.navigate(to: url)
+        let console = try #require(await content.console)
+        func paint(_ scroll: Double) async throws -> Double? {
+            let request = FrameRequest(size: CGSize(width: 240, height: 160), scale: 1, scroll: scroll)
+            return try await content.prepareFrame(for: request, scrolling: nil)?.0.request.scroll
+        }
+        #expect(try await paint(220) == 220)
+        _ = try await content.evaluateConsole("bar.className='small'", in: console)
+        #expect(try await paint(220) == 195)
+        #expect(try await paint(195) == 195)
+        _ = try await content.evaluateConsole("bar.className=''", in: console)
+        #expect(try await paint(215) == 215)
+        _ = try await content.evaluateConsole("bar.style.height='40px';scrollTo(0,150)", in: console)
+        #expect(try await paint(215) == 150)
+        _ = try await content.evaluateConsole("bar.style.height='60px'", in: console)
+        #expect(try await paint(0) == 0)
+    }
+
     @Test func fragmentNavigationRestoresScrollAndSkipsMissingTargets() async throws {
         let content = Content()
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")

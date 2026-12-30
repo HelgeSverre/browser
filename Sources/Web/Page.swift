@@ -942,8 +942,7 @@ public final class Page {
             return layers
         }
         layout.didPresent = { [weak self] layout, viewport, result in
-            self?.location.history.scroll = viewport.scroll
-            self?.scrollAnchor = layout.scrollAnchor(in: viewport)
+            self?.recordScroll(in: layout, viewport: viewport)
             self?.clientGeometry?.didPresent(layout, viewport: viewport)
             self?.scripts?.loadedCanvases?.didPresentFrame()
             self?.scripts?.performance.didPresent(result) {
@@ -1093,18 +1092,43 @@ public final class Page {
         makeLayout(viewport: viewport).scrollOffset(forFragment: fragment)
     }
 
+    var needsScrollAnchorUpdate: Bool {
+        scrollAnchor?.node != nil && clientGeometry?.awaitsPresentation == true
+            && clientGeometry?.viewport?.scroll == location.history.scroll
+    }
+
+    func recordScroll(in layout: LayoutEngine, viewport: LayoutViewport) {
+        location.history.scroll = viewport.scroll
+        scrollAnchor = layout.scrollAnchor(in: viewport)
+    }
+
     package func takeRequestedScroll() -> Double? {
         clientGeometry?.takeRequestedScroll()
     }
 
-    package func takeRequestedScroll(in layout: LayoutEngine, explicit: Double? = nil) -> Double? {
+    /// A host may keep its own scroll position. Only compensate for reflow if
+    /// it is still showing the position where we selected the anchor.
+    package func takeRequestedScroll(
+        in layout: LayoutEngine,
+        explicit: Double? = nil,
+        preserving scroll: Double? = nil
+    ) -> Double? {
         defer { location.pendingScroll = nil }
         if let requested = takeRequestedScroll() ?? explicit { return requested }
         switch location.pendingScroll {
         case .position(let offset): return offset
         case .fragment(let fragment):
             return layout.fragmentScrollOffset(fragment, from: history.scroll ?? 0)
-        case nil: return nil
+        case nil:
+            guard let scroll, scroll > 0, scroll == location.history.scroll,
+                let anchor = scrollAnchor, let viewport = clientGeometry?.viewport
+            else { return nil }
+            let adjusted = layout.anchoredScrollOffset(
+                for: anchor,
+                from: scroll,
+                viewportHeight: viewport.size.height
+            )
+            return adjusted == scroll ? nil : adjusted
         }
     }
 
@@ -1115,20 +1139,12 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutResult {
         let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
-        let requested = takeRequestedScroll(in: layout, explicit: scroll)
+        let previous = location.history.scroll ?? 0
         let offset: Double
-        if let requested {
+        if let requested = takeRequestedScroll(in: layout, explicit: scroll, preserving: previous) {
             offset = requested
-        } else if let previousScroll = location.history.scroll, previousScroll > 0 {
-            if let anchor = scrollAnchor {
-                offset = layout.anchoredScrollOffset(
-                    for: anchor,
-                    from: previousScroll,
-                    viewportHeight: viewport.height
-                )
-            } else {
-                offset = max(0, min(max(0, layout.contentHeight - viewport.height), previousScroll))
-            }
+        } else if previous > 0 {
+            offset = max(0, min(layout.contentHeight - viewport.height, previous))
         } else {
             offset = url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
         }
@@ -2562,6 +2578,7 @@ public final class Page {
         viewportWidth = size.width
         viewportHeight = size.height
         let resizedFrom = previous?.size == size ? nil : previous?.size
+        if resizedFrom != nil { scrollAnchor = nil }
         let scaleChanged = mediaScale != scale
         mediaScale = scale
         if updatePreferences(preferences, resizedFrom: resizedFrom) { return true }

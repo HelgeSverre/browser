@@ -1466,9 +1466,10 @@ private actor HeadlessTarget {
             guard let current = page else { return }
             // Collect geometry before reading deadlines. The paint queues observer
             // callbacks as document tasks and never enters script from layout.
-            if !runsDocumentTask, current.automationNeedsObserverPaint {
+            if !runsDocumentTask, current.automationNeedsPresentation {
                 let layout = current.makeLayout(viewport: viewport, scale: scale)
-                if let requested = current.takeRequestedScroll(in: layout) { scrollOffset = requested }
+                scrollOffset =
+                    current.takeRequestedScroll(in: layout, preserving: scrollOffset) ?? scrollOffset
                 _ = layout.paint(scroll: scrollOffset)
             }
             let (deadline, fetching) = current.observeTasks(wake)
@@ -1675,6 +1676,7 @@ private actor HeadlessTarget {
             let neededHeight = max(viewport.height, clip.maxY.rounded(.up))
             result = layout.paint(scroll: 0, canvasHeight: neededHeight)
         } else {
+            scrollOffset = page.takeRequestedScroll(in: layout, preserving: scrollOffset) ?? scrollOffset
             result = layout.paint(scroll: scrollOffset)
         }
 

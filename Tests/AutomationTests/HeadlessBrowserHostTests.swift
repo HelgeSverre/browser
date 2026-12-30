@@ -1225,6 +1225,47 @@ struct HeadlessBrowserHostTests {
         #expect(title == .string("settled"))
     }
 
+    @Test(arguments: [true, false])
+    func headlessKeepsVisibleContentAfterStickyResize(anchoring: Bool) async throws {
+        let host = HeadlessBrowserHost()
+        let html = """
+            <style>
+              html { overflow-anchor:\(anchoring ? "auto" : "none") }
+              body { margin:0 } header { position:sticky; top:10px; height:60px }
+            </style>
+            <div style="height:160px"></div><header></header><main style="height:400px"></main>
+            """
+        let target = try await host.createTarget(
+            url: "data:text/html;base64," + Data(html.utf8).base64EncodedString(),
+            width: 240,
+            height: 160,
+            userContextId: nil
+        )
+        func paint() async throws -> Double {
+            _ = try await host.captureScreenshot(
+                targetId: target.id,
+                options: AutomationScreenshotOptions(format: .png)
+            )
+            return try await host.layoutMetrics(targetId: target.id).scrollY
+        }
+        try await host.dispatchMouseEvent(
+            targetId: target.id,
+            event: AutomationMouseEvent(kind: .wheel, x: 100, y: 100, deltaY: 190)
+        )
+        // A scroll listener can resize the header before the next paint.
+        #expect(try await host.layoutMetrics(targetId: target.id).scrollY == 190)
+        _ = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "document.querySelector('header').style.height='40px'",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(try await paint() == (anchoring ? 170 : 190))
+        try await host.closeTarget(target.id)
+    }
+
     @Test func screenshotsCookiesEmulationAndEventStreaming() async throws {
         let host = HeadlessBrowserHost(dialogTimeout: .seconds(2))
         let stream = await host.events()
