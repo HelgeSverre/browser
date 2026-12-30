@@ -73,15 +73,22 @@ The controller starts upstream wptserve on two ephemeral HTTP ports at
 port to the worker in `BROWSER_WPT_ALTERNATE_PORT`. The engine session blocks
 other origins.
 
-For testharness entries marked `testdriver`, the worker drives top-level
-`test_driver.click(element)` through the browser's pointer input path. It
-checks for removed and covered targets before pressing. The vendor script
-enables automation mode so unsupported actions such as `send_keys` reject
-without waiting for a person. Frame clicks are unsupported. HTTPS, alternate
+For testharness entries marked `testdriver`, the vendor script queues two
+actions in the top document.
+
+- `test_driver.click(element)` checks for removed and covered targets before
+  pressing through the pointer input path.
+- `test_driver.send_keys(element, text)` focuses a text or number input or
+  textarea and dispatches printable key presses and releases. The engine
+  handles editing, including cancellation. The driver rejects stale,
+  disabled or read-only fields, changes of focus between characters, and
+  sequences containing control characters or special WebDriver keys.
+
+Frame input and other testdriver actions are unsupported. HTTPS, alternate
 hosts and WebSockets lack their normal environment. Pages that require them
-may fail or pass for the wrong reason. Test262 here measures the WPT iframe integration. Use the
-dedicated JavaScript harness for language conformance. These measurements
-cannot be compared directly to wpt.fyi browser results.
+may fail or pass for the wrong reason. Test262 here measures the WPT iframe
+integration. Use the dedicated JavaScript harness for language conformance.
+These measurements cannot be compared directly to wpt.fyi browser results.
 
 ## Check the tooling
 
