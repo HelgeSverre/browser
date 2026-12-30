@@ -3065,25 +3065,95 @@ struct StyleSheetTests {
     #expect(!style.hasFilterProperty)
 }
 
-@Test func styleSheetHasPseudoElementRulesReflectsOwnAndShadowSheets() {
+@Test func styleSheetHasPseudoElementRulesReflectsOwnAndShadowSheets() throws {
     let base = StyleSheet(author: "p { color: black; }", userAgent: "", viewportWidth: 800)
     #expect(!base.hasPseudoElementRules("first-letter"))
     #expect(!base.hasPseudoElementRules("first-line"))
     #expect(!base.hasPseudoElementRules("selection"))
+    #expect(!base.hasPseudoElementRules("details-content"))
+    #expect(!base.hasSelectionRules)
 
     let withPseudos = StyleSheet(
-        author: "p::first-letter { font-size: 2em; } ::selection { background: yellow; }",
+        author:
+            "p::first-letter { font-size: 2em; } ::selection { background: yellow; } details::details-content { color: blue; }",
         userAgent: "",
         viewportWidth: 800
     )
     #expect(withPseudos.hasPseudoElementRules("first-letter"))
     #expect(!withPseudos.hasPseudoElementRules("first-line"))
     #expect(withPseudos.hasPseudoElementRules("selection"))
+    #expect(withPseudos.hasPseudoElementRules("details-content"))
     #expect(withPseudos.hasSelectionRules)
 
     let shadowHost = Node(tag: "div")
-    let shadowSheet = StyleSheet(author: "p::first-line { color: red; }", userAgent: "", viewportWidth: 800)
+    let shadowSheet = StyleSheet(
+        author: "p::first-line { color: red; } ::highlight(mark) { color: green; }",
+        userAgent: "",
+        viewportWidth: 800
+    )
     let combined = base.withShadowSheets([ObjectIdentifier(shadowHost): shadowSheet])
     #expect(combined.hasPseudoElementRules("first-line"))
+    #expect(combined.hasPseudoElementRules("highlight(mark)"))
     #expect(!combined.hasPseudoElementRules("first-letter"))
+    #expect(!base.hasPseudoElementRules("first-line"))
+
+    // Replacing shadow sheets clears pseudo-elements contributed only by the previous shadow sheet.
+    let cleared = combined.withShadowSheets([:])
+    #expect(!cleared.hasPseudoElementRules("first-line"))
+    #expect(!cleared.hasPseudoElementRules("highlight(mark)"))
+    #expect(combined.hasPseudoElementRules("first-line"))
+
+    // Incremental insert/delete updates both own and shadow-combined pseudo-element caches.
+    var mutated = combined
+    let beforeIDRaw = mutated.appendAuthorRule("p::before { content: 'x'; }")
+    let beforeID = try #require(beforeIDRaw)
+    let lineIDRaw = mutated.appendAuthorRule("p::first-line { color: navy; }")
+    let lineID = try #require(lineIDRaw)
+    #expect(mutated.hasPseudoElementRules("before"))
+    #expect(!combined.hasPseudoElementRules("before"))
+    let removedBefore = mutated.deleteAuthorRule(id: beforeID)
+    #expect(removedBefore)
+    #expect(!mutated.hasPseudoElementRules("before"))
+    let removedLine = mutated.deleteAuthorRule(id: lineID)
+    #expect(removedLine)
+    #expect(mutated.hasPseudoElementRules("first-line"))
+}
+
+@Test func styleSheetCopyOnWriteIsolatesMutations() throws {
+    let original = StyleSheet(
+        author: "p { color: rgb(1, 2, 3); } @media (min-width: 900px) { p { color: rgb(4, 5, 6); } }",
+        userAgent: "",
+        viewportWidth: 800
+    )
+    let p = Node(tag: "p")
+
+    var appended = original
+    let addedIDRaw = appended.appendAuthorRule("p { color: rgb(7, 8, 9); }")
+    let addedID = try #require(addedIDRaw)
+    #expect(appended.style(for: p)["color"] == "rgb(7, 8, 9)")
+    #expect(original.style(for: p)["color"] == "rgb(1, 2, 3)")
+
+    var deleted = appended
+    let removedAdded = deleted.deleteAuthorRule(id: addedID)
+    #expect(removedAdded)
+    #expect(deleted.style(for: p)["color"] == "rgb(1, 2, 3)")
+    #expect(appended.style(for: p)["color"] == "rgb(7, 8, 9)")
+
+    let dark = original.preferring(dark: true)
+    #expect(dark.prefersDark)
+    #expect(!original.prefersDark)
+
+    let wide = original.resized(to: 1000)
+    #expect(wide.style(for: p)["color"] == "rgb(4, 5, 6)")
+    #expect(original.style(for: p)["color"] == "rgb(1, 2, 3)")
+
+    let sameWidth = original.resized(to: 800)
+    #expect(sameWidth.style(for: p)["color"] == "rgb(1, 2, 3)")
+    #expect(!original.hasRegisteredProperties)
+    let reg = try #require(
+        PropertyRegistration(unquotedSyntax: "<color>", inherits: false, initialValue: "red")
+    )
+    let registered = original.registering(["--x": reg])
+    #expect(registered.hasRegisteredProperties)
+    #expect(!original.hasRegisteredProperties)
 }

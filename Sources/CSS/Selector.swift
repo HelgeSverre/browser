@@ -1299,9 +1299,37 @@ private enum Condition: Sendable {
 
 /// Consume one CSS identifier with the same escapes and name grammar as selectors.
 func cssIdentifier(_ text: String) -> String? {
-    var parser = SelectorParser(input: Array(text), depth: 0, allowsHas: true)
-    guard let name = parser.identifier(), parser.next == nil else { return nil }
-    return name
+    let bytes = text.utf8
+    guard let first = bytes.first else { return nil }
+    var cursor = bytes.index(after: bytes.startIndex)
+    if first == 0x2D {  // '-'
+        guard cursor < bytes.endIndex else { return nil }
+        let second = bytes[cursor]
+        if second == 0x5C || second >= 0x80 {
+            var parser = SelectorParser(input: Array(text), depth: 0, allowsHas: true)
+            guard let name = parser.identifier(), parser.next == nil else { return nil }
+            return name
+        }
+        guard second == 0x2D || SelectorParser.isASCIIIdentifierStart(second) else { return nil }
+        cursor = bytes.index(after: cursor)
+    } else if first == 0x5C || first >= 0x80 {
+        var parser = SelectorParser(input: Array(text), depth: 0, allowsHas: true)
+        guard let name = parser.identifier(), parser.next == nil else { return nil }
+        return name
+    } else if !SelectorParser.isASCIIIdentifierStart(first) {
+        return nil
+    }
+    while cursor < bytes.endIndex {
+        let byte = bytes[cursor]
+        if byte == 0x5C || byte >= 0x80 {
+            var parser = SelectorParser(input: Array(text), depth: 0, allowsHas: true)
+            guard let name = parser.identifier(), parser.next == nil else { return nil }
+            return name
+        }
+        guard SelectorParser.isASCIIIdentifierCodePoint(byte) else { return nil }
+        cursor = bytes.index(after: cursor)
+    }
+    return text
 }
 
 /// Cursor over a single complex selector. Invalid predicates fail closed.
@@ -1636,8 +1664,61 @@ private struct SelectorParser {
     }
 
     mutating func identifier() -> String? {
-        guard startsIdentifier() else { return nil }
+        let start = index
+        guard start < input.count else { return nil }
+        if let first = input[start].asciiValue {
+            var cursor = start
+            if first == 0x2D {  // '-'
+                guard start + 1 < input.count else { return nil }
+                guard let second = input[start + 1].asciiValue else {
+                    return identifierSlow()
+                }
+                if second == 0x5C {  // '\'
+                    return identifierSlow()
+                }
+                guard second == 0x2D || Self.isASCIIIdentifierStart(second) else { return nil }
+                cursor = start + 2
+            } else if first == 0x5C {  // '\'
+                return identifierSlow()
+            } else if Self.isASCIIIdentifierStart(first) {
+                cursor = start + 1
+            } else {
+                return nil
+            }
+            while cursor < input.count {
+                guard let byte = input[cursor].asciiValue else {
+                    return identifierSlow(asciiPrefixEnd: cursor)
+                }
+                if byte == 0x5C {  // '\'
+                    return identifierSlow(asciiPrefixEnd: cursor)
+                }
+                guard Self.isASCIIIdentifierCodePoint(byte) else { break }
+                cursor += 1
+            }
+            let count = cursor - start
+            index = cursor
+            return asciiString(from: start, count: count)
+        }
+        return identifierSlow()
+    }
+
+    private func asciiString(from start: Int, count: Int) -> String {
+        String(unsafeUninitializedCapacity: count) { buffer in
+            for offset in 0..<count {
+                buffer[offset] = input[start + offset].asciiValue!
+            }
+            return count
+        }
+    }
+
+    private mutating func identifierSlow(asciiPrefixEnd: Int? = nil) -> String? {
         var name = ""
+        if let asciiPrefixEnd, asciiPrefixEnd > index {
+            name = asciiString(from: index, count: asciiPrefixEnd - index)
+            index = asciiPrefixEnd
+        } else if !startsIdentifier() {
+            return nil
+        }
         while let c = next {
             if c == "\\" {
                 if let escaped = cssEscape(in: input, at: index) {
@@ -1658,6 +1739,22 @@ private struct SelectorParser {
             }
         }
         return name.isEmpty ? nil : name
+    }
+
+    @inline(__always)
+    static func isASCIIIdentifierStart(_ byte: UInt8) -> Bool {
+        (byte >= 0x61 && byte <= 0x7A)
+            || (byte >= 0x41 && byte <= 0x5A)
+            || byte == 0x5F
+    }
+
+    @inline(__always)
+    static func isASCIIIdentifierCodePoint(_ byte: UInt8) -> Bool {
+        (byte >= 0x61 && byte <= 0x7A)
+            || (byte >= 0x41 && byte <= 0x5A)
+            || (byte >= 0x30 && byte <= 0x39)
+            || byte == 0x2D
+            || byte == 0x5F
     }
 
     private func startsIdentifier() -> Bool {
