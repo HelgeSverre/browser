@@ -2607,13 +2607,13 @@ struct InlineTests {
 
         let document = HTMLParser.parse(
             """
-            <!doctype html><body><span style="display:ruby">Base<span
-            style="display:ruby-text;font-size:50%;line-height:1">note</span></span></body>
+            <!doctype html><body><i>A</i><span style="display:ruby">Base<span
+            style="display:ruby-text;font-size:50%;line-height:1">note</span></span><i>B</i><br><i>C</i></body>
             """
         )
         let layout = LayoutEngine(
             document,
-            css: "body { \(baseCSS) }",
+            css: "body { \(baseCSS) } i { font-style: normal }",
             viewport: CGSize(width: 300, height: 100),
             images: [:],
             fonts: [:]
@@ -2625,6 +2625,18 @@ struct InlineTests {
         #expect(baseRect.width > 0 && annotation.width > 0)
         #expect(abs(baseRect.minY - annotation.minY - 7) < 0.01)
         #expect(abs(annotation.midX - baseRect.midX) < 0.1)
+
+        // Ordinary inline boxes follow the font, even when an annotation enlarges the line.
+        let letters = document.descendants.filter { $0.tag == "i" }
+        let rects = try letters.map { node in
+            try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+        #expect(rects.count == 3)
+        for rect in rects.prefix(2) {
+            #expect(rect.minY == baseRect.minY)
+            #expect(rect.height == baseRect.height)
+        }
+        #expect(rects.last?.height == baseRect.height)
 
         // A block ruby container creates the same tracks as inline ruby
         // inside its own block, leaving the surrounding text on separate lines.

@@ -2210,8 +2210,17 @@ private struct InlineLineAccumulator {
                 if let owner = boxOwner,
                     !container.decoratedInlines.contains(ObjectIdentifier(owner))
                 {
-                    let line = CGRect(x: x, y: cursor, width: itemWidth, height: height)
-                    container.interactionFragments.append((line.offsetBy(dx: offset.x, dy: offset.y), owner))
+                    // Inline fragments follow their font baseline. Extra leading and
+                    // annotation space belong to the surrounding line.
+                    var fragment = CGRect(x: x, y: cursor, width: itemWidth, height: height)
+                    if owner !== containerOwner {
+                        let metrics = box.fontMetrics
+                        fragment.origin.y = baseline - metrics.ascent
+                        fragment.size.height = metrics.ascent + metrics.descent
+                    }
+                    container.interactionFragments.append(
+                        (fragment.offsetBy(dx: offset.x, dy: offset.y), owner)
+                    )
                 }
                 x += itemWidth
                 // A separating edge already advances x and starts a new fragment.
