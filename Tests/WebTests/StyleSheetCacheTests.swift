@@ -537,6 +537,195 @@ import Testing
         #expect(page.computedStyle(for: target)["width"] == "40px")
         #expect(page.computedStyle(for: target)["padding-top"] == "6px")
     }
+
+    @Test func constructedStyleSheetDefersRuleWrappingAndInvalidatesOnlyWhenAdopted() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: "<body><p id='target'>text</p></body>",
+            url: URL(string: "https://cache-test.example.test/constructed.html")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 320, height: 200))
+        )
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+
+        // Unadopted constructed stylesheet mutations do not bump authorSheets.revision.
+        let beforeUnadopted = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            """
+            window.__sheet = new CSSStyleSheet();
+            window.__sheet.replaceSync('p { width: 42px; }');
+            window.__sheet.disabled = true;
+            window.__sheet.disabled = false;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision == beforeUnadopted)
+
+        // Adopting applies the deferred source to the cascade; later cssRules access materializes lazily.
+        _ = try await page.evaluateConsole(
+            """
+            document.adoptedStyleSheets = [window.__sheet];
+            document.title = getComputedStyle(document.getElementById('target')).width;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeUnadopted)
+        #expect(page.title == "42px")
+
+        let beforeRuleEdit = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            """
+            const countBefore = window.__sheet.cssRules.length;
+            window.__sheet.insertRule('p { height: 19px; }', 1);
+            const countAfter = window.__sheet.cssRules.length;
+            window.__sheet.deleteRule(0);
+            document.title = [
+              countBefore,
+              countAfter,
+              window.__sheet.cssRules.length,
+              getComputedStyle(document.getElementById('target')).height
+            ].join(',');
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeRuleEdit)
+        #expect(page.title == "1,2,1,19px")
+
+        // @import inside replaceSync stays ignored while subsequent rules still apply.
+        _ = try await page.evaluateConsole(
+            """
+            window.__sheet.replaceSync('@import "ignored.css"; p { margin-top: 9px; }');
+            document.title = window.__sheet.cssRules.length + ':' + getComputedStyle(document.getElementById('target')).marginTop;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "1:9px")
+        #expect(page.computedStyle(for: target)["margin-top"] == "9px")
+
+        // Disabling an adopted sheet invalidates and stops applying its rules.
+        let beforeDisable = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            "window.__sheet.disabled = true;",
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeDisable)
+        #expect(page.computedStyle(for: target)["margin-top"] != "9px")
+    }
+
+    @Test func sharedAdoptedShadowSheetsComposeDistinctCombinationsAndTrackViewport() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: "<body><div id='a'></div><div id='b'></div></body>",
+            url: URL(string: "https://cache-test.example.test/shadow-cache.html")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 400, height: 240))
+        )
+        _ = try await page.evaluateConsole(
+            """
+            window.__shared = new CSSStyleSheet();
+            window.__shared.replaceSync(':host { --pad: 8px; } @media (min-width: 500px) { :host { --pad: 24px; } }');
+            const localA = new CSSStyleSheet();
+            localA.replaceSync('span { padding-left: var(--pad); width: 30px; display: block; }');
+            const localB = new CSSStyleSheet();
+            localB.replaceSync('span { padding-left: var(--pad); width: 60px; display: block; }');
+
+            const srA = document.getElementById('a').attachShadow({ mode: 'open' });
+            srA.adoptedStyleSheets = [window.__shared, localA];
+            srA.innerHTML = '<span id="s">a</span>';
+
+            const srB = document.getElementById('b').attachShadow({ mode: 'open' });
+            srB.adoptedStyleSheets = [window.__shared, localB];
+            srB.innerHTML = '<span id="s">b</span>';
+
+            const read = () => [
+              getComputedStyle(srA.getElementById('s')).paddingLeft,
+              getComputedStyle(srA.getElementById('s')).width,
+              getComputedStyle(srB.getElementById('s')).paddingLeft,
+              getComputedStyle(srB.getElementById('s')).width
+            ].join(',');
+            window.__read = read;
+            document.title = read();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "8px,30px,8px,60px")
+
+        // Resizing across the media query breakpoint updates cached shadow sheets.
+        _ = page.viewportDidResize(to: CGSize(width: 600, height: 240), scale: 1, scrollbarStyle: .overlay)
+        _ = try await page.evaluateConsole(
+            "document.title = window.__read();",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "24px,30px,24px,60px")
+
+        // Mutating the shared sheet invalidates both distinct shadow combinations.
+        _ = try await page.evaluateConsole(
+            """
+            window.__shared.replaceSync(':host { --pad: 14px; }');
+            document.title = window.__read();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "14px,30px,14px,60px")
+    }
+
+    @Test func provisionalMeasurementReusesLayoutAcrossInitialImagesAndAnimations() async throws {
+        let session = BrowserSession()
+        let svgDataURI =
+            "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='red'/></svg>"
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #box { width: 120px; height: 40px; }
+                  #dot { width: 10px; height: 10px; animation: fade 1s infinite; }
+                  @keyframes fade { from { opacity: 0.2; } to { opacity: 1; } }
+                  img { width: 20px; height: 20px; display: block; }
+                </style>
+                <body>
+                  <div id="box"></div>
+                  <div id="dot"></div>
+                  <img src="\(svgDataURI)">
+                  <script>
+                    const box = document.getElementById('box');
+                    document.title = String(box.clientWidth);
+                  </script>
+                </body>
+                """,
+            url: URL(string: "https://cache-test.example.test/reuse.html")!
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 320, height: 200)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.title == "120")
+
+        // First presentation should paint cleanly using the provisional measurement.
+        let first = page.layout(viewport: viewport)
+        #expect(first.contentHeight >= 70)
+
+        // Subsequent DOM/style mutation must still invalidate and reflect on the next layout.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('box').style.height = '160px';",
+            in: page.console,
+            session: session
+        )
+        let second = page.layout(viewport: viewport)
+        #expect(second.contentHeight >= 190)
+    }
 }
 
 private final class StyleSheetCacheProtocol: URLProtocol, @unchecked Sendable {

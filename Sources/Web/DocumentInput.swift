@@ -213,6 +213,7 @@ final class DocumentInteraction {
         }
     }
     private var pendingChanges: UserActionState = []
+    var hasPendingChanges: Bool { !pendingChanges.isEmpty }
     private var selectSession: SelectSession? {
         didSet {
             oldValue?.select.userActionState.remove(.pickerOpen)

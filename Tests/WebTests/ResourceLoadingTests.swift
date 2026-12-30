@@ -3112,6 +3112,60 @@ struct ResourceLoadingTests {
         try await ResourceWindowProtocol.waitForRequests(1)
         closing.close()
     }
+
+    @Test("Parser async scripts do not block DOMContentLoaded and still finish before window load")
+    func parserAsyncScriptsDoNotBlockDOMContentLoaded() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title></title>
+                <script>
+                  const events = [];
+                  window.record = label => { events.push(label); document.title = events.join(','); };
+                  document.addEventListener('DOMContentLoaded', () => record('dcl'));
+                  window.addEventListener('load', () => record('load'));
+                </script>
+                <script async src="/logs.js" onload="record('classic-load')"></script>
+                <script type="module" async src="/entry.js" onload="record('mod-load')"></script>
+                <script defer src="/logs.js" onload="record('defer-load')"></script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let events = page.title.split(separator: ",").map(String.init)
+        let dcl = try #require(events.firstIndex(of: "dcl"))
+        let deferLoad = try #require(events.firstIndex(of: "defer-load"))
+        let classicLoad = try #require(events.firstIndex(of: "classic-load"))
+        let modLoad = try #require(events.firstIndex(of: "mod-load"))
+        let windowLoad = try #require(events.firstIndex(of: "load"))
+        #expect(deferLoad < dcl)
+        #expect(dcl < classicLoad)
+        #expect(dcl < modLoad)
+        #expect(classicLoad < windowLoad)
+        #expect(modLoad < windowLoad)
+    }
+
+    @Test("Speculatively preparsed modules honor document import maps and report syntax errors")
+    func preparsedModulesHonorLateImportMapsAndSyntaxErrors() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <link rel="stylesheet" href="/style.css">
+                <script type="importmap">{"imports":{"mapped":"/shared.js"}}</script>
+                <script type="module" src="/invalid.js"></script>
+                <script type="module">
+                  import { shared } from 'mapped';
+                  document.title = 'ok:' + shared;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "ok:shared")
+        #expect(page.diagnostics.contains(.scriptSyntaxFailure))
+    }
 }
 
 private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable {

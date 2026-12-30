@@ -168,6 +168,7 @@ final class DocumentStyleSheets {
         var text = ""
         var disabled = false
         var media = ""
+        var adoptionCount = 0
     }
 
     struct Sheet {
@@ -249,10 +250,13 @@ final class DocumentStyleSheets {
         let id = ObjectIdentifier(root)
         var list = adopted[id, default: []]
         if index == list.count {
+            sheet.adoptionCount += 1
             list.append(sheet)
             adopted[id] = list
             invalidate()
         } else if list.indices.contains(index), list[index] !== sheet {
+            list[index].adoptionCount -= 1
+            sheet.adoptionCount += 1
             list[index] = sheet
             adopted[id] = list
             invalidate()
@@ -262,6 +266,9 @@ final class DocumentStyleSheets {
     func truncate(to count: Int, in root: Node) {
         let id = ObjectIdentifier(root)
         guard let existing = adopted[id], count < existing.count else { return }
+        for index in count..<existing.count {
+            existing[index].adoptionCount -= 1
+        }
         adopted[id]?.removeSubrange(count...)
         invalidate()
     }

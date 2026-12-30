@@ -125,6 +125,7 @@ struct DocumentScript {
     private(set) var source: Source
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
+    let isAsync: Bool
     let options: ScriptFetchOptions
     let referrerPolicy: ReferrerPolicy?
     var moduleEntry: Result<String, Error>?
@@ -140,6 +141,7 @@ struct DocumentScript {
         source = .external(url.absoluteString)
         sourceStart = nil
         deferred = false
+        isAsync = false
         self.options = options
         self.referrerPolicy = referrerPolicy
         moduleEntry = nil
@@ -158,10 +160,13 @@ struct DocumentScript {
         source = node["src"].map(Source.external) ?? .inline(node.childTextContent)
         switch kind {
         case .classic:
-            deferred = node["src"] != nil && node["defer"] != nil && node["async"] == nil
+            isAsync = node["src"] != nil && node["async"] != nil
+            deferred = node["src"] != nil && node["defer"] != nil && !isAsync
         case .module:
-            deferred = node["async"] == nil
+            isAsync = node["async"] != nil
+            deferred = !isAsync
         case .importMap:
+            isAsync = false
             deferred = false
         }
     }

@@ -1428,6 +1428,72 @@ import Testing
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "https://example.org/dir/item.svg,true,,,true")
     }
+
+    @Test func customElementFastPathsPreserveUpgradeInsertionAndAttributeCallbacks() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <body>
+                  <x-alpha id="initial" data-k="1"></x-alpha>
+                  <div id="host"></div>
+                </body>
+                <script>
+                  const log = [];
+                  class Alpha extends HTMLElement {
+                    static get observedAttributes() { return ['data-k']; }
+                    constructor() { super(); log.push('ctor:' + this.tagName.toLowerCase()); }
+                    connectedCallback() { log.push('conn:' + (this.id || 'anon')); }
+                    disconnectedCallback() { log.push('disc:' + (this.id || 'anon')); }
+                    attributeChangedCallback(name, oldVal, newVal) {
+                      log.push('attr:' + name + ':' + oldVal + '->' + newVal);
+                    }
+                  }
+                  class Beta extends HTMLElement {
+                    connectedCallback() { log.push('beta-conn'); }
+                  }
+
+                  const host = document.getElementById('host');
+                  const sr = host.attachShadow({ mode: 'open' });
+                  sr.innerHTML = '<x-alpha id="in-shadow"></x-alpha>';
+
+                  customElements.define('x-alpha', Alpha);
+                  customElements.define('x-beta', Beta);
+
+                  // Ordinary createElement + single-detached appendChild of text & plain elements
+                  const plain = document.createElement('span');
+                  plain.setAttribute('data-k', 'ignored');
+                  plain.appendChild(document.createTextNode('hi'));
+                  document.body.appendChild(plain);
+
+                  // Single-detached appendChild of a leaf custom element
+                  const leaf = document.createElement('x-alpha');
+                  leaf.id = 'leaf';
+                  leaf.setAttribute('data-k', '2');
+                  document.body.appendChild(leaf);
+
+                  // Single-detached appendChild of a wrapper subtree containing a custom element
+                  const wrapper = document.createElement('div');
+                  const nested = document.createElement('x-beta');
+                  wrapper.appendChild(nested);
+                  document.body.appendChild(wrapper);
+
+                  // Disconnecting fires disconnectedCallback; removing plain text/span does not error
+                  document.body.removeChild(leaf);
+                  document.body.removeChild(plain);
+
+                  document.title = log.join('|');
+                </script>
+                """,
+            url: URL(string: "https://example.org/custom-fast-paths.html")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "ctor:x-alpha|attr:data-k:null->1|conn:initial|ctor:x-alpha|conn:in-shadow|ctor:x-alpha|attr:data-k:null->2|conn:leaf|beta-conn|disc:leaf"
+        )
+    }
 }
 
 private final class ReferrerEchoProtocol: URLProtocol, @unchecked Sendable {

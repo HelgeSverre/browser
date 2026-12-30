@@ -110,7 +110,7 @@ extension ScriptBridge {
                 }
                 do {
                     let element = try owner.createElement(named: name, namespace: nil)
-                    if bridge.hasCustomElementDefinitions {
+                    if bridge.hasCustomElementDefinitions, element.tag.utf8.contains(0x2D) {
                         return bridge.customElements.create(element)
                     }
                     return bridge.wrapNewElement(element)
@@ -127,7 +127,7 @@ extension ScriptBridge {
                 let name = try bridge.context.string(arguments[1])
                 do {
                     let element = try owner.createElement(named: name, namespace: ns)
-                    if bridge.hasCustomElementDefinitions {
+                    if bridge.hasCustomElementDefinitions, element.tag.utf8.contains(0x2D) {
                         return bridge.customElements.create(element)
                     }
                     return bridge.wrapNewElement(element)

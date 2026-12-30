@@ -130,6 +130,7 @@ final class DocumentVideo {
     private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
     private let inbox = DocumentInbox<Message>()
     private var tracks = [ObjectIdentifier: Track]()
+    var isEmpty: Bool { tracks.isEmpty }
     private var generation = 0
 
     private func track(for element: VideoElement) -> Track {

@@ -986,6 +986,10 @@ private final class RuleListBinding {
     let use: SheetUse?
     let depth: Int
     var rules: [(binding: RuleBinding, object: JSObject)] = []
+    /// Defers CSSOM rule parsing and wrapper allocation after `replaceSync()` / `replace()`
+    /// until scripts inspect or edit `cssRules`.
+    var pendingMaterialize: (() -> [(binding: RuleBinding, object: JSObject)])?
+    var applyReplacedText: ((String) -> Void)?
     let apply: ([CSSRule]) -> Void
 
     init(object: JSObject, parent: RuleBinding?, use: SheetUse?, apply: @escaping ([CSSRule]) -> Void) {
@@ -995,6 +999,12 @@ private final class RuleListBinding {
         // Grouping rules inherit the surrounding selector's nesting context.
         depth = (parent?.list?.depth ?? 0) + (parent?.rule.kind == .style ? 1 : 0)
         self.apply = apply
+    }
+
+    func materializeIfNeeded() {
+        guard let build = pendingMaterialize else { return }
+        pendingMaterialize = nil
+        rules = build()
     }
 
     var sheet: JSObject? {
@@ -1279,22 +1289,29 @@ extension ScriptBridge {
         default: throw JSError.type("Expected CSSStyleSheetInit")
         }
         let url = base.flatMap { URL(string: $0.href) }
-        let list = installRules([], on: object) { [weak self] rules in
-            let css = rules.cssText
+        let applyText: (String) -> Void = { [weak self] css in
             if let url {
                 sheet.text = Page.rebaseStyleSheet(css, at: url)
             } else {
                 sheet.text = css
             }
-            self?.authorSheets.invalidate()
-            self?.needsLayout = true
+            if sheet.adoptionCount > 0 {
+                self?.authorSheets.invalidate()
+                self?.needsLayout = true
+            }
         }
+        let list = installRules([], on: object) { rules in
+            applyText(rules.cssText)
+        }
+        list.applyReplacedText = applyText
         let binding = SheetBinding(constructed: sheet, list: list)
         binding.disabled = sheet.disabled
         binding.applyDisabled = { [weak self] in
             sheet.disabled = $0
-            self?.authorSheets.invalidate()
-            self?.needsLayout = true
+            if sheet.adoptionCount > 0 {
+                self?.authorSheets.invalidate()
+                self?.needsLayout = true
+            }
         }
         object.hostState = binding
     }
@@ -1312,7 +1329,21 @@ extension ScriptBridge {
 
     private func replaceRules(_ list: RuleListBinding, with source: String) {
         for entry in list.rules { entry.binding.list = nil }
-        // Constructed sheets ignore imports.
+        list.rules.removeAll(keepingCapacity: false)
+        // Constructed sheets ignore @import rules. When none are present, keep
+        // the source for the author cascade and defer CSSOM rule wrapper
+        // creation until scripts inspect or edit `cssRules`.
+        if let applyReplacedText = list.applyReplacedText, !ImportPrelude.hasImports(in: source) {
+            let width = viewportWidth
+            list.pendingMaterialize = { [weak self, weak list] in
+                guard let self, let list else { return [] }
+                return StyleSheet.cssRules(in: source, viewportWidth: width)
+                    .filter { $0.kind != .import }.map { self.makeRule($0, in: list) }
+            }
+            applyReplacedText(source)
+            return
+        }
+        list.pendingMaterialize = nil
         list.rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth)
             .filter { $0.kind != .import }.map { makeRule($0, in: list) }
         list.changed()
@@ -1507,8 +1538,14 @@ extension ScriptBridge {
         let list = makeListObject(
             ObjectList(
                 rules: collection,
-                count: { collection.rules.count },
-                item: { .object(collection.rules[$0].object) }
+                count: {
+                    collection.materializeIfNeeded()
+                    return collection.rules.count
+                },
+                item: {
+                    collection.materializeIfNeeded()
+                    return .object(collection.rules[$0].object)
+                }
             ),
             prototype: ruleInterfaces.ruleList
         )
@@ -1553,6 +1590,7 @@ extension ScriptBridge {
             let collection = try rules(receiver)
             guard let self, let value = arguments.first else { throw JSError.type("Missing index") }
             let index = Int(try context.int32(value))
+            collection.materializeIfNeeded()
             guard collection.rules.indices.contains(index) else {
                 throw JSHostException("IndexSizeError", "Rule index is outside the stylesheet")
             }
@@ -1563,6 +1601,7 @@ extension ScriptBridge {
     }
 
     private func insertRule(_ text: String, into collection: RuleListBinding, at index: Int) throws {
+        collection.materializeIfNeeded()
         guard (0...collection.rules.count).contains(index) else {
             throw JSHostException("IndexSizeError", "Rule index exceeds the stylesheet length")
         }
