@@ -239,4 +239,70 @@ struct ResourceURLTests {
             )
         }
     }
+
+    @Test("referencedImages resolves var() URL chains and ignores non-URL custom properties")
+    func referencedImagesHandlesCustomPropertyChainsAndIgnoresNonURLCustomProperties() {
+        // Sheet with many non-URL custom properties using oklch/var/calc produces no false URLs.
+        let nonURLSheet = StyleSheet(
+            """
+            * {
+                --tone: oklch(0.6 0.2 250);
+                --accent: var(--tone);
+                --gap: calc(4px * 2);
+                color: var(--accent);
+            }
+            .card { background-image: linear-gradient(var(--tone), var(--accent)); }
+            .hero { background-image: url(hero.png); }
+            """,
+            viewportWidth: 800
+        )
+        let card = Node(tag: "div", attributes: ["class": "card"])
+        let hero = Node(tag: "div", attributes: ["class": "hero"])
+        #expect(nonURLSheet.referencedImages(in: [card]) == Set())
+        #expect(nonURLSheet.referencedImages(in: [card, hero]) == Set(["hero.png"]))
+
+        // Multi-hop var() -> var() -> url() / image-set(), inline custom props, fallback URLs, and cycles.
+        let chainSheet = StyleSheet(
+            """
+            :root {
+                --noise-a: oklch(0.5 0.1 120);
+                --noise-b: var(--noise-a);
+                --step2: url(chained.png);
+                --step1: var(--step2);
+                --set-var: image-set("set-a.png" 1x, url(set-b.png) 2x);
+                --cycle-a: var(--cycle-b);
+                --cycle-b: var(--cycle-a);
+                --unused: url(unreferenced.png);
+            }
+            .chained { background-image: var(--step1); }
+            .image-set-host { mask-image: var(--set-var); }
+            .cyclic { background-image: var(--cycle-a); }
+            .fallback { border-image-source: var(--missing, url(fallback.png)); }
+            .inline-target { background-image: var(--inline-bg); }
+            .unmatched { background-image: var(--unused); }
+            """,
+            viewportWidth: 800
+        )
+        let document = Node(tag: "#document")
+        let root = Node(tag: "html")
+        document.append(root)
+        let chained = Node(tag: "div", attributes: ["class": "chained"])
+        let setHost = Node(tag: "div", attributes: ["class": "image-set-host"])
+        let cyclic = Node(tag: "div", attributes: ["class": "cyclic"])
+        let fallback = Node(tag: "div", attributes: ["class": "fallback"])
+        let inlineTarget = Node(
+            tag: "div",
+            attributes: ["class": "inline-target", "style": "--inline-bg: url(inline-custom.png)"]
+        )
+        let inlineDirect = Node(
+            tag: "div",
+            attributes: ["style": "background-image: var(--step2)"]
+        )
+        #expect(
+            chainSheet.referencedImages(in: [
+                root, chained, setHost, cyclic, fallback, inlineTarget, inlineDirect,
+            ])
+                == Set(["chained.png", "set-a.png", "set-b.png", "fallback.png", "inline-custom.png"])
+        )
+    }
 }

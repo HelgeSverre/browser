@@ -3231,3 +3231,140 @@ struct StyleSheetTests {
     #expect(registered.hasRegisteredProperties)
     #expect(!original.hasRegisteredProperties)
 }
+
+@Test func startingStyleIfMatchedSkipsNonMatchingAndHandlesMediaContainersAndShadow() throws {
+    let css = """
+        .plain { opacity: 1; }
+        .target { opacity: 1; background-color: blue; }
+        @starting-style { .target { opacity: 0; } }
+        .pseudo::before { content: "x"; opacity: 1; }
+        @starting-style { .pseudo::before { opacity: 0.25; } }
+        .media-target { opacity: 1; }
+        @starting-style {
+            @media (min-width: 700px) {
+                .media-target { opacity: 0.4; }
+            }
+        }
+        .container-target { opacity: 1; }
+        @starting-style {
+            @container card (min-width: 400px) {
+                .container-target { opacity: 0.5; }
+            }
+        }
+        """
+    let sheet = StyleSheet(css, viewportWidth: 800)
+
+    let plain = Node(tag: "div", attributes: ["class": "plain"])
+    let target = Node(tag: "div", attributes: ["class": "target"])
+    let pseudo = Node(tag: "div", attributes: ["class": "pseudo"])
+    let mediaTarget = Node(tag: "div", attributes: ["class": "media-target"])
+    let containerTarget = Node(tag: "div", attributes: ["class": "container-target"])
+
+    // Non-matching element returns nil without running the full cascade.
+    #expect(sheet.startingStyleIfMatched(for: plain) == nil)
+    #expect(sheet.startingStyleIfMatched(for: plain, pseudoElement: "before") == nil)
+
+    // Matching element returns the exact same style as startingStyle(for:).
+    let matchedTarget = try #require(sheet.startingStyleIfMatched(for: target))
+    #expect(matchedTarget == sheet.startingStyle(for: target))
+    #expect(matchedTarget["opacity"] == "0")
+    #expect(matchedTarget["background-color"] == "blue")
+
+    // Pseudo-element starting style matches only the targeted pseudo-element.
+    #expect(sheet.startingStyleIfMatched(for: pseudo) == nil)
+    #expect(sheet.startingStyleIfMatched(for: pseudo, pseudoElement: "after") == nil)
+    let matchedPseudo = try #require(sheet.startingStyleIfMatched(for: pseudo, pseudoElement: "before"))
+    #expect(matchedPseudo["opacity"] == "0.25")
+
+    // @media mismatch returns nil; matching viewport returns the starting style.
+    #expect(sheet.startingStyleIfMatched(for: mediaTarget)?["opacity"] == "0.4")
+    let narrow = sheet.resized(to: 500)
+    #expect(narrow.startingStyleIfMatched(for: mediaTarget) == nil)
+
+    // @container mismatch returns nil; matching container returns the starting style.
+    let smallCard = [ContainerSnapshot(names: ["card"], width: 200, height: nil)]
+    let wideCard = [ContainerSnapshot(names: ["card"], width: 500, height: nil)]
+    #expect(sheet.startingStyleIfMatched(for: containerTarget, containers: smallCard) == nil)
+    #expect(sheet.startingStyleIfMatched(for: containerTarget, containers: wideCard)?["opacity"] == "0.5")
+
+    // Shadow DOM `:host` starting-style rule is detected across shadowSheets.
+    let host = Node(tag: "x-card")
+    let shadow = try #require(host.attachShadow(.init(mode: .open)))
+    let shadowSheet = StyleSheet("@starting-style { :host { opacity: 0.1; } }", viewportWidth: 800)
+    let withShadow = StyleSheet(".plain { opacity: 1; }", viewportWidth: 800)
+        .withShadowSheets([ObjectIdentifier(shadow): shadowSheet])
+    #expect(withShadow.startingStyleIfMatched(for: plain) == nil)
+    #expect(withShadow.startingStyleIfMatched(for: host)?["opacity"] == "0.1")
+}
+
+@Test func variableResolutionMemoizationMatchesRollbackShorthandAndCycleSemantics() {
+    let sheet = StyleSheet(
+        author: """
+            @layer base {
+                .item { color: green; padding: 2px 4px; font-size: 14px; }
+            }
+            .item {
+                --fg: oklch(0.6 0.2 250);
+                --pad: 8px 12px;
+                --bad-pad: 8px bogus;
+                --size: 20px;
+                --cycle-a: var(--cycle-b);
+                --cycle-b: var(--cycle-a);
+                color: var(--fg);
+                padding: var(--pad);
+                font-size: var(--size);
+                background-color: var(--cycle-a, oklch(0.8 0.1 120));
+            }
+            .bad-shorthand {
+                --pad: 8px invalidtoken;
+                padding: var(--pad);
+            }
+            .rollback {
+                color: var(--missing, revert-layer);
+                padding: var(--missing, revert-layer);
+            }
+            .initial-size {
+                font-size: var(--missing, initial);
+            }
+            """,
+        userAgent: "",
+        viewportWidth: 800
+    )
+
+    // Repeated elements hit memoized substitution and shorthand caches cleanly.
+    let parent = ComputedStyle(dictionaryLiteral: ("color", "red"), ("font-size", "16px"))
+    for _ in 0..<4 {
+        let item = Node(tag: "div", attributes: ["class": "item"])
+        let style = sheet.style(for: item, inheriting: parent)
+        #expect(style["color"] == "oklch(0.6 0.2 250)")
+        #expect(style["padding-top"] == "8px")
+        #expect(style["padding-right"] == "12px")
+        #expect(style["padding-bottom"] == "8px")
+        #expect(style["padding-left"] == "12px")
+        #expect(style["font-size"] == "20px")
+        #expect(style.declaredFontSize == "20px")
+        #expect(style["background-color"] == "oklch(0.8 0.1 120)")
+    }
+
+    // One invalid component invalidates the entire pending shorthand.
+    let bad = Node(tag: "div", attributes: ["class": "item bad-shorthand"])
+    let badStyle = sheet.style(for: bad, inheriting: parent)
+    #expect(badStyle["padding-top"] == nil)
+    #expect(badStyle["padding-right"] == nil)
+
+    // Substituted revert-layer rolls back through pending declarations to @layer base.
+    let rolled = Node(tag: "div", attributes: ["class": "item rollback"])
+    let rolledStyle = sheet.style(for: rolled, inheriting: parent)
+    #expect(rolledStyle["color"] == "green")
+    #expect(rolledStyle["padding-top"] == "2px")
+    #expect(rolledStyle["padding-right"] == "4px")
+
+    // Substituted `initial` on font-size resets to initial medium (16px) and updates declaredFontSize.
+    let resetSize = Node(tag: "div", attributes: ["class": "item initial-size"])
+    let resetStyle = sheet.style(
+        for: resetSize,
+        inheriting: ComputedStyle(dictionaryLiteral: ("font-size", "24px"))
+    )
+    #expect(resetStyle["font-size"] == "16px")
+    #expect(resetStyle.declaredFontSize == "16px")
+}

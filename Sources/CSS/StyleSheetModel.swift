@@ -119,25 +119,59 @@ enum CSSWideKeyword: UInt8, Sendable {
         }
     }
 
-    init?(_ value: String) {
-        let count = value.utf8.count
+    init?(_ value: Substring) {
+        let bytes = value.utf8
+        let count = bytes.count
         guard count >= 5 && count <= 12 else { return nil }
-        switch value.asciiLowercased {
-        case "inherit": self = .inherit
-        case "initial": self = .initial
-        case "unset": self = .unset
-        case "revert": self = .revert
-        case "revert-layer": self = .revertLayer
-        case "revert-rule": self = .revertRule
-        default: return nil
+        switch count {
+        case 5:
+            if isASCIIEqualIgnoringCase(bytes, "unset") {
+                self = .unset
+                return
+            }
+        case 6:
+            if isASCIIEqualIgnoringCase(bytes, "revert") {
+                self = .revert
+                return
+            }
+        case 7:
+            if isASCIIEqualIgnoringCase(bytes, "inherit") {
+                self = .inherit
+                return
+            }
+            if isASCIIEqualIgnoringCase(bytes, "initial") {
+                self = .initial
+                return
+            }
+        case 11:
+            if isASCIIEqualIgnoringCase(bytes, "revert-rule") {
+                self = .revertRule
+                return
+            }
+        case 12:
+            if isASCIIEqualIgnoringCase(bytes, "revert-layer") {
+                self = .revertLayer
+                return
+            }
+        default:
+            break
         }
+        return nil
+    }
+
+    init?(_ value: String) {
+        self.init(value[...])
     }
 
     /// CSS Values 5, Appendix A. A keyword that is all a substitution leaves acts as if it were declared.
     init?(substituted value: String) {
-        let text = CSSComponentScanner.strippingComments(value[...]).trimmingASCIIWhitespaceSlice()
-        guard (5...12).contains(text.utf8.count) else { return nil }
-        self.init(String(text))
+        let text: Substring
+        if value.utf8.contains(0x2F /* / */) {
+            text = CSSComponentScanner.strippingComments(value[...]).trimmingASCIIWhitespaceSlice()
+        } else {
+            text = value.trimmingASCIIWhitespaceSlice()
+        }
+        self.init(text)
     }
 }
 
