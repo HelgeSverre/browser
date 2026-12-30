@@ -1209,6 +1209,48 @@ struct DeclarationTests {
         #expect(!StyleSheet.supports("container-type: invalid"))
     }
 
+    @Test func invalidScrollAndPaintValuesKeepThePreviousDeclaration() {
+        for (name, valid, invalid) in [
+            ("scroll-snap-type", "x mandatory", ["none mandatory", "x wrong", "mandatory", "block x"]),
+            ("scroll-snap-align", "start end", ["x", "center top", "start end center"]),
+            ("scroll-snap-stop", "always", ["sometimes", "normal always"]),
+            ("overflow-anchor", "none", ["false", "auto none"]),
+            ("accent-color", "red", ["junk", "auto red"]),
+            ("outline-style", "auto", ["hidden", "solid none"]),
+            (
+                "box-shadow", "inset 1px 2px 3px -1px red",
+                [
+                    "wrong", "1px", "0 0 -1px", "1px red 2px", "0 0, wrong", "0 0,", "inset 1% 0",
+                ]
+            ),
+        ] {
+            #expect(StyleSheet.supports("\(name): \(valid)"))
+            let bad = invalid.map { "\(name): \($0)" }
+            for declaration in bad {
+                #expect(!StyleSheet.supports(declaration), "\(declaration)")
+            }
+            let sheet = StyleSheet(
+                "b { \(name): \(valid); \(bad.joined(separator: ";")) }",
+                viewportWidth: 320
+            )
+            #expect(sheet.style(for: Node(tag: "b"))[name] == valid)
+        }
+        for declaration in [
+            "outline: hidden 2px red", "box-shadow: red 0 0 blue", "box-shadow: inset 1px 1px inset",
+        ] {
+            #expect(!StyleSheet.supports(declaration), "\(declaration)")
+        }
+        for declaration in [
+            "scroll-snap-type: inline", "scroll-snap-align: none center", "scroll-snap-stop: normal",
+            "overflow-anchor: auto", "accent-color: currentColor", "accent-color: auto", "accent-color: #acf",
+            "box-shadow: 0 0, blue 1em 2px inset", "box-shadow: 0 calc(3px + 1em) rgb(0 0 0 / 40%)",
+            "box-shadow: var(--shadow)", "box-shadow: 0 0 calc(-1px)", "outline: 1px dotted green",
+            "scroll-snap-type: pair mandatory", "scroll-snap-type: pair proximity",
+        ] {
+            #expect(StyleSheet.supports(declaration), "\(declaration)")
+        }
+    }
+
     @Test("Sticky, backdrop and scroll offset declarations accept only valid values")
     func scrollPropertyValues() {
         for declaration in [
@@ -1229,7 +1271,8 @@ struct DeclarationTests {
             #expect(!StyleSheet.supports(declaration), "\(declaration)")
         }
         let style = StyleSheet(
-            "a { scroll-margin: 1px 2px 3px; scroll-margin-block: 4px; overscroll-behavior: contain none }",
+            "a { scroll-margin: 1px 2px 3px; scroll-margin-block: 4px; overscroll-behavior: contain none; "
+                + "scroll-snap-type: PAIR proximity; scroll-snap-align: END end; scroll-snap-stop: ALWAYS }",
             viewportWidth: 800
         ).style(for: Node(tag: "a"))
         #expect(
@@ -1239,6 +1282,9 @@ struct DeclarationTests {
         )
         #expect(style["overscroll-behavior-x"] == "contain")
         #expect(style["overscroll-behavior-y"] == "none")
+        #expect(style["scroll-snap-type"] == "pair")
+        #expect(style["scroll-snap-align"] == "end")
+        #expect(style["scroll-snap-stop"] == "always")
     }
 
     @Test("flex-flow and -webkit-flex-flow expand, reset defaults, reject invalid values, and defer var()")

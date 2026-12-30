@@ -11,6 +11,7 @@ package enum ScrollSnapAxis: Equatable, Sendable {
     case block
     case inline
     case both
+    case pair
 }
 
 /// CSS Scroll Snap 1 §5.1 strictness value for `scroll-snap-type`.
@@ -37,10 +38,6 @@ package struct ScrollSnapType: Equatable, Sendable {
             self = .none
             return
         }
-        guard tokens[0] != "none" else {
-            self = tokens.count == 1 ? .none : .none
-            return
-        }
         let axis: ScrollSnapAxis
         switch tokens[0] {
         case "x": axis = .x
@@ -48,6 +45,7 @@ package struct ScrollSnapType: Equatable, Sendable {
         case "block": axis = .block
         case "inline": axis = .inline
         case "both": axis = .both
+        case "pair": axis = .pair
         default:
             self = .none
             return
@@ -74,7 +72,7 @@ package struct ScrollSnapType: Equatable, Sendable {
     package func snapsX(writingMode: String = "") -> Bool {
         let vertical = Self.isVerticalWritingMode(writingMode)
         return switch axis {
-        case .x, .both: true
+        case .x, .both, .pair: true
         case .inline: !vertical
         case .block: vertical
         case .y, .none: false
@@ -84,7 +82,7 @@ package struct ScrollSnapType: Equatable, Sendable {
     package func snapsY(writingMode: String = "") -> Bool {
         let vertical = Self.isVerticalWritingMode(writingMode)
         return switch axis {
-        case .y, .both: true
+        case .y, .both, .pair: true
         case .block: !vertical
         case .inline: vertical
         case .x, .none: false
@@ -324,7 +322,9 @@ enum ScrollSnap {
                 let align = box.scrollSnapAlign
                 let alignX = align.horizontal(writingMode: writingMode)
                 let alignY = align.vertical(writingMode: writingMode)
-                if (snapsX && alignX != .none) || (snapsY && alignY != .none) {
+                let eligibleX = snapsX && alignX != .none
+                let eligibleY = snapsY && alignY != .none
+                if snapType.axis == .pair ? (eligibleX && eligibleY) : (eligibleX || eligibleY) {
                     let area = frame.outset(by: box.scrollMargin)
                     let always = box.scrollSnapStop == .always
                     let xTarget: ScrollSnapTarget? =
@@ -550,7 +550,7 @@ enum ScrollSnap {
         }
     }
 
-    /// CSS Scroll Snap 1 §5.1 / §6.1 / §7: correlated 2D snapping for `scroll-snap-type: both`,
+    /// CSS Scroll Snap 1 §4.1.1: correlated 2D snapping for `both` and `pair`,
     /// filtering candidates whose orthogonal span does not intersect the snapport at the target
     /// position and minimizing Euclidean distance from the proposed offset.
     static func snap2D(
@@ -559,8 +559,9 @@ enum ScrollSnap {
         proposed: CGPoint,
         maxOffset: CGPoint,
         portSize: CGSize,
-        strictness: ScrollSnapStrictness
+        snapType: ScrollSnapType
     ) -> CGPoint {
+        let strictness = snapType.strictness
         let limitX = maxOffset.x.isFinite ? Double(maxOffset.x) : 0
         let limitY = maxOffset.y.isFinite ? Double(maxOffset.y) : 0
         let lowerX = min(0, limitX)
@@ -667,13 +668,29 @@ enum ScrollSnap {
             let py = ty.snapPoint(for: queryY, from: fromY)
             let dx = abs(px - queryX)
             let dy = abs(py - queryY)
-            if strictness == .proximity, dx > threshX + 1e-6 || dy > threshY + 1e-6 { continue }
+            if strictness == .proximity {
+                if snapType.axis == .pair {
+                    // A nearby alignment can bring the rest of the same visible area
+                    // into place. Use a third of the snapport as the proximity range.
+                    let nearX = dx <= portSize.width / 3
+                    let nearY = dy <= portSize.height / 3
+                    guard
+                        (nearX && nearY) || (nearX && candidate.visibleY.contains(queryY))
+                            || (nearY && candidate.visibleX.contains(queryX))
+                    else { continue }
+                } else if dx > threshX + 1e-6 || dy > threshY + 1e-6 {
+                    continue
+                }
+            }
             let dist = hypot(dx, dy)
             let point = CGPoint(x: px, y: py)
             if isBetter(point, dist: dist, than: best2D) {
                 best2D = (point, dist)
             }
         }
+
+        // Pair never combines axes from different elements or falls back to one axis.
+        if snapType.axis == .pair { return best2D?.point ?? CGPoint(x: propX, y: propY) }
 
         // 2. Cross-element 2D pairs whose orthogonal spans are mutually visible at the snap point.
         // Branch-and-bound on sorted per-axis lower bounds guarantees exactness with no fixed cap.
