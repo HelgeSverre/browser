@@ -114,13 +114,15 @@ struct NavigatedFileTests {
             """
             <!doctype html>
             <html><head><link rel="stylesheet" href="style.css"><script src="app.js" defer></script></head>
-            <body><p>Hello</p><img src="pic.png"></body></html>
+            <body><p>Café</p><img src="pic.png"></body></html>
             """.utf8
         ).write(to: indexURL)
 
         let page = try await Page.load(indexURL)
         #expect(page.title == "script-ran")
+        #expect(page.document.documentCharset == "UTF-8")
         let paragraph = try #require(page.document.descendants.first { $0.tag == "p" })
+        #expect(paragraph.textContent == "Café")
         let frames = page.layout(viewport: CGSize(width: 320, height: 240)).frames
         #expect(frames[ObjectIdentifier(paragraph)]?.height == 42)
         #expect(page.images["pic.png"] != nil)
