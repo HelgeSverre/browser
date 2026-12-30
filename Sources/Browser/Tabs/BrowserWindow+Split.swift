@@ -206,8 +206,22 @@ extension BrowserWindow {
         return menu
     }
 
-    /// Adds what a tab's menu offers about splits: making one for a single tab, or changing the
-    /// one the tab is in.
+    /// Keep both tabs from the time the menu opened so a change of selection cannot pair
+    /// the clicked tab with a different page.
+    private struct SplitChoice {
+        let current: TabID
+        let other: TabID
+    }
+
+    private func splitChoice(for item: NSMenuItem) -> SplitChoice? {
+        guard let choice = item.representedObject as? SplitChoice,
+            strip.selected == choice.current, strip.canSplit(choice.current, with: choice.other)
+        else { return nil }
+        return choice
+    }
+
+    /// A single tab can join the current tab or open a new companion. A paired tab offers
+    /// commands for its existing split.
     func addSplitItems(to menu: NSMenu, for id: TabID) {
         guard let tab = tabs[id] else { return }
         let split = strip.split(containing: id)
@@ -215,14 +229,17 @@ extension BrowserWindow {
             split == nil ? [.splitRight, .splitBelow] : [.swap, .toggleAxis, .separate, .closeBoth]
         guard commands.contains(where: { canRun($0, on: tab) }) else { return }
         menu.addItem(.separator())
-        for command in commands {
-            let item = menu.addItem(
-                withTitle: command.title(axis: split?.axis),
-                action: command.action,
-                keyEquivalent: ""
-            )
+        func add(_ title: String, _ action: Selector, for choice: Any) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             item.target = self
-            item.representedObject = tab
+            item.representedObject = choice
+        }
+        if let current = strip.selected, strip.canSplit(current, with: id) {
+            let choice = SplitChoice(current: current, other: id)
+            add("Split with Current Tab", #selector(splitWithCurrentTab(_:)), for: choice)
+        }
+        for command in commands {
+            add(command.title(axis: split?.axis), command.action, for: tab)
         }
     }
 
@@ -230,6 +247,7 @@ extension BrowserWindow {
     /// other item, and for a Tab menu item, which acts on the selected tab. Either way the item
     /// takes the title for the split it acts on.
     func validateSplitCommand(_ item: NSMenuItem) -> Bool? {
+        if item.action == #selector(splitWithCurrentTab(_:)) { return splitChoice(for: item) != nil }
         guard let command = SplitCommand(action: item.action) else { return nil }
         let tab = item.representedObject as? BrowserTab
         item.title = command.title(
@@ -279,6 +297,11 @@ extension BrowserWindow {
     }
 
     // MARK: - Actions
+
+    @objc private func splitWithCurrentTab(_ item: NSMenuItem) {
+        guard let choice = splitChoice(for: item) else { return }
+        update { $0.split(choice.current, with: choice.other, axis: .sideBySide) }
+    }
 
     @objc func splitRight(_ sender: Any?) { run(.splitRight, from: sender) }
     @objc func splitBelow(_ sender: Any?) { run(.splitBelow, from: sender) }

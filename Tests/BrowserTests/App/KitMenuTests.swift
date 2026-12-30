@@ -211,8 +211,8 @@ extension ViewportTests {
         #expect(
             described.map(\.title) == [
                 "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
-                "Add to Group", "Move Tab to New Window", "", "Split Right", "Split Below", "", "Close Tab",
-                "Close Other Tabs",
+                "Add to Group", "Move Tab to New Window", "", "Split with Current Tab", "Split Right",
+                "Split Below", "", "Close Tab", "Close Other Tabs",
             ]
         )
         // No panel took the keyboard from the window.
@@ -236,6 +236,11 @@ extension ViewportTests {
                     identifier: "tab-menu.move-tab-to-new-window",
                     role: .menuItem,
                     label: "Move Tab to New Window"
+                ),
+                Seen(
+                    identifier: "tab-menu.split-with-current-tab",
+                    role: .menuItem,
+                    label: "Split with Current Tab"
                 ),
                 Seen(identifier: "tab-menu.split-right", role: .menuItem, label: "Split Right"),
                 Seen(identifier: "tab-menu.split-below", role: .menuItem, label: "Split Below"),
@@ -284,6 +289,31 @@ extension ViewportTests {
         #expect(entries(of: menu.elements) == [Entry(title: "New Tab", isEnabled: true)])
         #expect(try press("New Tab", in: menu))
         #expect(browser.tabs.count == 2)
+    }
+
+    @Test func rightClickingAnotherTabCanSplitItWithTheCurrentPage() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        defer { KitMenu.dismiss() }
+        let (window, other) = try openWindow(browser)
+        let middle = window.openTab(beside: other)
+        let current = window.openTab(beside: middle)
+        let host = try #require(window.window as? ChromeWindow)
+        let strip = window.tabStrip
+        let frame = try #require(strip.frame(of: other.id))
+        host.sendEvent(try mouseEvent(.rightMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY)))
+        let menu = try openMenu(.tab)
+        #expect(window.shown === current)
+        #expect(try press("Split with Current Tab", in: menu))
+
+        let split = try #require(window.strip.split(containing: current.id))
+        #expect(split.axis == .sideBySide && split.members == [current.id, other.id])
+        #expect(window.shown === current && window.companion === other)
+        #expect(window.strip.tabs.map(\.id) == [middle.id, current.id, other.id])
+        #expect(window.content(of: current).frame.maxX < window.content(of: other).frame.minX)
+        #expect(window.tabMenu(for: middle.id).item(withTitle: "Split with Current Tab") == nil)
+        window.select(middle)
+        #expect(window.tabMenu(for: other.id).item(withTitle: "Split with Current Tab") == nil)
     }
 
     @Test func aRightClickOnAGroupChipOpensTheGroupMenuWithTheColourChecked() throws {
