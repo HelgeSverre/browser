@@ -89,6 +89,47 @@ struct WebAssemblyDeclarationTests {
         )
     }
 
+    @Test("Descriptor clauses occur once in order and link both ways inside a recursive group")
+    func descriptorDeclarations() throws {
+        let record: [UInt8] = [0x5f, 1, 0x7e, 0]
+        let start: [UInt8] = [1, 0x4e, 3, 0x4d, 1] + record
+        let end: [UInt8] = record + [0x4c, 1] + record
+        // The middle type describes the first and has a descriptor of its own.
+        _ = try wasmTestModule([(1, start + [0x4c, 0, 0x4d, 2] + end)])
+        for prefix: [UInt8] in [[0x4c, 0, 0x4c, 0], [0x4d, 2, 0x4c, 0], [0x4d, 2, 0x4d, 2]] {
+            expectError(
+                .unsupportedCompositeType(prefix[2]),
+                bytes: preamble + section(1, start + prefix + end)
+            )
+        }
+        for prefix: [UInt8] in [[0x4d, 2], [0x4c, 0, 0x4d, 3], [0x4c, 0, 0x4d, 1]] {
+            #expect(throws: WebAssemblyBinaryError.self) {
+                try wasmTestModule([(1, start + prefix + end)])
+            }
+        }
+    }
+
+    @Test("A described struct and its descriptor inherit together and have matching finality")
+    func descriptorInheritance() throws {
+        let open: [UInt8] = [0x50, 0]
+        let pair: [UInt8] = [0x4e, 2] + open + [0x4d, 1, 0x5f, 0] + open + [0x4c, 0, 0x5f, 0]
+        let base: [UInt8] = [2] + pair + [0x4e, 2, 0x4f, 1, 0, 0x4d, 3, 0x5f, 1, 0x7f, 0]
+        let descriptor: [UInt8] = [0x4c, 2, 0x5f, 0]
+        _ = try wasmTestModule([(1, base + [0x4f, 1, 1] + descriptor)])
+        for parent: [UInt8] in [[], [0x50, 1, 1], [0x4f, 1, 0]] {
+            #expect(throws: WebAssemblyBinaryError.self) {
+                try wasmTestModule([(1, base + parent + descriptor)])
+            }
+        }
+        // Ordinary struct.new and struct.new_default have no descriptor operand.
+        for opcode: UInt8 in [0, 1] {
+            let initializer: [UInt8] = [1, 0x64, 0, 0, 0xfb, opcode, 0, 0x0b]
+            #expect(throws: WebAssemblyValidationError.typeMismatch) {
+                try wasmTestModule([(1, [1] + pair), (6, initializer)])
+            }
+        }
+    }
+
     @Test("non-function import descriptors retain their separate index spaces")
     func externalImportDescriptors() throws {
         let bytes =
