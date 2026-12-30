@@ -143,6 +143,46 @@ struct ObservedGeometryTests {
         #expect(result.ancestorClips[ObjectIdentifier(inner)] == CGRect(x: 0, y: 0, width: 30, height: 18))
     }
 
+    @Test(
+        "An inline spanning text and an inline-block keeps its own font edges",
+        arguments: [20, 32],
+        [false, true]
+    )
+    func observedInlineAroundAtomicChild(height: Int, shifted: Bool) throws {
+        let document = HTMLParser.parse("<!doctype html><div>x<u>word<b></b></u><s>after</s></div>")
+        let engine = layout(
+            document,
+            css: """
+                body { margin:0; width:200px; font:10px/20px Menlo }
+                u { \(shifted ? "position:relative; top:5px; left:25%" : "") }
+                b { display:inline-block; width:30px; height:\(height)px; vertical-align:top }
+                """,
+            viewport: CGSize(width: 300, height: 100),
+            didPaint: { _, _ in }
+        )
+        let result = engine.paint(scroll: 0)
+        let boxes = engine.clientBoxes(scroll: 0)
+        func id(_ tag: String) throws -> ObjectIdentifier {
+            ObjectIdentifier(try #require(document.descendants.first { $0.tag == tag }))
+        }
+        let parent = try id("u")
+        let child = try id("b")
+        let rects = try #require(boxes[parent]?.rects)
+        try #require(rects.count == 1)
+        let text = rects[0]
+        let block = try #require(boxes[child]?.rects.first)
+        let sibling = try #require(boxes[id("s")]?.rects.first)
+        #expect(text.minY == sibling.minY + (shifted ? 5 : 0))
+        #expect(text.height == sibling.height)
+        #expect(abs(text.maxX - block.maxX) < 0.02)
+        #expect(block.minY == (shifted ? 5 : 0))
+        #expect(block.size == CGSize(width: 30, height: height))
+        #expect(result.frames[parent] == text)
+        #expect(result.frames[child] == block)
+        let point = CGPoint(x: block.midX, y: block.maxY - 1)
+        #expect(result.hitRegions.last { $0.contains(point) }?.nodeID == child)
+    }
+
     @Test func viewportOverflowPropagationAndAbsoluteContainingBlockClipping() throws {
         let document = HTMLParser.parse(
             """
