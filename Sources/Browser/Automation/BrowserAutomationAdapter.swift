@@ -262,11 +262,7 @@ private struct LiveViewportSnapshot: Sendable {
     let tabURL: String
 }
 
-private enum LiveHistoryUpdateMode: Sendable {
-    case push
-    case replace
-    case selectIndex(Int)
-}
+private typealias LiveHistoryUpdateMode = Page.AutomationHistoryMode
 
 private enum LivePostInputAction: Sendable {
     case none
@@ -611,7 +607,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
             rawURL: currentURL.isEmpty ? "about:blank" : currentURL,
             frameId: nil,
             waitUntil: .complete,
-            historyMode: .replace
+            historyMode: .reload
         )
     }
 
@@ -1644,6 +1640,7 @@ extension Content {
                 session: session,
                 viewport: LayoutViewport(size: size, scale: scale),
                 previousHistory: page?.history,
+                historyMode: historyMode,
                 preferences: state.emulatedPreferences ?? snapshot.preferences,
                 visibility: visibility,
                 downloadFolder: snapshot.downloadFolder,
@@ -1984,7 +1981,7 @@ extension Content {
             }
             state.historyEntries.append(entry)
             state.historyIndex = state.historyEntries.count - 1
-        case .replace:
+        case .replace, .reload:
             if state.historyEntries.indices.contains(state.historyIndex) {
                 let preserved = state.historyEntries[state.historyIndex].id
                 state.historyEntries[state.historyIndex] = AutomationNavigationEntry(

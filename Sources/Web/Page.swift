@@ -77,7 +77,7 @@ public final class Page {
     package var history: NavigationHistory { location.history }
     /// Snapshot before the provisional document's scripts can change its history.
     private(set) var swapEntry: NavigationHistory.Entry?
-    private(set) var swapType: ScriptNavigation.NavigationType = .push
+    var swapType: ScriptNavigation.NavigationType = .push
     var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
     let scriptingEnabled: Bool
@@ -105,6 +105,7 @@ public final class Page {
     /// load keeps the incumbent document alive until a successful commit.
     var awaitingInstallation = false
     private var deferredWindowLoad: (() throws -> Void)?
+    private var installedLoadDeadline: ContinuousClock.Instant?
     public private(set) var diagnostics: [PageDiagnostic] = []
     /// Diagnostic categories are deduplicated. An uncaught script exception
     /// must not mask a separate failure in the host.
@@ -793,6 +794,7 @@ public final class Page {
 
     private func stop() {
         deferredWindowLoad = nil
+        installedLoadDeadline = nil
         documentNetwork = nil
         document.submitForm = nil
         plannedSubmissions.removeAll()
@@ -1092,6 +1094,8 @@ public final class Page {
     public enum LoadCompletion: Sendable {
         case interactive
         case windowLoad(timeout: Duration? = nil)
+        /// A host which installs the document before awaiting the load event.
+        case windowLoadAfterInstallation(timeout: Duration)
     }
 
     /// Host-provided display, input, storage, and media environment for a loaded page.
@@ -2001,6 +2005,7 @@ public final class Page {
         switch completion {
         case .interactive: loadDeadline = nil
         case .windowLoad(let timeout): loadDeadline = timeout.map { ContinuousClock.now + $0 }
+        case .windowLoadAfterInstallation(let timeout): loadDeadline = .now + timeout
         }
         startFrameNavigations(using: session)
         do {
@@ -2060,8 +2065,14 @@ public final class Page {
             updateImages(resources: resources, policy: bridge.policy)
             loader.startPending(policy: bridge.policy, now: bridge.timers.now)
         }
-        if case .windowLoad = completion, navigation == nil {
-            try await waitForLoad(.window, using: session, until: loadDeadline)
+        if navigation == nil {
+            switch completion {
+            case .interactive: break
+            case .windowLoadAfterInstallation where awaitingInstallation:
+                installedLoadDeadline = loadDeadline
+            case .windowLoad, .windowLoadAfterInstallation:
+                try await waitForLoad(.window, using: session, until: loadDeadline)
+            }
         }
         if inlineFrameContext.ancestorURLs.isEmpty {
             documentIcons = DocumentIcons(
@@ -2373,6 +2384,28 @@ public final class Page {
         bridge.schedulePageReveal()
     }
 
+    /// A complete navigation waits on the installed document's own event loop.
+    /// Keep the original deadline, including time spent loading child frames.
+    package func waitForInstalledLoad(
+        session: BrowserSession,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws {
+        guard let deadline = installedLoadDeadline else { return }
+        installedLoadDeadline = nil
+        do {
+            try await waitForLoad(.window, using: session, until: deadline, isolation: isolation)
+        } catch {
+            scripts?.pendingLoad = nil
+            stopDocumentLoading()
+            throw error
+        }
+        if let request = navigation {
+            navigation = nil
+            location.pending = request
+            scripts?.timers.queueTask(for: document) { _ in }
+        }
+    }
+
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }
 
@@ -2629,7 +2662,8 @@ public final class Page {
     private func waitForLoad(
         _ target: LoadTarget,
         using session: BrowserSession,
-        until limit: ContinuousClock.Instant?
+        until limit: ContinuousClock.Instant?,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws {
         var pending: Bool {
             switch target {

@@ -1677,12 +1677,29 @@ extension Page {
 
     // MARK: - Automation Document Loader (about:blank, data:, file:, http:, https:)
 
+    package enum AutomationHistoryMode: Sendable {
+        case push
+        case replace
+        case reload
+        case selectIndex(Int)
+
+        var navigationType: ScriptNavigation.NavigationType {
+            switch self {
+            case .push: .push
+            case .replace: .replace
+            case .reload: .reload
+            case .selectIndex: .traverse
+            }
+        }
+    }
+
     package static func loadAutomationPage(
         _ url: URL,
         source: NavigationSource = .direct,
         session: BrowserSession,
         viewport: LayoutViewport,
         previousHistory: NavigationHistory? = nil,
+        historyMode: AutomationHistoryMode = .push,
         preferences: ClientHintPreferences? = nil,
         visibility: Visibility = Visibility(),
         downloadFolder: URL? = nil,
@@ -1712,6 +1729,7 @@ extension Page {
                 visibility: visibility
             )
             page.awaitingInstallation = previousHistory != nil
+            page.swapType = historyMode.navigationType
             history.commit(response.url)
             page.location.history = history
             page.mediaCapture = mediaCapture
@@ -1733,7 +1751,7 @@ extension Page {
             )
             return page
         }
-        return try await Page.load(
+        let page = try await Page.load(
             url,
             source: source,
             session: session,
@@ -1756,6 +1774,8 @@ extension Page {
             ),
             isolation: isolation
         )
+        page.swapType = historyMode.navigationType
+        return page
     }
 
     package static func decodeDataURL(_ url: URL) -> (data: Data, mimeType: String)? {

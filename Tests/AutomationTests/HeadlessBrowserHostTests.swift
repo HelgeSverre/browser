@@ -15,10 +15,24 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     static let waitingForReplacement = Mutex(false)
+    struct PendingScript: Sendable { let transfer: HeadlessFrameProtocol }
+    static let waitingScripts = Mutex<[String: PendingScript]>([:])
+
+    static func finishScript(_ key: String) {
+        let response = waitingScripts.withLock { $0.removeValue(forKey: key) }
+        response?.transfer.respond(
+            "sessionStorage.log += 'script ';",
+            headers: ["Content-Type": "text/javascript"]
+        )
+    }
 
     override func startLoading() {
         if request.url?.path == "/waiting" {
             Self.waitingForReplacement.withLock { $0 = true }
+            return
+        }
+        if request.url?.path == "/delayed.js", let key = request.url?.query {
+            Self.waitingScripts.withLock { $0[key] = PendingScript(transfer: self) }
             return
         }
         var headers = ["Content-Type": "text/html"]
@@ -43,6 +57,21 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
             body = "<title>\(request.value(forHTTPHeaderField: "Cookie") ?? "missing")</title>"
         } else if request.url?.path == "/file-link" {
             body = "<style>body{margin:0}a{display:block;height:40px}</style><a href='/file'>File</a>"
+        } else if request.url?.path == "/delayed" {
+            body = """
+                <script>
+                  onpagereveal = () => { sessionStorage.log += "reveal "; };
+                  requestAnimationFrame(() => {
+                    sessionStorage.log += "frame ";
+                    document.title = "painting";
+                  });
+                  onload = () => { sessionStorage.log += "load "; };
+                  onpageshow = () => { document.title = sessionStorage.log + "show"; };
+                  const script = document.createElement("script");
+                  script.src = "/delayed.js" + location.search;
+                  document.head.appendChild(script);
+                </script>
+                """
         } else if request.url?.path == "/schedule" {
             let method = request.url?.query == "frame" ? "requestAnimationFrame" : "setTimeout"
             let destination = request.url?.query == "slow" ? "/waiting" : "/result"
@@ -57,6 +86,7 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
         } else if request.url?.path == "/on-load" {
             body = """
                 <script>
+                  onpageswap = e => { sessionStorage.mode = e.activation.navigationType; };
                   onload = () => {
                     document.cookie = "visit=1;path=/";
                     location.replace("/cookies");
@@ -96,6 +126,10 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
         } else {
             body = "<title>pending</title><script>setTimeout(() => document.title = 'settled', 0)</script>"
         }
+        respond(body, headers: headers)
+    }
+
+    private func respond(_ body: String, headers: [String: String]) {
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: 200,
@@ -120,6 +154,9 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {
+        if request.url?.path == "/delayed.js", let key = request.url?.query {
+            Self.waitingScripts.withLock { $0[key] = nil }
+        }
         if request.url?.path == "/waiting" {
             Self.waitingForReplacement.withLock { $0 = false }
         }
@@ -826,6 +863,69 @@ struct HeadlessBrowserHostTests {
         #expect(order.result.value == .string("swap hide load show reveal"))
     }
 
+    @Test(arguments: ["complete", "stop", "replace"])
+    func aDelayedScriptWaitsInTheInstalledDocument(_ action: String) async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let origin = "https://parent.example.test"
+        let target = try await host.createTarget(
+            url: origin + "/old",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        _ = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "sessionStorage.log = ''; onpagehide = () => { sessionStorage.log += 'hide '; }",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        let loading = Task {
+            try await host.navigate(
+                targetId: target.id,
+                url: origin + "/delayed?" + action,
+                frameId: nil,
+                waitUntil: .complete
+            )
+        }
+        defer {
+            loading.cancel()
+            HeadlessFrameProtocol.finishScript(action)
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await host.listTargets().first?.title != "painting"
+            || !HeadlessFrameProtocol.waitingScripts.withLock({ $0[action] != nil })
+        {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if action == "complete" {
+            HeadlessFrameProtocol.finishScript(action)
+            _ = try await loading.value
+            let order = "hide reveal frame script load show"
+            #expect(await host.listTargets().first?.title == order)
+            let history = try await host.navigationHistory(targetId: target.id)
+            #expect(history.entries[history.currentIndex].title == order)
+        } else {
+            if action == "stop" {
+                try await host.stopLoading(targetId: target.id)
+            } else {
+                _ = try await host.navigate(
+                    targetId: target.id,
+                    url: origin + "/chosen",
+                    frameId: nil,
+                    waitUntil: .complete
+                )
+                #expect(await host.listTargets().first?.url == origin + "/chosen")
+            }
+            await #expect(throws: AutomationError.navigationFailed("Navigation canceled")) {
+                try await loading.value
+            }
+        }
+    }
+
     @Test func aReplacementLoadHandlerCanWriteCookiesAndNavigateAgain() async throws {
         let host = frameHost()
         defer { Task { await host.closeBrowser() } }
@@ -848,6 +948,51 @@ struct HeadlessBrowserHostTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(await host.listTargets().first?.title == "visit=1")
+        func evaluate(_ script: String) async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: script,
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        #expect(try await evaluate("sessionStorage.mode") == .string("replace"))
+        _ = try await evaluate(
+            """
+            onpageswap = e => {
+              const a = e.activation;
+              sessionStorage.mode = a ? a.navigationType + ":" + (a.entry === a.from) : "private";
+            };
+            """
+        )
+        try await host.reload(targetId: target.id, ignoreCache: false)
+        #expect(try await evaluate("sessionStorage.mode") == .string("reload:true"))
+        let history = try await host.navigationHistory(targetId: target.id)
+        #expect(history.entries.map(\.url) == ["about:blank", origin + "/cookies"])
+        _ = try await evaluate("onpageswap = e => { sessionStorage.mode = e.activation.navigationType; }")
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: origin + "/last",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        #expect(try await evaluate("sessionStorage.mode") == .string("push"))
+        _ = try await evaluate("onpageswap = e => { sessionStorage.mode = String(e.activation); }")
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: "https://frame.other.test/x",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: origin + "/back",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        #expect(try await evaluate("sessionStorage.mode") == .string("null"))
     }
 
     @Test func explicitNavigationSupersedesASlowScriptNavigation() async throws {
