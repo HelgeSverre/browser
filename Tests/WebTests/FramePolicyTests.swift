@@ -1486,6 +1486,19 @@ struct FramePolicyTests {
                     deletion: delete w.kept && run("typeof kept") === "undefined",
                     missing: !("absent" in w)
                   };
+                  let reads = 0;
+                  const original = w.Array;
+                  const derived = run("(class extends Array {})");
+                  Object.defineProperty(original, Symbol.species, {get() { reads++; return Array; }});
+                  w.Array = function Replacement() {};
+                  const copy = Array.prototype.slice.call(list);
+                  checks.localDefault = Object.getPrototypeOf(copy) === Array.prototype && reads === 0;
+                  checks.customSpecies = [new Proxy(original, {}), derived].every(C => {
+                    const before = reads;
+                    list.constructor = C;
+                    Array.prototype.slice.call(list);
+                    return reads === before + 1;
+                  });
                   document.title = Object.keys(checks).filter(k => !checks[k]).join() || w.document.URL;
                 };
                 </script>
