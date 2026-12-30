@@ -344,6 +344,15 @@ struct ImageSamplingTests {
         return out
     }
 
+    private static func compressedRows(_ raw: [UInt8]) -> [UInt8] {
+        var dstLen = uLong(compressBound(uLong(raw.count)))
+        var buf = [UInt8](repeating: 0, count: Int(dstLen))
+        let rc = compress(&buf, &dstLen, raw, uLong(raw.count))
+        precondition(rc == Z_OK)
+        buf.removeSubrange(Int(dstLen)..<buf.count)
+        return buf
+    }
+
     private static func encodePNG(
         width: Int,
         height: Int,
@@ -416,12 +425,7 @@ struct ImageSamplingTests {
                     raw.append(x &- predicted)
                 }
             }
-            var dstLen = uLong(compressBound(uLong(raw.count)))
-            var buf = [UInt8](repeating: 0, count: Int(dstLen))
-            let rc = compress(&buf, &dstLen, raw, uLong(raw.count))
-            precondition(rc == Z_OK)
-            buf.removeSubrange(Int(dstLen)..<buf.count)
-            compressed = buf
+            compressed = compressedRows(raw)
         }
         if let splitIDAT, splitIDAT > 0, splitIDAT < compressed.count {
             var offset = 0
@@ -639,6 +643,13 @@ struct ImageSamplingTests {
         #expect(ref.withUnsafeMutableBufferPointer { mip.seed(from: ioImage, into: $0) })
         #expect(fast == ref)
 
+        if width >= 14, height >= 12 {
+            let crop = CGRect(x: 0, y: 0, width: 13, height: 11)
+            let expected = try #require(ImageSampling.resize(ioImage, width: 2, height: 2, crop: crop))
+            let actual = try #require(ImageSampling.resize(decoded.bitmap, width: 2, height: 2, crop: crop))
+            #expect(actual.pixels == expected.pixels)
+        }
+
         // Also check oversized decode path (maximumSide smaller than image) with keepCropSource.
         if max(width, height) > 4 {
             let capped = try #require(PNGDecoder.decode(data, maximumSide: 4, keepCropSource: true))
@@ -724,6 +735,25 @@ struct ImageSamplingTests {
                 keepCropSource: false
             ) == nil
         )
+        // Split the stream trailer across chunks, keeping every outer chunk CRC valid.
+        let row: [UInt8] = [0, 10, 20, 30, 40, 50, 60]
+        let complete = Self.compressedRows(row + row)
+        for (bytes, valid) in [
+            (complete, true), (Array(complete.dropLast()), false),
+            (Self.compressedRows(row + row + row), false),
+        ] {
+            let data = Self.encodePNG(
+                width: 2,
+                height: 2,
+                colorType: 2,
+                pixels: [],
+                splitIDAT: 1,
+                overrideIDAT: bytes
+            )
+            let decoded = PNGDecoder.decode(data, maximumSide: 1, keepCropSource: false)
+            #expect((decoded != nil) == valid)
+        }
+
         // Bad CRC, truncated, trailing bytes
         #expect(
             PNGDecoder.decode(

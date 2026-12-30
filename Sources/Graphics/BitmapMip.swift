@@ -281,7 +281,11 @@ package struct BitmapMip {
     ) -> Bool {
         precondition(pixels.count == width * height)
         let curve = ImageToneCurve(image)
-        if curve == nil, PNGDecoder.seedMip(from: image, origin: origin, mip: self, into: pixels) {
+        // The streaming decoder and the filter must agree on the row weights.
+        // Even an origin-aligned crop can have a different height parity.
+        if curve == nil, origin == .zero, sourceWidth == image.width, sourceHeight == image.height,
+            PNGDecoder.seedMip(from: image, mip: self, into: pixels)
+        {
             return true
         }
         if curve == nil,

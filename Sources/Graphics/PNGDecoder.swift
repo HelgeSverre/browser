@@ -94,12 +94,10 @@ package enum PNGDecoder {
     /// caller can fall back to the regular `CGImage` path.
     static func seedMip(
         from image: CGImage,
-        origin: CGPoint,
         mip: BitmapMip,
         into pixels: UnsafeMutableBufferPointer<BitmapMip.Pixel>
     ) -> Bool {
-        guard origin == .zero,
-            let provider = lazyProvider(for: image),
+        guard let provider = lazyProvider(for: image),
             !provider.isDecoded
         else { return false }
         let parsed = provider.parsed
@@ -540,12 +538,22 @@ package enum PNGDecoder {
         }
 
         func read(into destination: UnsafeMutablePointer<UInt8>, count: Int) -> Bool {
+            produce(into: destination, count: count) == count
+        }
+
+        // The zlib trailer can be in a later IDAT. Require the end marker
+        // without another decoded byte. Unused padding after it is harmless.
+        func finish() -> Bool {
+            var extra: UInt8 = 0
+            return produce(into: &extra, count: 1) == 0
+        }
+
+        private func produce(into destination: UnsafeMutablePointer<UInt8>, count: Int) -> Int? {
             var remaining = count
             var outPtr = destination
-            while remaining > 0 {
-                if finished { return false }
+            while remaining > 0 && !finished {
                 if stream.avail_in == 0 {
-                    guard rangeIndex < ranges.count else { return false }
+                    guard rangeIndex < ranges.count else { return nil }
                     let range = ranges[rangeIndex]
                     let available = range.count - offsetInRange
                     let chunk = min(available, 1 << 30)
@@ -568,11 +576,11 @@ package enum PNGDecoder {
                 remaining -= produced
                 if rc == Z_STREAM_END {
                     finished = true
-                    return remaining == 0
+                } else if rc != Z_OK {
+                    return nil
                 }
-                if rc != Z_OK { return false }
             }
-            return true
+            return count - remaining
         }
     }
 
@@ -885,7 +893,7 @@ package enum PNGDecoder {
                     }
                     y += rows
                 }
-                return true
+                return idat.finish()
             }
 
             if let paletteTable {
@@ -987,7 +995,7 @@ package enum PNGDecoder {
                         }
                         y += rows
                     }
-                    return true
+                    return idat.finish()
                 }
             }
         }
@@ -1082,7 +1090,7 @@ package enum PNGDecoder {
                         carriedRows = nextCarried
                     }
                 }
-                return true
+                return idat.finish()
             }
 
             if let paletteTable {
