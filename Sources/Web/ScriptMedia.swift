@@ -675,7 +675,10 @@ final class ScriptMediaStream: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     let id: String
-    private var trackObjects: [JSObject]
+    private(set) var trackRevision = 0
+    private var trackObjects: [JSObject] {
+        didSet { trackRevision &+= 1 }
+    }
 
     init(id: String = UUID().uuidString.lowercased(), tracks: [JSObject] = [], events: EventInterfaces) {
         self.id = id
