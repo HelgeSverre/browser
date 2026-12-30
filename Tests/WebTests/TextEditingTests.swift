@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import Layout
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -914,6 +915,112 @@ import Testing
                     "input:historyUndo:false",
                 ].joined(separator: "|")
         )
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func spellingChecksFollowCommittedEditsWithoutChangingTheDocument() async throws {
+        let page = Page(
+            html: """
+                <div contenteditable>🪁 </div>
+                <section spellcheck=false><div contenteditable>skip</div></section>
+                <script>document.oninput = e => document.title += e.inputType + "|";</script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        typealias Reply = @Sendable ([Range<Int>]) -> Void
+        let requests = Mutex<[(String, Reply)]>([])
+        page.checkSpelling = { text, reply in requests.withLock { $0.append((text, reply)) } }
+        let viewport = CGSize(width: 480, height: 160)
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        let hosts = page.document.descendants.filter { $0.tag == "div" }
+        let host = hosts[0]
+        let id = ObjectIdentifier(host)
+        func send(_ action: DocumentInput.Action) async throws {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        func flush() async throws {
+            while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        }
+        func underline() -> CGRect {
+            let display = page.makeLayout(viewport: viewport).paint(scroll: 0).displayList
+            return display.commands.reduce(CGRect.null) { bounds, command in
+                if case .fill(let rect, let ink, _) = command, ink.x > ink.y, ink.x > ink.z {
+                    return bounds.union(rect)
+                }
+                return bounds
+            }
+        }
+        try await send(.focus(id))
+        try await send(.edit(.mark("bo", selected: 2..<2, replacing: nil, continuing: false), target: id))
+        #expect(requests.withLock { $0.isEmpty })
+        try await send(.edit(.insert("bokk", replacing: nil, composing: true), target: id))
+        let (text, reply) = try #require(requests.withLock { $0.last })
+        #expect(text == "🪁 bokk")
+        let events = page.title
+        let scripts = try #require(page.scripts)
+        try scripts.evaluate(
+            "getSelection().collapse(document.querySelector('div').firstChild, 3)",
+            sourceName: "test"
+        )
+        let selection = try #require(page.interaction.focus.textEditing.selectionProvider)
+        #expect(selection().range?.startOffset == 3)
+        reply([3..<7])
+        try await flush()
+        #expect(host.textContent == text)
+        #expect(page.title == events)
+        let caret = try #require(selection().range)
+        #expect(caret.startContainer === host.children.first)
+        #expect(caret.startOffset == 3 && caret.endOffset == 3)
+        let layout = page.makeLayout(viewport: viewport)
+        let leaf = try #require(host.children.last)
+        let word = try #require(
+            layout.textSelection(
+                startContainer: leaf,
+                startOffset: 3,
+                endContainer: leaf,
+                endOffset: 7
+            )
+        )
+        let box = try #require(layout.selectionFragments(for: word, scroll: 0).first?.rect)
+        let mark = underline()
+        #expect(!mark.isNull)
+        #expect(abs(mark.minX - box.minX) < 1)
+        #expect(mark.maxX <= box.maxX + 1 && mark.maxX > box.midX)
+
+        var undo = KeyboardEventDetails(key: "z", code: "KeyZ")
+        undo.modifiers.metaKey = true
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "🪁 ")
+        let (previous, delayed) = try #require(requests.withLock { $0.last })
+        #expect(previous == "🪁 ")
+        #expect(underline().isNull)
+        try scripts.evaluate(
+            "getSelection().collapse(document.querySelector('div').firstChild, 3)",
+            sourceName: "test"
+        )
+        try await send(.edit(.insert("book", replacing: nil, composing: false), target: id))
+        let (_, corrected) = try #require(requests.withLock { $0.last })
+        corrected([])
+        delayed([0..<2])
+        try await flush()
+        #expect(host.textContent == "🪁 book")
+        #expect(underline().isNull)
+
+        try await send(.edit(.insert("!", replacing: nil, composing: false), target: id))
+        let (last, detached) = try #require(requests.withLock { $0.last })
+        #expect(last == "🪁 book!")
+        try scripts.evaluate("document.querySelector('div').remove()", sourceName: "test")
+        detached([3..<7])
+        try await flush()
+        #expect(underline().isNull)
+        let count = requests.withLock { $0.count }
+        try await send(.focus(ObjectIdentifier(hosts[1])))
+        try await send(.key(KeyboardEventDetails(key: "!", code: "Digit1"), down: true))
+        #expect(hosts[1].textContent == "skip!")
+        #expect(requests.withLock { $0.count } == count)
         #expect(page.diagnostics.isEmpty)
     }
 

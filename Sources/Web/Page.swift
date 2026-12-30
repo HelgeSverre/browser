@@ -37,6 +37,14 @@ public final class Page {
 
     let visibility: Visibility
     package var clipboard: ClipboardBackend
+    package typealias SpellingChecker = @Sendable (String, @escaping @Sendable ([Range<Int>]) -> Void) -> Void
+    package var checkSpelling: SpellingChecker? {
+        didSet {
+            interaction.focus.textEditing.spelling.check = checkSpelling
+            for frame in inlineFrames.values { frame.page.checkSpelling = checkSpelling }
+        }
+    }
+
     /// Supplied by the browser shell for a top-level tab. Frames retain the
     /// same gate while resolving permission against their own origin.
     package var mediaCapture: (any ScriptMediaCaptureProvider)?
@@ -909,13 +917,15 @@ public final class Page {
             return observers.update
         }
         layout.customHighlightsProvider = { [weak self, weak layout] in
-            guard let self, let layout, let entries = self.scripts?.customHighlightLayers?(),
-                !entries.isEmpty
-            else {
-                return []
-            }
+            guard let self, let layout else { return [] }
             var layers: [HighlightLayer] = []
-            layers.reserveCapacity(entries.count)
+            if let spelling = self.interaction.focus.textEditing.spelling.highlight(in: layout) {
+                layers.append(spelling)
+            }
+            guard let entries = self.scripts?.customHighlightLayers?(), !entries.isEmpty else {
+                return layers
+            }
+            layers.reserveCapacity(layers.count + entries.count)
             for entry in entries {
                 guard layout.hasHighlightStyle(named: entry.name) else { continue }
                 let ranges = entry.ranges.compactMap { range in
@@ -2800,6 +2810,8 @@ public final class Page {
         var fetching = documentFonts?.isLoading == true || loader.hasPending
         if let scripts {
             scripts.fetches.observe(wake)
+            scripts.focus.textEditing.spelling.observe { wake.yield() }
+            fetching = fetching || scripts.focus.textEditing.spelling.checking
             scripts.rtcConnections.observe { wake.yield() }
             for queue in scripts.mediaRequests { queue.observe { wake.yield() } }
             scripts.mediaPresentation.observe { wake.yield() }

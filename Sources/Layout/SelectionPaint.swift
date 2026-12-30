@@ -4,17 +4,27 @@ import DOM
 import Foundation
 import Graphics
 
-/// An author-defined custom highlight layer (`::highlight(<name>)`) ordered by
-/// priority and registration order (CSS Highlight API 1 §4).
+/// Native spelling marks share the glyph ranges and clipping of custom
+/// highlights, but have no author-visible name or registry entry.
 package struct HighlightLayer: Sendable {
-    package let name: String
+    enum Kind: Sendable {
+        case custom(String)
+        case spelling
+    }
+    let kind: Kind
     package let priority: Int32
     package let ranges: [TextSelection]
 
     package init(name: String, priority: Int32 = 0, ranges: [TextSelection]) {
-        self.name = name
+        kind = .custom(name)
         self.priority = priority
         self.ranges = ranges
+    }
+
+    package init(spellingErrors: [TextSelection]) {
+        kind = .spelling
+        priority = 0
+        ranges = spellingErrors
     }
 }
 
@@ -23,7 +33,7 @@ package struct HighlightLayer: Sendable {
 /// once per origin.
 final class SelectionPaint {
     struct CustomLayer {
-        let name: String
+        let kind: HighlightLayer.Kind
         let rectsByContainer: [ObjectIdentifier: [Int: [CGRect]]]
     }
 
@@ -192,6 +202,7 @@ final class SelectionPaint {
                     let source = box.textSources[index]
                     var backgrounds: [(rects: [CGRect], color: Color)] = []
                     var foregroundLayers: [ForegroundLayer] = []
+                    var spelling: [CGRect] = []
 
                     // Custom highlights paint below ::selection in (priority, registrationOrder).
                     if hasCustom {
@@ -200,9 +211,13 @@ final class SelectionPaint {
                                 continue
                             }
                             let rects = rawRects.map { $0.snapped(to: scale) }.filter { !$0.isEmpty }
+                            guard case .custom(let name) = layer.kind else {
+                                spelling.append(contentsOf: rects)
+                                continue
+                            }
                             guard !rects.isEmpty,
                                 let colors = source.owner.flatMap({
-                                    customStyle(named: layer.name, for: $0).colors(currentColor: color)
+                                    customStyle(named: name, for: $0).colors(currentColor: color)
                                 })
                             else { continue }
                             if colors.background.w > 0 {
@@ -243,6 +258,32 @@ final class SelectionPaint {
                         }
                         painted.insert(contentsOf: fills, at: starts[first])
                         for i in first..<starts.count { starts[i] += fills.count }
+                    }
+                    if !spelling.isEmpty,
+                        let underline = TextDecoration(
+                            style: ["text-decoration-line": "underline", "text-decoration-style": "dotted"],
+                            origin: box,
+                            reference: box,
+                            font: font,
+                            referenceFontSize: CTFontGetSize(font),
+                            originFontSize: box.fontSize,
+                            fontMetrics: box.fontMetrics,
+                            ink: Color(1, 0, 0, 1),
+                            lengths: box.lengths,
+                            scale: scale
+                        )
+                    {
+                        for rect in spelling {
+                            bounds = bounds.union(rect)
+                            let stroke = underline.commands(
+                                aboveText: false,
+                                from: rect.minX,
+                                to: rect.maxX,
+                                baseline: point.y + origin.y,
+                                span: (rect.minX, rect.maxX)
+                            )
+                            painted.append(contentsOf: stroke.commands)
+                        }
                     }
                     guard drawText else { continue }
                     guard foregroundLayers.contains(where: { $0.color != color }) else {

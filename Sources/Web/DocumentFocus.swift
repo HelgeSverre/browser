@@ -236,6 +236,7 @@ final class DocumentFocus {
     private func setFocused(_ target: Node?, visible: Bool, preventScroll: Bool) {
         clearState(for: focusedPath)
         focusedPath.removeAll(keepingCapacity: true)
+        if focused !== target { textEditing.spelling.reset() }
         focused = target
         isVisible = target != nil && visible
         if let target {

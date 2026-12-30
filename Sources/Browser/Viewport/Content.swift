@@ -364,6 +364,24 @@ actor Content {
         page?.unload(session: session, replacingWith: loaded)
         page?.close()
         page = loaded
+        loaded.checkSpelling = { text, reply in
+            Task { @MainActor in
+                NSSpellChecker.shared.requestChecking(
+                    of: text,
+                    range: NSRange(location: 0, length: text.utf16.count),
+                    types: NSTextCheckingResult.CheckingType.spelling.rawValue,
+                    options: nil,
+                    inSpellDocumentWithTag: 0
+                ) { @Sendable _, results, _, _ in
+                    reply(
+                        results.compactMap { result in
+                            guard result.resultType == .spelling else { return nil }
+                            return Range(result.range)
+                        }
+                    )
+                }
+            }
+        }
         layout = nil
         paintedLayout = nil
         textSelection = ViewportSelection()

@@ -9,6 +9,7 @@ import Layout
 final class TextEditing {
     weak var geometry: ClientGeometry?
     weak var scrollOffsets: ElementScrollOffsets?
+    let spelling = DocumentSpelling()
     var onHostEdit: (() -> Void)?
     var selectionProvider: (() -> (range: DOMRange?, update: (DOMRange) -> Void))?
     private var uncommittedValue: DOMString?
@@ -153,6 +154,20 @@ final class TextEditing {
         let stack = history(for: host)
         stack.undo.append(before)
         stack.redo.removeAll()
+        spelling.committedEdit(in: host)
+    }
+
+    private func restoreHistory(_ stack: HostHistory, in host: Node, undo: Bool) -> Bool {
+        guard let snapshot = undo ? stack.undo.popLast() : stack.redo.popLast() else { return false }
+        let current = HostSnapshot.capture(host)
+        if undo {
+            stack.redo.append(current)
+        } else {
+            stack.undo.append(current)
+        }
+        snapshot.restore(into: host)
+        spelling.committedEdit(in: host)
+        return true
     }
 
     private struct Composition {
@@ -423,6 +438,7 @@ final class TextEditing {
         } else {
             newMarked = nil
         }
+        spelling.reset()
         host.markedTextRange = newMarked
         composition = Composition(
             hostSnapshot: HostSnapshot.capture(host),
@@ -738,16 +754,7 @@ final class TextEditing {
             guard isUndo ? !stack.undo.isEmpty : !stack.redo.isEmpty else { return false }
             let details = InputEventDetails(data: nil, inputType: isUndo ? "historyUndo" : "historyRedo")
             guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
-            let current = HostSnapshot.capture(host)
-            if isUndo {
-                guard let previous = stack.undo.popLast() else { return false }
-                stack.redo.append(current)
-                previous.restore(into: host)
-            } else {
-                guard let next = stack.redo.popLast() else { return false }
-                stack.undo.append(current)
-                next.restore(into: host)
-            }
+            guard restoreHistory(stack, in: host, undo: isUndo) else { return false }
             if let existing = activeRange, !Self.isInside(existing.startContainer, of: host),
                 let document = host.nodeDocument
             {
@@ -2688,7 +2695,7 @@ final class TextEditing {
     ]
 
     /// Flattened UTF-16 view of an editing host for word and soft-line boundary queries.
-    private struct HostTextMap {
+    struct HostTextMap {
         enum Kind {
             case text(Node)
             case lineBreak(Node)
@@ -2706,7 +2713,7 @@ final class TextEditing {
         let text: String
         let segments: [Segment]
 
-        init(host: Node) {
+        init(host: Node, forSpelling: Bool = false) {
             self.host = host
             var flat = ""
             var segments: [Segment] = []
@@ -2726,6 +2733,16 @@ final class TextEditing {
             }
 
             while let current = stack.popLast() {
+                if forSpelling, current.isElement,
+                    !current.isEditable || !current.spellingEnabled || current["hidden"] != nil
+                        || ["script", "style", "textarea", "select", "input"].contains(current.tag)
+                {
+                    // Omit excluded subtrees without joining the words on either side.
+                    segments.append(Segment(kind: .blockBreak, start: offset, length: 1))
+                    flat.append("\n")
+                    offset += 1
+                    continue
+                }
                 if current.isText {
                     guard !current.data.isEmpty else { continue }
                     let block = nearestBlock(of: current)
@@ -3355,16 +3372,7 @@ final class TextEditing {
                 )
                 guard try host.dispatchBeforeInput(details), focused(), host.isEditable else { return true }
                 let stack = history(for: host)
-                let current = HostSnapshot.capture(host)
-                if isUndo {
-                    guard let previous = stack.undo.popLast() else { return true }
-                    stack.redo.append(current)
-                    previous.restore(into: host)
-                } else {
-                    guard let next = stack.redo.popLast() else { return true }
-                    stack.undo.append(current)
-                    next.restore(into: host)
-                }
+                guard restoreHistory(stack, in: host, undo: isUndo) else { return true }
                 let (activeRange, updateSelection) = activeHostSelection(in: host)
                 if activeRange == nil, let document = host.nodeDocument {
                     let (provided, _) = selectionProvider?() ?? (nil, { _ in })

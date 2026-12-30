@@ -122,14 +122,7 @@ extension ScriptBridge {
             return true
         }
         reflectState("spellcheck", on: "true", off: "false", kind: kind, prototype: prototype) { node in
-            for ancestor in sequence(first: node, next: \.parent) {
-                switch ancestor["spellcheck"]?.asciiLowercased {
-                case "", "true": return true
-                case "false": return false
-                default: continue
-                }
-            }
-            return true
+            node.spellingEnabled
         }
         reflectState("draggable", on: "true", off: "false", kind: kind, prototype: prototype) { node in
             switch node["draggable"]?.asciiLowercased {

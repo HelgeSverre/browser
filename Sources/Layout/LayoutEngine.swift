@@ -449,7 +449,9 @@ public final class LayoutEngine {
                 return lhs.offset < rhs.offset
             }
             for (_, layer) in ordered {
-                guard engine.sheet.hasHighlightStyle(named: layer.name) else { continue }
+                if case .custom(let name) = layer.kind, !engine.sheet.hasHighlightStyle(named: name) {
+                    continue
+                }
                 var fragments: [TextSelectionFragment] = []
                 for range in layer.ranges where !range.isCollapsed {
                     fragments.append(contentsOf: selectionFragments(for: range, scroll: scroll))
@@ -460,7 +462,7 @@ public final class LayoutEngine {
                 guard !fragments.isEmpty else { continue }
                 customLayers.append(
                     SelectionPaint.CustomLayer(
-                        name: layer.name,
+                        kind: layer.kind,
                         rectsByContainer: SelectionPaint.index(fragments)
                     )
                 )

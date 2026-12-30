@@ -343,6 +343,7 @@ final class InlineFrameDocument {
             isSrcdoc: markup != nil
         )
         page.embeddingFrame = self
+        page.checkSpelling = parent.checkSpelling
         page.mediaCapture = parent.mediaCapture
         page.permissions = parent.permissions
         page.setWindowMetrics(parent.windowMetrics, fromHost: parent.hasHostWindowMetrics)
