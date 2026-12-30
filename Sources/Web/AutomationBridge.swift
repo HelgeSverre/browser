@@ -1708,6 +1708,7 @@ extension Page {
         permissions: (any ScriptPermissionProvider)? = nil,
         waitingFor completion: LoadCompletion = .windowLoad(),
         automation: PageAutomationOptions = PageAutomationOptions(),
+        progress: @escaping ProgressHandler = { _ in },
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> sending Page {
         var history = NavigationHistory(sharingStorageWith: previousHistory)
@@ -1772,7 +1773,8 @@ extension Page {
                 completion: completion,
                 automation: automation
             ),
-            isolation: isolation
+            isolation: isolation,
+            progress: progress
         )
         page.swapType = historyMode.navigationType
         return page

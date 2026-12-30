@@ -1027,6 +1027,7 @@ private actor HeadlessTarget {
     private var nextChildFrameID = 1
 
     private var activeLoadTask: Task<URL, Error>?
+    private var waitingForResponse = false
     /// Navigations and a close that wait for their turn. A script must not hold them up with a
     /// promise that never settles.
     private var pendingReplacements = 0
@@ -1094,8 +1095,6 @@ private actor HeadlessTarget {
     }
 
     func close() async {
-        stopDocumentTaskPump()
-        activeLoadTask?.cancel()
         await beginReplacement()
         defer { endDocumentTask() }
         activeLoadTask = nil
@@ -1132,8 +1131,6 @@ private actor HeadlessTarget {
             throw AutomationError.invalidParams("Invalid URL: \(rawURL)")
         }
 
-        stopDocumentTaskPump()
-        activeLoadTask?.cancel()
         await beginReplacement()
         defer {
             endDocumentTask()
@@ -1178,13 +1175,20 @@ private actor HeadlessTarget {
                 mediaCapture: mediaCapture,
                 permissions: permissions,
                 waitingFor: completion,
-                automation: options
+                automation: options,
+                progress: { phase in await self.navigationProgress(phase) }
             )
         }
         let loadedURL: URL
         do {
             let task = Task {
-                let loaded = try await load(url)
+                let loaded: Page
+                do {
+                    loaded = try await load(url)
+                } catch {
+                    await finishResponseWait()
+                    throw error
+                }
                 try Task.checkCancellation()
                 try await commitLoadedPage(loaded, loaderId: loaderId, historyMode: historyMode)
                 return loaded.url
@@ -1366,9 +1370,31 @@ private actor HeadlessTarget {
         runsDocumentTask = true
     }
 
-    private func beginReplacement() async {
+    /// Let the current document use its normal event loop until the replacement
+    /// response arrives. Reclaim the turn before the new document runs scripts.
+    private func navigationProgress(_ phase: Page.LoadProgress) async {
+        switch phase {
+        case .requesting where page != nil && pendingReplacements == 0 && !Task.isCancelled:
+            waitingForResponse = true
+            endDocumentTask()
+            signalDocumentTaskPump()
+        case .parsed:
+            await finishResponseWait()
+        default: break
+        }
+    }
+
+    private func finishResponseWait() async {
+        guard waitingForResponse else { return }
+        waitingForResponse = false
+        await beginReplacement(resuming: true)
+    }
+
+    private func beginReplacement(resuming: Bool = false) async {
+        stopDocumentTaskPump()
         pendingReplacements += 1
         page?.automationEndWaits()
+        if !resuming { await stopLoading() }
         await beginDocumentTask()
         pendingReplacements -= 1
         if pendingReplacements == 0 { page?.automationAllowWaits() }
@@ -1516,8 +1542,12 @@ private actor HeadlessTarget {
         )
     }
 
-    func stopLoading() {
-        activeLoadTask?.cancel()
+    func stopLoading() async {
+        guard let load = activeLoadTask else { return }
+        load.cancel()
+        // A provisional load that yielded its turn must reclaim it before
+        // the next command starts a script in the surviving document.
+        if waitingForResponse { _ = await load.result }
     }
 
     func navigationHistory() -> AutomationNavigationHistory {

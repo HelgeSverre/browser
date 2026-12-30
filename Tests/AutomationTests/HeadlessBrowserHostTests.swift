@@ -14,12 +14,11 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-    static let waitingForReplacement = Mutex(false)
-    struct PendingScript: Sendable { let transfer: HeadlessFrameProtocol }
-    static let waitingScripts = Mutex<[String: PendingScript]>([:])
+    struct PendingResponse: Sendable { let transfer: HeadlessFrameProtocol }
+    static let held = Mutex<[String: PendingResponse]>([:])
 
     static func finishScript(_ key: String) {
-        let response = waitingScripts.withLock { $0.removeValue(forKey: key) }
+        let response = held.withLock { $0.removeValue(forKey: key) }
         response?.transfer.respond(
             "sessionStorage.log += 'script ';",
             headers: ["Content-Type": "text/javascript"]
@@ -27,12 +26,8 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func startLoading() {
-        if request.url?.path == "/waiting" {
-            Self.waitingForReplacement.withLock { $0 = true }
-            return
-        }
-        if request.url?.path == "/delayed.js", let key = request.url?.query {
-            Self.waitingScripts.withLock { $0[key] = PendingScript(transfer: self) }
+        if ["/waiting", "/delayed.js"].contains(request.url?.path), let key = request.url?.query {
+            Self.held.withLock { $0[key] = PendingResponse(transfer: self) }
             return
         }
         var headers = ["Content-Type": "text/html"]
@@ -74,13 +69,30 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
                 """
         } else if request.url?.path == "/schedule" {
             let method = request.url?.query == "frame" ? "requestAnimationFrame" : "setTimeout"
-            let destination = request.url?.query == "slow" ? "/waiting" : "/result"
+            let destination = request.url?.query == "slow" ? "/waiting?slow" : "/result"
             body = """
                 <script>
                   localStorage.log = "";
                   onpageswap = () => { localStorage.log += "swap "; };
                   onpagehide = () => { localStorage.log += "hide "; };
                   \(method)(() => location.href = '\(destination)');
+                </script>
+                """
+        } else if request.url?.path == "/leave" {
+            body = """
+                <script>
+                  sessionStorage.log = "";
+                  onpagereveal = () => { sessionStorage.log += "reveal "; };
+                  requestAnimationFrame(() => {
+                    sessionStorage.log += "frame ";
+                    document.title = "painted";
+                  });
+                  onload = () => location.replace("/waiting" + location.search);
+                  onpageswap = e => { sessionStorage.log += e.activation.navigationType + " "; };
+                  onpagehide = () => {
+                    sessionStorage.log += "hide";
+                    requestAnimationFrame(() => { sessionStorage.log += " late"; });
+                  };
                 </script>
                 """
         } else if request.url?.path == "/on-load" {
@@ -129,7 +141,7 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
         respond(body, headers: headers)
     }
 
-    private func respond(_ body: String, headers: [String: String]) {
+    func respond(_ body: String, headers: [String: String]) {
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: 200,
@@ -154,11 +166,8 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {
-        if request.url?.path == "/delayed.js", let key = request.url?.query {
-            Self.waitingScripts.withLock { $0[key] = nil }
-        }
-        if request.url?.path == "/waiting" {
-            Self.waitingForReplacement.withLock { $0 = false }
+        if ["/waiting", "/delayed.js"].contains(request.url?.path), let key = request.url?.query {
+            Self.held.withLock { $0[key] = nil }
         }
     }
 }
@@ -896,7 +905,7 @@ struct HeadlessBrowserHostTests {
         }
         let deadline = ContinuousClock.now + .seconds(3)
         while await host.listTargets().first?.title != "painting"
-            || !HeadlessFrameProtocol.waitingScripts.withLock({ $0[action] != nil })
+            || !HeadlessFrameProtocol.held.withLock({ $0[action] != nil })
         {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(10))
@@ -995,6 +1004,70 @@ struct HeadlessBrowserHostTests {
         #expect(try await evaluate("sessionStorage.mode") == .string("null"))
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: ["commit", "cancel", "supersede"])
+    func theCurrentPageRendersWhileAReplacementWaitsForItsResponse(_ action: String) async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let origin = "https://frame.example.test"
+        let start = origin + "/leave?" + action
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        _ = try await host.navigate(targetId: target.id, url: start, frameId: nil, waitUntil: .complete)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await host.listTargets().first?.title != "painted"
+            || !HeadlessFrameProtocol.held.withLock({ $0[action] != nil })
+        {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let expected: [String]
+        let log: String
+        if action == "commit" {
+            let reply = try #require(HeadlessFrameProtocol.held.withLock { $0.removeValue(forKey: action) })
+            reply.transfer.respond("<title>arrived</title>", headers: ["Content-Type": "text/html"])
+            while await host.listTargets().first?.title != "arrived" {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            expected = [origin + "/waiting?" + action]
+            log = "reveal frame replace hide"
+        } else if action == "cancel" {
+            try await host.stopLoading(targetId: target.id)
+            expected = [start]
+            log = "reveal frame "
+        } else {
+            _ = try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: "requestAnimationFrame(() => location.href = '/chosen')",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            while await host.listTargets().first?.url != origin + "/chosen" {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            expected = [start, origin + "/chosen"]
+            log = "reveal frame push hide"
+        }
+        let result = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "new Promise(resolve => requestAnimationFrame(() => resolve(sessionStorage.log)))",
+            awaitPromise: true,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(result.result.value == .string(log))
+        let history = try await host.navigationHistory(targetId: target.id)
+        #expect(history.entries.map(\.url) == ["about:blank"] + expected)
+    }
+
     @Test func explicitNavigationSupersedesASlowScriptNavigation() async throws {
         let host = frameHost()
         defer { Task { await host.closeBrowser() } }
@@ -1006,7 +1079,7 @@ struct HeadlessBrowserHostTests {
             userContextId: nil
         )
         let deadline = ContinuousClock.now + .seconds(3)
-        while !HeadlessFrameProtocol.waitingForReplacement.withLock({ $0 }) {
+        while !HeadlessFrameProtocol.held.withLock({ $0["slow"] != nil }) {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(10))
         }
