@@ -75,8 +75,8 @@ final class ScriptAnimationFrames {
         clock.timestamp(at: instant)
     }
 
-    func run(in context: JSContext, events: EventInterfaces) {
-        let instant = clock.now()
+    func run(in context: JSContext, events: EventInterfaces, sample: ContinuousClock.Instant? = nil) {
+        let instant = sample ?? clock.now()
         guard let deadline = nextDeadline, deadline <= instant else { return }
         revealRequested = false
         let timestamp = timestamp(at: instant)

@@ -2160,7 +2160,7 @@ final class ScriptAnimations {
     }
 
     func timelineNowMs() -> Double {
-        timeline?.currentTime ?? clock.timestamp(at: clock.now())
+        clock.timestamp(at: timeline?.currentInstant ?? clock.now())
     }
 
     func track(_ animation: ScriptAnimation, object: JSObject) {

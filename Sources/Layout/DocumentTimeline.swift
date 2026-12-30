@@ -992,7 +992,8 @@ package final class DocumentTimeline {
 
     // MARK: - Stored Properties
 
-    let now: @Sendable () -> Instant
+    private let clock: @Sendable () -> Instant
+    private var scriptInstant: Instant?
     let origin: Instant
     var states = [Target: State]()
     var animatedTargets: Set<Target> = []
@@ -1024,7 +1025,18 @@ package final class DocumentTimeline {
         })
     }
 
-    var currentInstant: ContinuousClock.Instant { now() }
+    func now() -> Instant { scriptInstant ?? clock() }
+
+    package var currentInstant: ContinuousClock.Instant { now() }
+
+    /// Web Animations §4.4. Keep the document timeline stable while a script
+    /// runs, including reentrant scripts and the ensuing microtask checkpoint.
+    package func withScriptTime(_ body: () -> Void) {
+        if scriptInstant != nil { return body() }
+        scriptInstant = clock()
+        defer { scriptInstant = nil }
+        body()
+    }
 
     package var currentTime: Double {
         (now() - origin) / .milliseconds(1)
@@ -1095,7 +1107,7 @@ package final class DocumentTimeline {
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         origin: ContinuousClock.Instant? = nil
     ) {
-        self.now = now
+        self.clock = now
         self.origin = origin ?? now()
     }
 
