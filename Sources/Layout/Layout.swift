@@ -175,7 +175,7 @@ final class Box {
     var children: [Box] = []
     // Keep the inheritance path through display:contents for paint-only
     // recascades. Formatting and painting use the flattened children.
-    fileprivate var childrenBeforeFlattening: [Box]?
+    var childrenBeforeFlattening: [Box]?
     var styleChildren: [Box] { childrenBeforeFlattening ?? children }
     var hiddenChildren: [Node] = []
     var display: String {
@@ -1714,7 +1714,7 @@ final class Engine {
 
     var fonts: FontBook
     var requestFonts: ((Set<String>) -> Void)?
-    private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
+    var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     fileprivate var stylePool = StylePool()
     var fontTextMetrics: [ObjectIdentifier: FontTextMetrics] = [:]
     private var lastFontMetricsID: ObjectIdentifier?
@@ -2005,6 +2005,10 @@ final class Engine {
         return box
     }
 
+    static let skippedTags: Set<String> = [
+        "#comment", "head", "meta", "link", "style", "script", "template", "title", "base",
+    ]
+
     private func buildChildren(of box: Box) {
         let node = box.node
         if node.tag == "select" {
@@ -2036,9 +2040,6 @@ final class Engine {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
-            let skippedTags: Set<String> = [
-                "#comment", "head", "meta", "link", "style", "script", "template", "title", "base",
-            ]
             if node.isHTMLDetails {
                 let summary = node.disclosureSummary
                 if let summary {
@@ -2051,7 +2052,7 @@ final class Engine {
                 }
                 if node["open"] != nil {
                     let bodyNodes = node.flatTreeChildren.filter {
-                        $0 !== summary && !skippedTags.contains($0.tag)
+                        $0 !== summary && !Self.skippedTags.contains($0.tag)
                     }
                     if let wrapper = buildDetailsContent(for: node, parent: box, children: bodyNodes) {
                         box.children.append(wrapper)
@@ -2064,7 +2065,7 @@ final class Engine {
                 // Siblings share the same inherited values, containers and root font.
                 // Keep reuse local to this parent and this pass through its children.
                 let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
-                for child in contentChildren where !skippedTags.contains(child.tag) {
+                for child in contentChildren where !Self.skippedTags.contains(child.tag) {
                     let item = build(child, parent: box, siblings: siblings)
                     if item.displayKind == .none {
                         box.hiddenChildren.append(child)
@@ -2181,7 +2182,7 @@ final class Engine {
 
     /// CSS Display 3 §2.7. The items of a flex or grid container are block-level. The other
     /// inline-level values only differ from their block-level counterparts on a line.
-    private func blockifyItems(of box: Box) {
+    func blockifyItems(of box: Box) {
         guard box.isFlex || box.isGrid else { return }
         for item in box.children where !item.outOfFlow {
             if item.displayKind == .inline, item.node.tag != "#text", item.node.tag != "br" {
@@ -2357,7 +2358,7 @@ final class Engine {
         return cascadedStyle(for: source, parent: parent, rules: rules, siblings: siblings)
     }
 
-    private func cascadedStyle(
+    func cascadedStyle(
         for source: Node,
         parent: Box?,
         rules: StyleSheet.MatchedRules,

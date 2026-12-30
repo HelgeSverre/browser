@@ -1270,4 +1270,360 @@ extension Engine {
         }
         return false
     }
+
+    private struct ChildListPlan {
+        let parentBox: Box
+        let currentNodes: [Node]
+        let oldVisibleByID: [ObjectIdentifier: Box]
+        let oldHiddenIDs: Set<ObjectIdentifier>
+        let added: [Node]
+        let removedVisible: [Box]
+        let removedHidden: [Node]
+        let leadingPseudo: [Box]
+        let trailingPseudo: [Box]
+    }
+
+    /// Incrementally applies `child-list` DOM mutations to an existing box tree
+    /// when surviving elements keep their matched CSS rules and formatting
+    /// invariants. Returns `.unchanged` when only `display: none` or skipped
+    /// nodes changed, `.reflow` when visible boxes were spliced in place and
+    /// `layoutDocument(root)` should run, or `.rebuild` when a fresh box tree
+    /// is required. Leaves the existing tree untouched on `.rebuild`.
+    func updateChildListChanges(
+        _ root: Box,
+        parents: [Node],
+        isStylesheetAffecting: (Node) -> Bool
+    ) -> LayoutEngine.GeometryStyleUpdate {
+        guard !hasQueryContainers, !hasAutoContentVisibility, !hasRuby, !usesCounters,
+            timeline?.needsBoxSync != true
+        else { return .rebuild }
+
+        var plans: [ChildListPlan] = []
+        var unresolved: [Node] = []
+        var allAddedIDs = Set<ObjectIdentifier>()
+        var allRemovedVisibleIDs = Set<ObjectIdentifier>()
+        var changedExistingOrderOrNodes = false
+        var knownHiddenAncestorIDs = Set<ObjectIdentifier>()
+
+        func locateBox(for node: Node) -> (box: Box?, inHiddenSubtree: Bool) {
+            if node === root.node { return (root, false) }
+            let ancestors = node.flatTreeElementAncestors
+            var cursor = root
+            for ancestor in ancestors.reversed() {
+                if ancestor === root.node { continue }
+                if cursor.hiddenChildren.contains(where: { $0 === ancestor }) {
+                    return (nil, true)
+                }
+                guard let next = cursor.styleChildren.first(where: { $0.node === ancestor }) else {
+                    return (nil, false)
+                }
+                cursor = next
+            }
+            return (cursor, false)
+        }
+
+        func isEligibleParent(_ box: Box) -> Bool {
+            let node = box.node
+            guard node.namespace == .html, !box.isAnonymousBox, !box.isGenerated,
+                !box.isTable, !box.displayKind.isTablePart, !box.displayKind.isRuby,
+                !box.isLegacyFlexbox, !box.isReplaced, !box.usesTextControl,
+                !box.hidesElementChildren, box.displayKind != .none,
+                box.childrenBeforeFlattening == nil,
+                node.tag != "details", node.tag != "select", node.tag != "textarea",
+                node.tag != "option", node.tag != "optgroup", node.tag != "ruby",
+                node.tag != "rtc", !node.isHTMLDialog
+            else { return false }
+            switch box.displayKind {
+            case .block, .flowRoot, .flex, .grid:
+                break
+            default:
+                return false
+            }
+            for child in box.styleChildren {
+                if child.displayKind == .contents || child.isAnonymousBox
+                    || child.displayKind.isTablePart || child.displayKind.isRuby
+                    || child.isTopLayer
+                {
+                    return false
+                }
+            }
+            return true
+        }
+
+        for parent in parents {
+            guard parent.isElement else { return .rebuild }
+            if Self.skippedTags.contains(parent.tag) {
+                guard parent.tag == "head" else { return .rebuild }
+                changedExistingOrderOrNodes = true
+                continue
+            }
+            let (found, inHidden) = locateBox(for: parent)
+            if inHidden {
+                knownHiddenAncestorIDs.insert(ObjectIdentifier(parent))
+                changedExistingOrderOrNodes = true
+                continue
+            }
+            guard let parentBox = found else {
+                unresolved.append(parent)
+                continue
+            }
+            guard isEligibleParent(parentBox) else { return .rebuild }
+
+            var leadingPseudo: [Box] = []
+            var trailingPseudo: [Box] = []
+            var oldVisible: [Box] = []
+            var oldVisibleByID: [ObjectIdentifier: Box] = [:]
+            var seenContent = false
+            for child in parentBox.styleChildren {
+                if child.isGenerated || child.isMarkerPart || child.pseudoElement != nil {
+                    if !seenContent && (child.isMarkerPart || child.pseudoElement == "before") {
+                        leadingPseudo.append(child)
+                    } else if child.pseudoElement == "after" {
+                        trailingPseudo.append(child)
+                    } else {
+                        return .rebuild
+                    }
+                    continue
+                }
+                seenContent = true
+                oldVisible.append(child)
+                oldVisibleByID[ObjectIdentifier(child.node)] = child
+            }
+            var oldHiddenByID: [ObjectIdentifier: Node] = [:]
+            for hidden in parentBox.hiddenChildren {
+                oldHiddenByID[ObjectIdentifier(hidden)] = hidden
+            }
+
+            let rawChildren = parent.flatTreeChildren
+            var currentNodes: [Node] = []
+            currentNodes.reserveCapacity(rawChildren.count)
+            var currentIDs = Set<ObjectIdentifier>()
+            var added: [Node] = []
+            var lastSurvivingVisibleIndex = -1
+            let oldVisibleOrder: [ObjectIdentifier: Int] = Dictionary(
+                uniqueKeysWithValues: oldVisible.enumerated().map {
+                    (ObjectIdentifier($0.element.node), $0.offset)
+                }
+            )
+
+            for child in rawChildren {
+                if Self.skippedTags.contains(child.tag) {
+                    if isStylesheetAffecting(child) {
+                        // A `<style>` or `<link rel=stylesheet>` inserted directly
+                        // into a non-head parent is verified by the caller's snapshot
+                        // check; `<head>` under `<html>` is skipped separately.
+                        if !(parent.tag == "body" || (parent.tag == "html" && child.tag == "head")) {
+                            return .rebuild
+                        }
+                    } else {
+                        changedExistingOrderOrNodes = true
+                    }
+                    continue
+                }
+                let id = ObjectIdentifier(child)
+                currentNodes.append(child)
+                currentIDs.insert(id)
+                if let orderIndex = oldVisibleOrder[id] {
+                    if orderIndex < lastSurvivingVisibleIndex { return .rebuild }
+                    lastSurvivingVisibleIndex = orderIndex
+                } else if oldHiddenByID[id] == nil {
+                    if isStylesheetAffecting(child) || child.isHTMLDialog { return .rebuild }
+                    added.append(child)
+                    allAddedIDs.insert(id)
+                }
+            }
+
+            var removedVisible: [Box] = []
+            for box in oldVisible where !currentIDs.contains(ObjectIdentifier(box.node)) {
+                if box.isTopLayer || isStylesheetAffecting(box.node) { return .rebuild }
+                removedVisible.append(box)
+                allRemovedVisibleIDs.insert(ObjectIdentifier(box.node))
+            }
+            var removedHidden: [Node] = []
+            for hidden in parentBox.hiddenChildren where !currentIDs.contains(ObjectIdentifier(hidden)) {
+                if isStylesheetAffecting(hidden) { return .rebuild }
+                removedHidden.append(hidden)
+            }
+
+            if !added.isEmpty || !removedVisible.isEmpty || !removedHidden.isEmpty {
+                changedExistingOrderOrNodes = true
+            }
+
+            plans.append(
+                ChildListPlan(
+                    parentBox: parentBox,
+                    currentNodes: currentNodes,
+                    oldVisibleByID: oldVisibleByID,
+                    oldHiddenIDs: Set(oldHiddenByID.keys),
+                    added: added,
+                    removedVisible: removedVisible,
+                    removedHidden: removedHidden,
+                    leadingPseudo: leadingPseudo,
+                    trailingPseudo: trailingPseudo
+                )
+            )
+        }
+
+        // A dirty parent whose box was not found is safe only if it lies inside
+        // a newly added node (which `build` reads fresh) or a hidden subtree.
+        for parent in unresolved {
+            let insideCovered = parent.flatTreeElementAncestors.dropFirst().contains { ancestor in
+                let id = ObjectIdentifier(ancestor)
+                return allAddedIDs.contains(id) || knownHiddenAncestorIDs.contains(id)
+            }
+            guard insideCovered else { return .rebuild }
+        }
+
+        guard changedExistingOrderOrNodes else { return .unchanged }
+
+        // Verify that no surviving element in the tree changed matched rules
+        // (covers :last-child, :nth-*, +, ~, :empty, :has(), and descendant
+        // rules like `.item:last-child > span`) without running StyleSheet.style
+        // or rebuilding any existing Box.
+        var removedHiddenOrVisible = allRemovedVisibleIDs
+        for plan in plans {
+            for node in plan.removedHidden {
+                removedHiddenOrVisible.insert(ObjectIdentifier(node))
+            }
+        }
+        // Only check generated content when the sheet actually defines `content`
+        // rules and this box either currently has a pseudo box or matches one.
+        let checkPseudoContent = !sheet.pseudoElementsWithContent.isEmpty
+        var stack: [(box: Box, parent: Box?)] = [(root, nil)]
+        while let (box, styleParent) = stack.popLast() {
+            let node = box.node
+            let id = ObjectIdentifier(node)
+            if removedHiddenOrVisible.contains(id) { continue }
+            let childStyleParent = box.isAnonymousBox && box.pseudoElement == nil ? styleParent : box
+            if node.isElement && !box.isGenerated && !box.isMarkerPart && box.pseudoElement == nil
+                && !node.tag.hasPrefix("#")
+            {
+                guard let previous = matched[id] else { return .rebuild }
+                let fresh = sheet.match(node)
+                if !previous.matchesSameRules(as: fresh) {
+                    // Sibling rule sharing rejects elements with inline/presentation
+                    // declarations or attr() values. Confirm the cascaded style for
+                    // this same element stayed identical before reusing its Box.
+                    let cascaded = cascadedStyle(for: node, parent: styleParent, rules: fresh)
+                    let updated = resolvedFontSize(in: cascaded, parent: styleParent)
+                    guard updated == box.cascadedStyle else { return .rebuild }
+                }
+                if checkPseudoContent,
+                    !box.isReplaced || !box.generatedContent.isEmpty,
+                    box.select == nil, !box.usesTextControl, !box.hidesElementChildren,
+                    !generatedContentMatches(box)
+                {
+                    return .rebuild
+                }
+            }
+            for hidden in box.hiddenChildren {
+                let hiddenID = ObjectIdentifier(hidden)
+                if removedHiddenOrVisible.contains(hiddenID) { continue }
+                guard hidden.isElement else { continue }
+                guard let previous = matched[hiddenID] else { return .rebuild }
+                let fresh = sheet.match(hidden)
+                if !previous.matchesSameRules(as: fresh) {
+                    let style = cascadedStyle(for: hidden, parent: childStyleParent, rules: fresh)
+                    guard style.displayKind == .none else { return .rebuild }
+                }
+            }
+            for child in box.styleChildren
+            where !removedHiddenOrVisible.contains(ObjectIdentifier(child.node)) {
+                stack.append((child, childStyleParent))
+            }
+        }
+
+        // Build only the newly added nodes, leaving existing sibling subtrees untouched.
+        var geometryChanged = false
+        for plan in plans where !plan.removedVisible.isEmpty {
+            geometryChanged = true
+        }
+        var builtVisibleByParent: [[ObjectIdentifier: Box]] = Array(repeating: [:], count: plans.count)
+        var builtHiddenByParent: [[Node]] = Array(repeating: [], count: plans.count)
+        var builtAnyCounters = false
+
+        let savedHasQueryContainers = hasQueryContainers
+        let savedHasAutoContentVisibility = hasAutoContentVisibility
+        let savedHasRuby = hasRuby
+        let savedUsesCounters = usesCounters
+        let savedTopLayerCount = topLayerBoxes.count
+
+        for (index, plan) in plans.enumerated() where !plan.added.isEmpty {
+            for node in plan.added {
+                evictSubtreeMatches(of: node)
+                let box = build(node, parent: plan.parentBox)
+                if hasQueryContainers != savedHasQueryContainers
+                    || hasAutoContentVisibility != savedHasAutoContentVisibility
+                    || hasRuby != savedHasRuby
+                    || usesCounters != savedUsesCounters
+                    || topLayerBoxes.count != savedTopLayerCount
+                {
+                    hasQueryContainers = savedHasQueryContainers
+                    hasAutoContentVisibility = savedHasAutoContentVisibility
+                    hasRuby = savedHasRuby
+                    usesCounters = savedUsesCounters
+                    return .rebuild
+                }
+                if box.displayKind == .none {
+                    builtHiddenByParent[index].append(node)
+                    continue
+                }
+                if box.displayKind == .contents || box.displayKind.isTablePart
+                    || box.displayKind.isRuby || box.isTopLayer || box.isLegacyFlexbox
+                {
+                    return .rebuild
+                }
+                if box.counterChanges != nil { builtAnyCounters = true }
+                builtVisibleByParent[index][ObjectIdentifier(node)] = box
+                geometryChanged = true
+            }
+        }
+
+        if builtAnyCounters { return .rebuild }
+
+        // Commit the validated splices in place.
+        for (index, plan) in plans.enumerated() {
+            for node in plan.removedHidden {
+                evictSubtreeMatches(of: node)
+            }
+            for box in plan.removedVisible {
+                evictSubtreeMatches(of: box.node)
+            }
+            var nextHidden: [Node] = []
+            for child in plan.currentNodes {
+                let id = ObjectIdentifier(child)
+                if plan.oldHiddenIDs.contains(id) {
+                    nextHidden.append(child)
+                }
+            }
+            nextHidden.append(contentsOf: builtHiddenByParent[index])
+            plan.parentBox.hiddenChildren = nextHidden
+
+            if geometryChanged {
+                var nextChildren = plan.leadingPseudo
+                for child in plan.currentNodes {
+                    let id = ObjectIdentifier(child)
+                    if let existing = plan.oldVisibleByID[id] {
+                        nextChildren.append(existing)
+                    } else if let built = builtVisibleByParent[index][id] {
+                        nextChildren.append(built)
+                    }
+                }
+                nextChildren.append(contentsOf: plan.trailingPseudo)
+                plan.parentBox.children = nextChildren
+                if plan.parentBox.isFlex || plan.parentBox.isGrid {
+                    blockifyItems(of: plan.parentBox)
+                }
+            }
+        }
+
+        return geometryChanged ? .reflow : .unchanged
+    }
+
+    private func evictSubtreeMatches(of node: Node) {
+        matched.removeValue(forKey: ObjectIdentifier(node))
+        for child in node.flatTreeChildren {
+            evictSubtreeMatches(of: child)
+        }
+    }
 }
