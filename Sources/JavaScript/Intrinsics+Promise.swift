@@ -574,8 +574,8 @@ private final class JSPromiseResolvingFunctions: JSReferenceHolder {
 
 /// The resolving functions a Promise constructor hands to a capability executor.
 private final class JSPromiseCapabilityExecutor: JSReferenceHolder {
-    var resolve: JSObject?
-    var reject: JSObject?
+    var resolve: JSValue = .undefined
+    var reject: JSValue = .undefined
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(resolve)
@@ -926,21 +926,18 @@ extension JSInterpreter {
         }
         let functions = JSPromiseCapabilityExecutor()
         let executor = makeBuiltin("", 2, capturing: functions) { functions, _, arguments in
-            guard functions.resolve == nil, functions.reject == nil else {
+            // A call with two undefined arguments leaves both slots available.
+            // Validate callability only after the constructor has finished.
+            guard case .undefined = functions.resolve, case .undefined = functions.reject else {
                 throw JSError.type("Promise capability executor called more than once")
             }
-            guard case .object(let resolved) = arguments.at(0), resolved.isCallable,
-                case .object(let rejected) = arguments.at(1), rejected.isCallable
-            else {
-                throw JSError.type("Promise capability executor requires callable resolving functions")
-            }
-            functions.resolve = resolved
-            functions.reject = rejected
+            functions.resolve = arguments.at(0)
+            functions.reject = arguments.at(1)
             return .undefined
         }
         guard case .object(let promise) = try construct(object, [.object(executor)]),
-            let resolve = functions.resolve,
-            let reject = functions.reject
+            case .object(let resolve) = functions.resolve, resolve.isCallable,
+            case .object(let reject) = functions.reject, reject.isCallable
         else {
             throw JSError.type("Promise constructor did not provide resolving functions")
         }
