@@ -16,6 +16,7 @@
 //
 // Use only locally generated synthetic inputs. Do not commit media files.
 
+import { videoRtpCounters } from "./rtc-stats.mjs";
 import { prepareVideo } from "./video-input.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -774,28 +775,19 @@ const rtcVideoCallExpr = `(async () => {
     await a.setRemoteDescription(ans);
     await new Promise((r) => setTimeout(r, 2000));
     clearInterval(iv);
-    let framesEncoded = 0, framesSent = 0, framesDecoded = 0, framesReceived = 0, bytesReceived = 0;
-    if (a.getStats) {
-        const s = await Promise.race([a.getStats(), new Promise((r) => setTimeout(() => r(null), 1000))]);
-        s?.forEach?.((x) => { if (x.type === "outbound-rtp" && x.kind === "video") { framesEncoded += x.framesEncoded ?? 0; framesSent += x.framesSent ?? 0; } });
-    }
-    if (b.getStats) {
-        const s = await Promise.race([b.getStats(), new Promise((r) => setTimeout(() => r(null), 1000))]);
-        s?.forEach?.((x) => { if (x.type === "inbound-rtp" && x.kind === "video") { framesDecoded += x.framesDecoded ?? 0; framesReceived += x.framesReceived ?? 0; bytesReceived += x.bytesReceived ?? 0; } });
-    }
-    const q = rv.getVideoPlaybackQuality ? rv.getVideoPlaybackQuality() : { totalVideoFrames: 0, droppedVideoFrames: 0 };
+    const counters = ${videoRtpCounters};
+    const sent = await counters(a, "outbound-rtp", ["framesEncoded", "framesSent"]);
+    const received = await counters(b, "inbound-rtp", ["framesDecoded", "framesReceived", "bytesReceived"]);
+    const q = rv.getVideoPlaybackQuality?.();
     const out = {
         connState: a.connectionState + "/" + b.connectionState,
         gotTrack,
         drawFrames: frame,
-        framesEncoded,
-        framesSent,
-        framesReceived,
-        framesDecoded,
-        bytesReceived,
+        ...sent,
+        ...received,
         remoteWidth: rv.videoWidth,
-        remoteTotalFrames: q.totalVideoFrames,
-        remoteDroppedFrames: q.droppedVideoFrames,
+        remoteTotalFrames: q?.totalVideoFrames ?? null,
+        remoteDroppedFrames: q?.droppedVideoFrames ?? null,
         remoteCurrentTime: +rv.currentTime.toFixed(3),
     };
     track.stop();

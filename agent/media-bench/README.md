@@ -18,6 +18,8 @@ Useful options:
 - `--keep-media` saves the generated video under `agent/output/media-bench/`. If `synthetic-640x360.mp4` already exists, the new file stays in its own subdirectory. Record the printed path and SHA-256 for future runs.
 - `--video-input <path>` and `--video-sha256 <hex>` reuse a retained synthetic MP4 without running FFmpeg.
 
+For local video calls, a dash in the summary and `null` in JSON mean a counter was unavailable. The harness sums a video RTP counter only when every matching stream reported it. A measured zero stays zero. Remote playback quality is measured independently. Run `node --test agent/media-bench/rtc-stats.test.mjs` to check these cases.
+
 ## Repeating a run with the same clip
 
 Use the digest printed when the clip was generated or recorded in the original report's `meta.videoInput.sha256`. With that digest in `expected`, run
