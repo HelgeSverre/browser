@@ -873,7 +873,20 @@ extension ViewportTests {
         let (page, window) = try hostedPage(.advanced, settings: UserProfile().settings, links: links)
         let button = try #require(try element("setting-default-ftp", in: page) as? Button)
 
-        // Declining one keeps macOS from asking about the rest.
+        var prompts: [String] = []
+        page.confirmDefaultLinks = { name, _, answer in
+            prompts.append(name)
+            answer(false)
+        }
+
+        // Cancel before macOS can change a handler, even if it would apply the request immediately.
+        try press("setting-default-gopher", in: page)
+        try press("setting-default-gemini", in: page)
+        #expect(prompts == ["Gopher", "Gemini"])
+        #expect(requested.isEmpty)
+
+        // A rejected system request stops the remaining schemes in the group.
+        page.confirmDefaultLinks = { _, _, answer in answer(true) }
         try press("setting-default-ftp", in: page)
         try await waitFor { requested == ["ftpes"] }
         #expect(button.isEnabled)
@@ -881,6 +894,9 @@ extension ViewportTests {
         try press("setting-default-ftp", in: page)
         try await waitFor { !button.isEnabled }
         #expect(requested == ["ftpes", "ftpes", "ftps", "sftp"])
+        try press("setting-default-gopher", in: page)
+        try await waitFor { mine.contains("gopher") }
+        #expect(requested == ["ftpes", "ftpes", "ftps", "sftp", "gopher"])
         #expect(try #require(try element("setting-default-gemini", in: page) as? Button).isEnabled)
         withExtendedLifetime(window) {}
     }
