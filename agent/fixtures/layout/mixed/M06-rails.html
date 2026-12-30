@@ -3,9 +3,17 @@
 section > div { overflow:hidden; padding-block:8px }
 div > div { display:flex; width:max-content; gap:8px }
 b { width:208px; padding:12px; border-radius:6px }
+section:nth-of-type(6) > div { display:flex; gap:8px }
+section:nth-of-type(6) div > div { flex:1; min-width:0; height:72px; overflow:auto }
+section:nth-of-type(6) b { flex:none; width:500px; height:24px; padding:0; border-radius:0 }
 </style>
 <section title="Max-content flex rail"><div><div><b>One</b><b>Two</b><b>Three</b><b>One</b><b>Two</b><b>Three</b></div></div></section>
 <section title="Shifted flex rail"><div><div style="margin-left:-96px"><b>One</b><b>Two</b><b>Three</b><b>One</b><b>Two</b><b>Three</b></div></div></section>
 <section title="Grid column rail"><div><div style="display:grid;grid-auto-flow:column;grid-auto-columns:max-content"><b>One</b><b>Two</b><b>Three</b><b>One</b><b>Two</b><b>Three</b></div></div></section>
 <section title="Nested groups"><div style="overflow:clip"><div><div><b>One</b><b>Two</b><b>Three</b></div><div><b>One</b><b>Two</b><b>Three</b></div></div></div></section>
 <section title="Fit-content and definite block maxima"><div><b style="width:auto;max-width:fit-content"><span style="display:block;width:96px"></span></b><b style="width:auto;max-width:96px"><span style="display:block;width:96px"></span></b></div></section>
+<section title="Idle overlay scrollbars with default and explicit colors"><div>
+<div><b></b></div>
+<div style="scrollbar-color:#b93a7a transparent"><b></b></div>
+<div style="scrollbar-color:#1f7a46 #e8e9ec;scrollbar-width:thin"><b style="width:48px;height:160px"></b></div>
+</div></section>

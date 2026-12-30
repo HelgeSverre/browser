@@ -192,7 +192,9 @@ public final class Page {
     var plannedSubmissions = [PlannedSubmission]()
     var firingSubmissionEvents = Set<ObjectIdentifier>()
     private(set) var sandboxedOrigin = false
-    private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
+    private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now } {
+        didSet { scrollOffsets.now = frameClock }
+    }
     private var timeline = DocumentTimeline()
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
@@ -2669,6 +2671,9 @@ public final class Page {
             if let time = timeline.nextStyleTick {
                 earliest = min(earliest ?? time, time)
             }
+            if let time = scrollOffsets.nextOverlayDeadline {
+                earliest = min(earliest ?? time, time)
+            }
             if let time = clientGeometry?.nextSmoothScrollDeadline {
                 earliest = min(earliest ?? time, time)
             }
@@ -2951,6 +2956,7 @@ public final class Page {
                     clientGeometry?.invalidate(reason: "animation")
                 }
             }
+            if scrollOffsets.consumeOverlayDeadline(at: now) { needsPaint = true }
             if clientGeometry?.advanceSmoothScrolls(at: now) == true {
                 needsPaint = true
             }

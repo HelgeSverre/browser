@@ -158,9 +158,50 @@ struct ScrollbarGutterTests {
                 scale: 1
             ).isEmpty
         )
+        let active = Scrollbar.drawCommands(
+            for: overlayBox,
+            in: CGRect(x: 0, y: 0, width: 200, height: 100),
+            style: .overlay,
+            scale: 1,
+            overlayVisible: true
+        )
+        let thumb = try #require(fills(in: active).first)
+        #expect(thumb.radii != .zero)
         #expect(classicGeom.verticalReservesSpace)
         #expect(classicGeom.verticalTrack == CGRect(x: 185, y: 0, width: 15, height: 100))
         #expect(classicGeom.verticalThumb != nil)
+    }
+
+    @Test("Overlay colors do not reveal an idle bar", arguments: [true, false])
+    func overlayColorsWaitForScrolling(vertical: Bool) throws {
+        let (_, layout) = makeLayout(
+            "<section><div></div></section>",
+            css: """
+                body { margin: 0; scrollbar-color: red blue }
+                section { overflow: auto; width: 120px; height: 80px; scrollbar-width: thin }
+                div { width: \(vertical ? 80 : 210)px; height: \(vertical ? 170 : 50)px }
+                """
+        )
+        let before = layout.paint(scroll: 0)
+        let section = try #require(layout.root.node.descendants.first { $0.tag == "section" })
+        let id = ObjectIdentifier(section)
+        let client = try #require(layout.clientBoxes(scroll: 0)[id])
+        let rect = try #require(before.frames[id])
+        let colors = [Color(1, 0, 0, 1), Color(0, 0, 1, 1)]
+        #expect(fills(in: before.displayList.commands).allSatisfy { !colors.contains($0.color) })
+        #expect(rect.size == CGSize(width: 120, height: 80))
+        #expect(layout.scroll(client, to: CGPoint(x: 10, y: 10)))
+        let positioned = layout.paint(scroll: 0)
+        #expect(fills(in: positioned.displayList.commands).allSatisfy { !colors.contains($0.color) })
+        let wheel = vertical ? CGVector(dx: 0, dy: 100) : CGVector(dx: 100, dy: 0)
+        #expect(layout.scroll(at: id, by: wheel) == .zero)
+        let after = layout.paint(scroll: 0)
+        #expect(after.frames[id] == rect)
+        let moved = try #require(layout.clientBoxes(scroll: 0)[id])
+        #expect(moved.scrollSize == client.scrollSize)
+        #expect(moved.scrollOffset == (vertical ? CGPoint(x: 0, y: 90) : CGPoint(x: 90, y: 0)))
+        let active = fills(in: after.displayList.commands)
+        for color in colors { #expect(active.contains { $0.color == color }) }
     }
 
     @Test("scrollbar-width: none reserves zero gutter, draws no chrome, and stays scrollable")
@@ -191,6 +232,15 @@ struct ScrollbarGutterTests {
 
         let paddingBox = CGRect(x: 0, y: 0, width: 200, height: 100)
         #expect(Scrollbar.drawCommands(for: scroller, in: paddingBox, style: .classic, scale: 1).isEmpty)
+        #expect(
+            Scrollbar.drawCommands(
+                for: scroller,
+                in: paddingBox,
+                style: .overlay,
+                scale: 1,
+                overlayVisible: true
+            ).isEmpty
+        )
 
         // Painting emits only the container background, no scrollbar track or thumb fills.
         let painted = layout.paint(scroll: 0)
@@ -437,7 +487,8 @@ struct ScrollbarGutterTests {
                 for: try box(id: "custom-overlay", in: overlay),
                 in: port,
                 style: .overlay,
-                scale: 1
+                scale: 1,
+                overlayVisible: true
             )
         )
         #expect(overlayFills.count == 2)
