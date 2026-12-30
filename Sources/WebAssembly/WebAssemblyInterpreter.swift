@@ -388,7 +388,12 @@ struct WebAssemblyInterpreter {
             let action: LoopAction
             if let memory = current.instance.storage.primaryMemory {
                 action = try memory.withUnsafeMutableRawBytes { memBase, memCount in
-                    try executeLoop(starting: current, memBase: memBase, memCount: memCount)
+                    try executeLoop(
+                        starting: current,
+                        memBase: memBase,
+                        memCount: memCount,
+                        pageSize: memory.pageSize
+                    )
                 }
             } else {
                 action = try executeLoop(starting: current, memBase: nil, memCount: 0)
@@ -506,7 +511,8 @@ struct WebAssemblyInterpreter {
     private mutating func executeLoop(
         starting initialFrame: Frame,
         memBase: UnsafeMutableRawPointer?,
-        memCount: Int
+        memCount: Int,
+        pageSize: Int = WebAssemblyMemoryInstance.pageSize
     ) throws -> LoopAction {
         let hasFuel = budget.fuel != nil
         var fuelRemaining = budget.fuel ?? 0
@@ -2476,7 +2482,7 @@ struct WebAssemblyInterpreter {
                     }
                 }
                 if instr.a == 0 {
-                    bits[sp] = UInt64(memCount / WebAssemblyMemoryInstance.pageSize)
+                    bits[sp] = UInt64(memCount / pageSize)
                     sp += 1
                 } else {
                     try flushSteps(

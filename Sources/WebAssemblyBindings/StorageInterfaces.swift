@@ -7,6 +7,17 @@ extension WebAssemblyHost {
             let descriptor = try descriptor(args)
             let wide = try host.wideAddress(descriptor)
             let (initial, maximum) = try host.bounds(descriptor, wide: wide)
+            let pageValue = try host.context.property("pageSize", of: descriptor)
+            let pageSize: Int
+            if case .undefined = pageValue {
+                pageSize = WebAssemblyMemoryInstance.pageSize
+            } else {
+                let bytes = try host.context.number(pageValue)
+                guard bytes == 1 || bytes == Double(WebAssemblyMemoryInstance.pageSize) else {
+                    throw JSError.range("Invalid WebAssembly memory page size")
+                }
+                pageSize = Int(bytes)
+            }
             if try host.context.property("shared", of: descriptor).isTruthy {
                 throw JSError.type("Shared WebAssembly memory is unavailable")
             }
@@ -14,9 +25,10 @@ extension WebAssemblyHost {
             do {
                 memory = try WebAssemblyMemoryInstance(
                     minimum: initial,
-                    maximum: maximum,
+                    declaredMaximum: maximum,
                     limits: host.limits,
-                    uses64BitAddresses: wide
+                    uses64BitAddresses: wide,
+                    pageSize: pageSize
                 )
             } catch {
                 throw JSError.range("WebAssembly memory exceeds the allocation limit")
@@ -45,10 +57,11 @@ extension WebAssemblyHost {
             let result = try context.makeObject()
             result["minimum"] = memory.addressValue(UInt64(memory.pages))
             if let maximum = memory.maximum {
-                result["maximum"] = memory.addressValue(UInt64(maximum))
+                result["maximum"] = memory.addressValue(maximum)
             }
             result["shared"] = .boolean(false)
             result["address"] = .string(memory.uses64BitAddresses ? "i64" : "i32")
+            result["pageSize"] = .number(Double(memory.pageSize))
             return .object(result)
         }
     }
@@ -63,7 +76,9 @@ extension WebAssemblyHost {
             default: throw JSError.type("Invalid WebAssembly table element")
             }
             let wide = try host.wideAddress(descriptor)
-            let (initial, maximum) = try host.bounds(descriptor, wide: wide)
+            let (initial, upper) = try host.bounds(descriptor, wide: wide)
+            guard upper ?? 0 <= Int.max else { throw JSError.range("WebAssembly index out of range") }
+            let maximum = upper.map(Int.init)
             let fill = try host.tableValue(args, as: element)
             let table: WebAssemblyTableInstance
             do {
@@ -413,13 +428,13 @@ extension WebAssemblyHost {
         }
     }
 
-    private func bounds(_ descriptor: JSValue, wide: Bool = false) throws -> (Int, Int?) {
+    private func bounds(_ descriptor: JSValue, wide: Bool = false) throws -> (Int, UInt64?) {
         let initialValue = try context.property("initial", of: descriptor)
         let initial: Int? =
             if case .undefined = initialValue { nil } else { try index(initialValue, wide: wide) }
         let maximumValue = try context.property("maximum", of: descriptor)
-        let maximum: Int? =
-            if case .undefined = maximumValue { nil } else { try index(maximumValue, wide: wide) }
+        let maximum: UInt64? =
+            if case .undefined = maximumValue { nil } else { try unsignedIndex(maximumValue, wide: wide) }
         let minimumValue = try context.property("minimum", of: descriptor)
         let minimum: Int? =
             if case .undefined = minimumValue { nil } else { try index(minimumValue, wide: wide) }
@@ -437,17 +452,24 @@ extension WebAssemblyHost {
 
     private func index(_ value: JSValue?, wide: Bool = false) throws -> Int {
         guard let value else { throw JSError.type("Missing WebAssembly index") }
+        guard let n = Int(exactly: try unsignedIndex(value, wide: wide)) else {
+            throw JSError.range("WebAssembly index out of range")
+        }
+        return n
+    }
+
+    private func unsignedIndex(_ value: JSValue, wide: Bool) throws -> UInt64 {
         if wide {
             let n = try context.bigInt(value)
-            guard n == JSBigInt(bitPattern: n.lowWord, signed: false), let index = Int(exactly: n.lowWord)
+            guard n == JSBigInt(bitPattern: n.lowWord, signed: false)
             else { throw JSError.range("WebAssembly index out of range") }
-            return index
+            return n.lowWord
         }
         let index = try context.number(value).rounded(.towardZero)
         guard let unsigned = UInt32(exactly: index) else {
             throw JSError.type("Expected an unsigned 32-bit index")
         }
-        return Int(unsigned)
+        return UInt64(unsigned)
     }
 }
 

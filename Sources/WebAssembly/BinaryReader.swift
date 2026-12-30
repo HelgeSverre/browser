@@ -207,9 +207,7 @@ struct BinaryReader {
         preconditionFailure("The fixed loop always returns or throws")
     }
 
-    mutating func readLimits(allowShared: Bool = false) throws -> WebAssemblyLimits {
-        let flags = try readByte(or: .truncatedSectionContents)
-        let allowedMask: UInt8 = allowShared ? 0x07 : 0x05
+    private mutating func readLimits(flags: UInt8, allowedMask: UInt8) throws -> WebAssemblyLimits {
         let isShared = flags & 0x02 != 0
         guard flags & ~allowedMask == 0, !isShared || (flags & 0x01 != 0) else {
             throw WebAssemblyBinaryError.invalidLimitsFlags(flags)
@@ -228,11 +226,17 @@ struct BinaryReader {
         guard case .reference(let element) = try readValueType() else {
             throw WebAssemblyBinaryError.invalidTableElementType
         }
-        return WebAssemblyTableType(element: element, limits: try readLimits(allowShared: false))
+        let flags = try readByte(or: .truncatedSectionContents)
+        return WebAssemblyTableType(element: element, limits: try readLimits(flags: flags, allowedMask: 0x05))
     }
 
     mutating func readMemoryType() throws -> WebAssemblyMemoryType {
-        .init(limits: try readLimits(allowShared: true))
+        let flags = try readByte(or: .truncatedSectionContents)
+        let limits = try readLimits(flags: flags, allowedMask: 0x0f)
+        // The optional exponent follows both bounds. Check before shifting.
+        let exponent = flags & 8 == 0 ? 16 : try readUnsignedLEB32(or: .truncatedSectionContents)
+        guard exponent == 0 || exponent == 16 else { throw WebAssemblyBinaryError.invalidLimitRange }
+        return WebAssemblyMemoryType(limits: limits, pageSize: 1 << exponent)
     }
 
     mutating func readGlobalType() throws -> WebAssemblyGlobalType {

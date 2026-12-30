@@ -28,7 +28,15 @@ public struct WebAssemblyExecutionLimits: Sendable {
     public var maximumStackValues: Int
     /// A nil fuel budget allows execution until completion, a trap, or cancellation.
     public var fuel: Int?
+    /// Aggregate budget in standard 64 KiB units, including memories with smaller pages.
     public var maximumMemoryPages: Int
+    package var maximumMemoryBytes: Int = .max
+    var memoryByteBudget: Int {
+        let unit = WebAssemblyMemoryInstance.pageSize
+        guard maximumMemoryPages >= 0 else { return -1 }
+        let bytes = maximumMemoryPages > Int.max / unit ? Int.max : maximumMemoryPages * unit
+        return min(bytes, maximumMemoryBytes)
+    }
     public var maximumTableElements: Int
 
     public init(

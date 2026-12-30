@@ -26,8 +26,11 @@ final class WebAssemblyStorage {
         case (.memory(let type), .memory(let memory))
         where type.limits.uses64BitAddresses == memory.uses64BitAddresses
             && type.limits.isShared == memory.isShared
-            && type.limits.matches(current: memory.pages, maximum: memory.maximum.map(UInt64.init)):
-            guard memory.pages <= limits.maximumMemoryPages else { throw WebAssemblyLinkError.resourceLimit }
+            && type.pageSize == memory.pageSize
+            && type.limits.matches(current: memory.pages, maximum: memory.maximum):
+            guard memory.byteCount <= limits.memoryByteBudget else {
+                throw WebAssemblyLinkError.resourceLimit
+            }
             memories.append(memory)
         case (.table(let type), .table(let table))
         where type.element.isNullable == table.nullable
@@ -57,17 +60,20 @@ final class WebAssemblyStorage {
         evaluate: (WebAssemblyConstantExpression) throws -> WebAssemblyValue
     ) throws {
         self.limits = limits
-        var pages = try remainingMemoryPages(budget: budget)
-        guard pages >= 0 else { throw WebAssemblyLinkError.resourceLimit }
+        var bytes = try remainingMemoryBytes(budget: budget)
+        guard bytes >= 0 else { throw WebAssemblyLinkError.resourceLimit }
         for memory in module.segments.memories {
-            guard memory.limits.minimum <= pages else { throw WebAssemblyLinkError.resourceLimit }
-            pages -= Int(memory.limits.minimum)
+            guard memory.limits.minimum <= bytes / memory.pageSize else {
+                throw WebAssemblyLinkError.resourceLimit
+            }
+            bytes -= Int(memory.limits.minimum) * memory.pageSize
             let instance = try WebAssemblyMemoryInstance(
                 minimum: Int(memory.limits.minimum),
-                maximum: memory.limits.maximum.map(Int.init),
+                maximum: memory.limits.maximum,
                 limits: limits,
                 uses64BitAddresses: memory.limits.uses64BitAddresses,
                 isShared: memory.limits.isShared,
+                pageSize: memory.pageSize,
                 budget: budget
             )
             memories.append(instance)
@@ -146,15 +152,18 @@ final class WebAssemblyStorage {
         var seen: Set<ObjectIdentifier> = []
         try budget.transfer(resources.count, chunkSize: 256) { range in
             for resource in resources[range] where seen.insert(ObjectIdentifier(resource)).inserted {
-                remaining -= size(resource)
+                let used = size(resource)
+                remaining = remaining >= used ? remaining - used : -1
             }
         }
         return remaining
     }
 
-    private func remainingMemoryPages(budget: WebAssemblyExecutionBudget) throws -> Int {
-        if memories.count == 1 { return limits.maximumMemoryPages - memories[0].pages }
-        return try remainingCapacity(memories, limit: limits.maximumMemoryPages, budget: budget) { $0.pages }
+    private func remainingMemoryBytes(budget: WebAssemblyExecutionBudget) throws -> Int {
+        if memories.count == 1 { return limits.memoryByteBudget - memories[0].byteCount }
+        return try remainingCapacity(memories, limit: limits.memoryByteBudget, budget: budget) {
+            $0.byteCount
+        }
     }
 
     private func remainingTableSpace(budget: WebAssemblyExecutionBudget) throws -> Int {
@@ -198,8 +207,15 @@ final class WebAssemblyStorage {
         case .memoryGrow(let index):
             let delta = try stack.popAddress()
             let memory = memories[Int(index)]
-            let available = try remainingMemoryPages(budget: budget)
-            let result = try memory.grow(delta, limit: memory.pages + available, budget: budget)
+            let available = try remainingMemoryBytes(budget: budget)
+            let result =
+                available < 0
+                ? -1
+                : try memory.grow(
+                    delta,
+                    limit: memory.pages + available / memory.pageSize,
+                    budget: budget
+                )
             stack.append(.size(result, wide: memory.uses64BitAddresses))
         case .memoryInit(let index, let memory):
             let count = try stack.popAddress()

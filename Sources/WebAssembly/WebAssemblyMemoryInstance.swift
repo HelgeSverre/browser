@@ -1,12 +1,18 @@
 /// A linear memory shared by reference across imports and exports.
 public final class WebAssemblyMemoryInstance {
     public static let pageSize = 65_536
-    static func maximumPages(wide: Bool) -> Int { wide ? 1 << 48 : (1 << 32) / pageSize }
+    public let pageSize: Int
+    static func maximumPages(wide: Bool, pageSize: Int) -> UInt64 {
+        // For byte pages the count itself must fit the memory's address type.
+        if pageSize == 1 { return wide ? UInt64.max : UInt64(UInt32.max) }
+        return wide ? 1 << 48 : 1 << 16
+    }
     package let uses64BitAddresses: Bool
     public let isShared: Bool
     private static let zeroBlock = [UInt8](repeating: 0, count: 4096)
-    public let maximum: Int?
-    public var pages: Int { bytes.count / Self.pageSize }
+    public let maximum: UInt64?
+    public var pages: Int { bytes.count / pageSize }
+    var byteCount: Int { bytes.count }
     private let capacity: Int
     private let fuel: Int?
     private var bytes: [UInt8] = []
@@ -37,7 +43,27 @@ public final class WebAssemblyMemoryInstance {
         maximum: Int? = nil,
         limits: WebAssemblyExecutionLimits = .init(),
         uses64BitAddresses: Bool = false,
-        isShared: Bool = false
+        isShared: Bool = false,
+        pageSize: Int = WebAssemblyMemoryInstance.pageSize
+    ) throws {
+        guard maximum.map({ $0 >= 0 }) ?? true else { throw WebAssemblyLinkError.resourceLimit }
+        try self.init(
+            minimum: minimum,
+            declaredMaximum: maximum.map(UInt64.init),
+            limits: limits,
+            uses64BitAddresses: uses64BitAddresses,
+            isShared: isShared,
+            pageSize: pageSize
+        )
+    }
+
+    package convenience init(
+        minimum: Int,
+        declaredMaximum maximum: UInt64?,
+        limits: WebAssemblyExecutionLimits,
+        uses64BitAddresses: Bool,
+        isShared: Bool = false,
+        pageSize: Int
     ) throws {
         let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
         try self.init(
@@ -46,24 +72,32 @@ public final class WebAssemblyMemoryInstance {
             limits: limits,
             uses64BitAddresses: uses64BitAddresses,
             isShared: isShared,
+            pageSize: pageSize,
             budget: budget
         )
     }
 
     init(
         minimum: Int,
-        maximum: Int?,
+        maximum: UInt64?,
         limits: WebAssemblyExecutionLimits,
         uses64BitAddresses: Bool,
         isShared: Bool = false,
+        pageSize: Int,
         budget: WebAssemblyExecutionBudget
     ) throws {
+        let byteBudget = limits.memoryByteBudget
+        guard byteBudget >= 0, pageSize == 1 || pageSize == Self.pageSize else {
+            throw WebAssemblyLinkError.resourceLimit
+        }
+        self.pageSize = pageSize
         self.maximum = maximum
         self.uses64BitAddresses = uses64BitAddresses
         self.isShared = isShared
-        let pageLimit = Self.maximumPages(wide: uses64BitAddresses)
+        let pageLimit = Self.maximumPages(wide: uses64BitAddresses, pageSize: pageSize)
         fuel = limits.fuel
-        capacity = min(Int.max / Self.pageSize, limits.maximumMemoryPages, maximum ?? pageLimit)
+        // Keep the declared bound for import matching even if the host cannot allocate it.
+        capacity = min(byteBudget / pageSize, Int(clamping: maximum ?? pageLimit))
         guard !isShared || maximum != nil, minimum >= 0, (maximum ?? 0) <= pageLimit, minimum <= capacity
         else {
             throw WebAssemblyLinkError.resourceLimit
@@ -113,11 +147,11 @@ public final class WebAssemblyMemoryInstance {
         let oldSize = pages
         guard delta >= 0, delta <= min(limit, capacity) - oldSize else { return -1 }
         do {
-            try budget.transfer(delta * Self.pageSize, chunkSize: Self.zeroBlock.count) { range in
+            try budget.transfer(delta * pageSize, chunkSize: Self.zeroBlock.count) { range in
                 bytes.append(contentsOf: Self.zeroBlock.prefix(range.count))
             }
         } catch {
-            bytes.removeLast(bytes.count - oldSize * Self.pageSize)
+            bytes.removeLast(bytes.count - oldSize * pageSize)
             throw error
         }
         currentView?.memory = nil

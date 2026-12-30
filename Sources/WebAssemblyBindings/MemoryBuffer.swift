@@ -14,8 +14,7 @@ package final class MemoryBuffer {
 
     package static func executionLimits(in context: JSContext) -> WebAssemblyExecutionLimits {
         var limits = WebAssemblyExecutionLimits()
-        let pages = context.maximumBufferSourceByteLength / WebAssemblyMemoryInstance.pageSize
-        limits.maximumMemoryPages = min(limits.maximumMemoryPages, pages)
+        limits.maximumMemoryBytes = context.maximumBufferSourceByteLength
         return limits
     }
 

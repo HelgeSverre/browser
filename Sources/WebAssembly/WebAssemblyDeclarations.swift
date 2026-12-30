@@ -50,7 +50,10 @@ public struct WebAssemblyTableType: Sendable, Equatable {
     public let limits: WebAssemblyLimits
 }
 
-public struct WebAssemblyMemoryType: Sendable, Equatable { public let limits: WebAssemblyLimits }
+public struct WebAssemblyMemoryType: Sendable, Equatable {
+    public let limits: WebAssemblyLimits
+    public let pageSize: Int
+}
 
 public struct WebAssemblyGlobalType: Sendable, Equatable {
     public let value: WebAssemblyValueType
