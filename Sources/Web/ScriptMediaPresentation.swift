@@ -230,13 +230,16 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         inbox.observe(wake)
     }
 
-    func bind(node: Node, element: JSObject, to streamValue: JSValue) throws {
+    fileprivate func bind(node: Node, element: JSObject, to streamValue: JSValue, in context: JSContext?)
+        throws
+    {
         guard case .object(let streamObject) = streamValue,
             let stream = streamObject.hostState as? ScriptMediaStream
         else {
             throw JSError.type("HTMLMediaElement.srcObject must be a MediaStream or null")
         }
 
+        if let context { try interruptPlayback(for: node, in: context) }
         detach(node: node)
         let nodeID = ObjectIdentifier(node)
         let surface = ScriptVideoPresentationSurface { [weak self] in
@@ -258,7 +261,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         guard bindings[ObjectIdentifier(node)] == nil,
             let stream = sourceObjectSlot[element]
         else { return }
-        try? bind(node: node, element: element, to: stream)
+        try? bind(node: node, element: element, to: stream, in: nil)
     }
 
     func detach(node: Node, element: JSObject? = nil) {
@@ -299,7 +302,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
 
     func isBound(to node: Node) -> Bool { bindings[ObjectIdentifier(node)] != nil }
 
-    func interruptPlayback(for node: Node, in context: JSContext) throws {
+    fileprivate func interruptPlayback(for node: Node, in context: JSContext) throws {
         guard let binding = bindings[ObjectIdentifier(node)] else { return }
         try rejectPendingPlayPromises(for: binding, in: context)
     }
@@ -374,10 +377,16 @@ final class ScriptMediaPresentation: @unchecked Sendable {
     /// every document checkpoint.
     func reconcile(in bridge: ScriptBridge) throws {
         for binding in bindings.values {
+            let hadAudio = binding.hasAudio
             binding.reconcileTracks()
             let node = binding.node
             let element = bridge.video.element(for: node)
-            binding.updateAudio(element)
+            if !hadAudio && binding.hasAudio {
+                // A silent stream may have started without user activation.
+                try applyVolume(element, in: bridge)
+            } else {
+                binding.updateAudio(element)
+            }
             guard binding.canAutoplay,
                 element.paused,
                 node.root(composed: true) === bridge.document,
@@ -444,8 +453,17 @@ final class ScriptMediaPresentation: @unchecked Sendable {
             }
         }
         let now = self.now()
+        // When a document turn takes longer than the update interval, every
+        // player can be overdue. Service the oldest one, or dictionary order
+        // can leave a stale deadline ahead of every later frame and input.
+        let cutoff = min(deadline ?? now, now)
+        var oldest: Binding?
         for binding in bindings.values {
-            guard let timeUpdate = binding.timeUpdate, timeUpdate <= now else { continue }
+            guard let due = binding.timeUpdate, due <= cutoff else { continue }
+            if let previous = oldest?.timeUpdate, previous <= due { continue }
+            oldest = binding
+        }
+        if let binding = oldest {
             binding.timeUpdate = now + .milliseconds(250)
             try bridge.textTracks.updateActiveCues(
                 for: binding.node,
@@ -453,7 +471,6 @@ final class ScriptMediaPresentation: @unchecked Sendable {
                 in: bridge
             )
             try binding.node.dispatchEvent(DOMEvent(type: "timeupdate"))
-            break
         }
         return (didPresent, sizeChanged)
     }
@@ -547,10 +564,7 @@ extension ScriptBridge {
                     try mediaPresentation.interruptPlayback(for: node, in: context)
                     mediaPresentation.detach(node: node, element: object)
                 default:
-                    if case .object(let source) = value, source.hostState is ScriptMediaStream {
-                        try mediaPresentation.interruptPlayback(for: node, in: context)
-                    }
-                    try mediaPresentation.bind(node: node, element: object, to: value)
+                    try mediaPresentation.bind(node: node, element: object, to: value, in: context)
                 }
                 if node.htmlInterface == .webHTMLAudioElement {
                     let previous = audio.element(for: node)
