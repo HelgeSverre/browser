@@ -542,6 +542,38 @@ import Testing
         #expect(page.title == "ok")
     }
 
+    @Test(arguments: ["replace", "add", "accumulate"])
+    func animatedPositionsUpdateBothAxesAndRestoreOnCancel(_ composite: String) async throws {
+        let page = Page(
+            html: """
+                <div style="background-position: 10px 20px; mask-position: 5px 6px"></div>
+                <script>
+                  const box = document.querySelector('div');
+                  const frame = { backgroundPosition: '2px 3px, 4px 5px', maskPosition: '7px 8px' };
+                  const animation = box.animate([frame, frame], { duration: 1000, composite: '\(composite)' });
+                  animation.pause();
+                  animation.currentTime = 500;
+                  const style = getComputedStyle(box);
+                  const values = [style.backgroundPosition, style.backgroundPositionX, style.backgroundPositionY,
+                    style.maskPosition, style.getPropertyValue('-webkit-mask-position-x'),
+                    style.getPropertyValue('-webkit-mask-position-y')];
+                  animation.cancel();
+                  values.push(getComputedStyle(box).backgroundPosition, getComputedStyle(box).maskPosition);
+                  document.title = values.join('|');
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let animated =
+            composite == "replace"
+            ? "2px 3px, 4px 5px|2px, 4px|3px, 5px|7px 8px|7px|8px"
+            : "12px 23px, 14px 25px|12px, 14px|23px, 25px|12px 14px|12px|14px"
+        #expect(page.title == animated + "|10px 20px|5px 6px")
+    }
+
     @Test func percentageTransformAnimationResolvesReferenceBoxBeforeGeometryRead() async throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)

@@ -91,6 +91,7 @@ package enum CSSInterpolation {
         case textShadow
         case clipPath
         case position(multiLayer: Bool, allowsZ: Bool)
+        case positionAxis(CSSPositionAxis.Axis)
         case backgroundSize
         case backgroundImage
         case gridTrackList
@@ -142,8 +143,6 @@ package enum CSSInterpolation {
             "margin-top", "margin-right", "margin-bottom", "margin-left",
             "letter-spacing", "word-spacing", "text-indent", "vertical-align",
             "text-underline-offset", "outline-offset",
-            "background-position-x", "background-position-y",
-            "-webkit-mask-position-x", "-webkit-mask-position-y",
             "scroll-margin-top", "scroll-margin-right",
             "scroll-margin-bottom", "scroll-margin-left",
             "offset-distance":
@@ -199,6 +198,10 @@ package enum CSSInterpolation {
             return .textShadow
         case "clip-path":
             return .clipPath
+        case "background-position-x", "-webkit-mask-position-x":
+            return .positionAxis(.horizontal)
+        case "background-position-y", "-webkit-mask-position-y":
+            return .positionAxis(.vertical)
         case "background-position", "mask-position":
             return .position(multiLayer: true, allowsZ: false)
         case "transform-origin":
@@ -381,6 +384,16 @@ package enum CSSInterpolation {
             return fontSizeAdjustsEqual(a, b)
         case .fontVariations:
             return CSSFontSetting.computed(a, as: .variation) == CSSFontSetting.computed(b, as: .variation)
+        case .positionAxis(let axis):
+            let first = splitTopLevel(a, separator: ",")
+            let second = splitTopLevel(b, separator: ",")
+            guard first.count == second.count else { return false }
+            return zip(first, second).allSatisfy { x, y in
+                guard let lhs = positionOffset(x, axis: axis, context: context),
+                    let rhs = positionOffset(y, axis: axis, context: context)
+                else { return false }
+                return linearLengthsEqual(lhs, rhs)
+            }
         case .length(_, let allowsPercent):
             if let la = parseLinearLengthPercent(a, context: context, allowsPercent: allowsPercent),
                 let lb = parseLinearLengthPercent(b, context: context, allowsPercent: allowsPercent)
@@ -674,6 +687,8 @@ package enum CSSInterpolation {
             return combineOffsetPath(from: base, to: value, by: .add, context: context) ?? effect
         case .objectViewBox:
             return combineObjectViewBox(from: base, to: value, by: .add, context: context) ?? effect
+        case .positionAxis(let axis):
+            return combinePositionAxis(base, value, axis: axis, by: .add, context: context) ?? effect
         case .position(let multiLayer, let allowsZ):
             return combinePosition(
                 from: base,
@@ -906,6 +921,9 @@ package enum CSSInterpolation {
 
         case .clipPath:
             return combineClipPath(from: from, to: to, by: .interpolate(p), context: context)
+
+        case .positionAxis(let axis):
+            return combinePositionAxis(from, to, axis: axis, by: .interpolate(p), context: context)
 
         case .position(let multiLayer, let allowsZ):
             return combinePosition(
@@ -2204,6 +2222,31 @@ package enum CSSInterpolation {
     }
 
     // MARK: - Positions (background-position, transform-origin, object-position)
+
+    private static func positionOffset(
+        _ value: String,
+        axis: CSSPositionAxis.Axis,
+        context: CSSInterpolationContext
+    ) -> LinearLengthPercent? {
+        guard let component = CSSPositionAxis(value, axis: axis) else { return nil }
+        return parseLinearLengthPercent(component.length, context: context)
+    }
+
+    private static func combinePositionAxis(
+        _ from: String,
+        _ to: String,
+        axis: CSSPositionAxis.Axis,
+        by operation: CSSValueCombination,
+        context: CSSInterpolationContext
+    ) -> String? {
+        combineLayers(
+            splitTopLevel(from, separator: ","),
+            splitTopLevel(to, separator: ","),
+            parse: { positionOffset($0, axis: axis, context: context) }
+        ) { first, second in
+            combinedLength(first, second, by: operation, nonNegative: false)
+        }
+    }
 
     private struct ParsedPosition {
         var x: LinearLengthPercent

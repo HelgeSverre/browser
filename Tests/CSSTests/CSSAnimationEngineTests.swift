@@ -428,6 +428,17 @@ struct CSSAnimationEngineTests {
             ) == "inset(10px 20px 30px 40px)"
         )
 
+        // Position axes repeat their layers and measure offsets from the start edge.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-position-y",
+                from: "bottom 20px, top 10px",
+                to: "50%",
+                progress: 0.5
+            ) == "calc(75% - 10px), calc(25% + 5px)"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "background-position-x", "left, center", "0%, 50%"))
+
         // background-position keywords & transform-origin
         #expect(
             CSSInterpolation.interpolate(

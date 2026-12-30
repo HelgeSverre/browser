@@ -494,7 +494,13 @@ extension StyleSheet {
     }
 
     package static func expandTransitionShorthand(_ property: String) -> [String]? {
-        transitionShorthandMap[canonicalCSSProperty(property)]
+        let name = canonicalCSSProperty(property)
+        switch name {
+        case "background-position", "mask-position", "-webkit-mask-position":
+            return CSSStyleDeclaration.shorthandLonghands(for: name)
+        default:
+            return transitionShorthandMap[name]
+        }
     }
 
     package func cssTransition(for property: String, style: ComputedStyle) -> CSSTransition? {
@@ -554,7 +560,7 @@ extension StyleSheet {
         let entry = canonicalCSSProperty(raw)
         if entry == "none" { return false }
         if entry == "all" || entry == target { return true }
-        if let expanded = transitionShorthandMap[entry] {
+        if let expanded = expandTransitionShorthand(entry) {
             return expanded.contains(target)
         }
         return false
