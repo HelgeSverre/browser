@@ -756,6 +756,14 @@ public struct StyleSheet: Sendable {
         )
     }
 
+    /// Share the active registration map with all effects on this timeline.
+    /// CSS keyframes, script effects and transitions use the same property types.
+    package func interpolationContext(_ base: CSSInterpolationContext) -> CSSInterpolationContext {
+        var context = base
+        context.registrations = registeredProperties
+        return context
+    }
+
     /// Returns all matched multi-property CSS Animations 1 effects on `node`
     /// along with the subset of animated properties overridden by an `!important`
     /// cascade declaration (which suppresses only those properties' animations).

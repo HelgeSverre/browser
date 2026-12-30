@@ -15,6 +15,7 @@ package struct CSSInterpolationContext: Sendable, Equatable {
     package var parentFontSize: Double
     /// The family decides the sizes of the `font-size` keywords.
     package var fontFamily: String?
+    var registrations: [String: PropertyRegistration] = [:]
 
     package init(
         fontSize: Double = 16,
@@ -101,8 +102,21 @@ package enum CSSInterpolation {
         case discrete
     }
 
-    private static func propertyType(for rawName: String) -> PropertyType {
+    private static func propertyType(
+        for rawName: String,
+        context: CSSInterpolationContext? = nil
+    ) -> PropertyType {
         let name = canonicalCSSProperty(rawName)
+        if name.hasPrefix("--") {
+            // CSS Properties and Values API §2.5. A single <length> can use
+            // signed length arithmetic. Lists and alternatives have different rules.
+            if case .typed(let components) = context?.registrations[name]?.syntax,
+                components.count == 1, components[0].kind == .length, components[0].multiplier == .single
+            {
+                return .length(nonNegative: false, allowsPercent: false)
+            }
+            return .discrete
+        }
         if name.hasPrefix("animation-") || name == "animation"
             || name.hasPrefix("transition-") || name == "transition"
         {
@@ -330,7 +344,7 @@ package enum CSSInterpolation {
         to: String,
         context: CSSInterpolationContext = .init()
     ) -> Bool {
-        let type = propertyType(for: property)
+        let type = propertyType(for: property, context: context)
         switch type {
         case .notAnimatable, .discrete, .display:
             return false
@@ -367,7 +381,7 @@ package enum CSSInterpolation {
         let a = lhs.trimmingCharacters(in: .cssWhitespace)
         let b = rhs.trimmingCharacters(in: .cssWhitespace)
         if a == b { return true }
-        let type = propertyType(for: property)
+        let type = propertyType(for: property, context: context)
         switch type {
         case .unitNumber:
             guard let va = normalizedComponent(a), let vb = normalizedComponent(b) else { return false }
@@ -504,7 +518,7 @@ package enum CSSInterpolation {
         progress: Double,
         context: CSSInterpolationContext = .init()
     ) -> String {
-        let type = propertyType(for: property)
+        let type = propertyType(for: property, context: context)
         switch type {
         case .visibility:
             return interpolateVisibility(from: from, to: to, progress: progress)
@@ -545,7 +559,7 @@ package enum CSSInterpolation {
         context: CSSInterpolationContext = .init()
     ) -> String {
         guard operation != .replace else { return effect }
-        let type = propertyType(for: property)
+        let type = propertyType(for: property, context: context)
         let base = underlying.trimmingCharacters(in: .cssWhitespace)
         let value = effect.trimmingCharacters(in: .cssWhitespace)
         switch type {
