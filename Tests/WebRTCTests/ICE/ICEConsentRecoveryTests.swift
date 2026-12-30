@@ -5,6 +5,18 @@ import Testing
 
 @Suite("ICE consent recovery")
 struct ICEConsentRecoveryTests {
+    @Test func defaultProbesDetectAnUnresponsivePeerBeforeConsentExpires() {
+        let timing = ICEConsentTiming.standard
+        var delay = timing.nextProbeDelay()
+        #expect((Duration.seconds(4)...Duration.seconds(6)).contains(delay))
+        for _ in 0...timing.maximumRetransmissions {
+            let timeout = timing.retransmissionInterval ?? timing.nextProbeDelay()
+            #expect((Duration.seconds(4)...Duration.seconds(6)).contains(timeout))
+            delay += timeout
+        }
+        #expect(delay < .seconds(30))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func realUDPConsentLossDisconnectsThenRestoresTheSelectedRoute() async throws {
         let loopback = ICEEndpoint(host: .ipv4(0x7F00_0001), port: 0)
@@ -19,11 +31,12 @@ struct ICEConsentRecoveryTests {
         await bridge.start()
         let controllingRemoteEndpoint = try await bridge.controllingRemoteEndpoint
         let controlledRemoteEndpoint = try await bridge.controlledRemoteEndpoint
-        let timing = ICEConsentTiming(
+        var timing = ICEConsentTiming(
             interval: .milliseconds(50),
             retransmissionInterval: .milliseconds(50),
             maximumRetransmissions: 0
         )
+        timing.expiry = .milliseconds(800)
         let controllingCredentials = ICECredentials(
             usernameFragment: "controlling",
             password: "controlling-password"
@@ -81,6 +94,10 @@ struct ICEConsentRecoveryTests {
         try await waitForState(.disconnected, from: [.controlling, .controlled], events: events)
         await bridge.resume()
         try await waitForState(.connected, from: [.controlling, .controlled], events: events)
+        await bridge.pause()
+        try await waitForState(.failed, from: [.controlling, .controlled], events: events)
+        #expect(await controlling.selectedPair == nil)
+        #expect(await controlled.selectedPair == nil)
     }
 
     private func candidate(named foundation: String, endpoint: ICEEndpoint) -> ICECandidate {
