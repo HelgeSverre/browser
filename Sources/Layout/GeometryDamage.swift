@@ -313,7 +313,6 @@ extension Engine {
             _ box: Box,
             styleParent: Box?,
             formattingParent: Box?,
-            parentFrame: CGRect,
             parentContent: CGRect,
             absoluteArea: CGRect,
             fixedArea: CGRect,
@@ -326,7 +325,6 @@ extension Engine {
                         child,
                         styleParent: styleParent,
                         formattingParent: formattingParent,
-                        parentFrame: parentFrame,
                         parentContent: parentContent,
                         absoluteArea: absoluteArea,
                         fixedArea: fixedArea,
@@ -520,7 +518,6 @@ extension Engine {
                         child,
                         styleParent: box,
                         formattingParent: formattingParent,
-                        parentFrame: parentFrame,
                         parentContent: parentContent,
                         absoluteArea: absoluteArea,
                         fixedArea: fixedArea,
@@ -539,7 +536,10 @@ extension Engine {
             } else if box.isTopLayer || box.isViewportFixed {
                 boxPageFrame = box.frame
             } else {
-                boxPageFrame = box.positionedFrame(at: parentContent.origin, parentSize: parentFrame.size)
+                boxPageFrame = box.positionedFrame(
+                    at: parentContent.origin,
+                    containingBlockSize: parentContent.size
+                )
             }
             let boxContent = box.formattingContent(in: boxPageFrame)
             var nextAbsolute = absoluteArea
@@ -568,7 +568,6 @@ extension Engine {
                     child,
                     styleParent: box,
                     formattingParent: box,
-                    parentFrame: boxPageFrame,
                     parentContent: boxContent,
                     absoluteArea: nextAbsolute,
                     fixedArea: nextFixed,
@@ -647,7 +646,6 @@ extension Engine {
                     root,
                     styleParent: nil,
                     formattingParent: nil,
-                    parentFrame: initialViewportRect,
                     parentContent: initialViewportRect,
                     absoluteArea: initialViewportRect,
                     fixedArea: initialViewportRect,

@@ -40,7 +40,7 @@ extension Box {
         var result: [ObjectIdentifier: ResizeBox] = [:]
         func visit(_ box: Box, origin: CGPoint, parentSize: CGSize) {
             guard !box.isGenerated, box.node.tag != "#text", result.count < targets.count else { return }
-            let frame = box.positionedFrame(at: origin, parentSize: parentSize)
+            let frame = box.positionedFrame(at: origin, containingBlockSize: parentSize)
             let id = ObjectIdentifier(box.node)
             if targets.contains(id), !box.displayKind.isContents {
                 result[id] = ResizeBox(box, frame: frame, scale: scale)
@@ -50,7 +50,7 @@ extension Box {
                 visit(
                     child,
                     origin: child.isViewportFixed ? .zero : content.origin,
-                    parentSize: frame.size
+                    parentSize: box.isInlineContainer ? parentSize : content.size
                 )
             }
         }

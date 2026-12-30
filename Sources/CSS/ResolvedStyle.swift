@@ -7,7 +7,8 @@ package struct CSSUsedBox {
     package var borderSize: CGSize = .zero
     package var margin: (top: Double, right: Double, bottom: Double, left: Double) = (0, 0, 0, 0)
     package var padding: (top: Double, right: Double, bottom: Double, left: Double) = (0, 0, 0, 0)
-    /// The distances from an absolutely positioned box to its containing block.
+    /// Physical offsets for relative positioning, or distances to the containing block
+    /// for absolute positioning.
     package var inset: (top: Double, right: Double, bottom: Double, left: Double)?
     package var gridTemplateColumns: String?
     package var gridTemplateRows: String?
@@ -220,14 +221,23 @@ package struct CSSResolvedStyle {
 
     private func usedValue(_ property: String) -> String? {
         guard let box else { return nil }
-        if property == "grid-template-columns" { return box()?.gridTemplateColumns }
-        if property == "grid-template-rows" { return box()?.gridTemplateRows }
         if property.hasPrefix("margin") || property.hasPrefix("padding") {
             // Layout does not change an absolute length.
             guard let value = style[property], CSSLength.absoluteValue(value) == nil else { return nil }
         }
+        guard let used = box() else { return nil }
+        // A fragmented inline can supply relative insets without a single box
+        // for resolving its other lengths.
+        if used.size == nil {
+            switch property {
+            case "top", "right", "bottom", "left": break
+            default: return nil
+            }
+        }
+        if property == "grid-template-columns" { return used.gridTemplateColumns }
+        if property == "grid-template-rows" { return used.gridTemplateRows }
         if property == "transform-origin" || property == "perspective-origin" {
-            guard let size = box()?.borderSize else { return nil }
+            let size = used.borderSize
             var parts = splitWhitespace(position(style[property] ?? "50% 50%"))
             for (index, basis) in [size.width, size.height].enumerated() where index < parts.count {
                 guard let length = lengths.resolve(parts[index], basis: basis) else { return nil }
@@ -236,7 +246,7 @@ package struct CSSResolvedStyle {
             if parts.count == 3, parts[2] == "0px" { parts.removeLast() }
             return parts.joined(separator: " ")
         }
-        return box()?.value(property).map(Self.pixels)
+        return used.value(property).map(Self.pixels)
     }
 
     private func color(_ value: String, for property: String) -> String {

@@ -440,7 +440,7 @@ final class AnchorRegistry {
                 let local =
                     child.isTopLayer || child.isViewportFixed
                     ? child.frame
-                    : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                    : child.positionedFrame(at: content.origin, containingBlockSize: content.size)
                 visit(
                     child,
                     frame: local,

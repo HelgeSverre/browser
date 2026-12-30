@@ -87,7 +87,7 @@ extension Engine {
                         let rect =
                             topLayer || child.isViewportFixed
                             ? child.frame
-                            : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                            : child.positionedFrame(at: content.origin, containingBlockSize: content.size)
                         return (rect, effectivePageArea)
                     }
 
@@ -135,7 +135,8 @@ extension Engine {
                 guard !child.children.isEmpty else { continue }
                 let local =
                     topLayer || child.isViewportFixed
-                    ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                    ? child.frame
+                    : child.positionedFrame(at: content.origin, containingBlockSize: content.size)
                 if topLayer {
                     pending.append((child, local, page, screen))
                 } else {

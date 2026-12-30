@@ -154,7 +154,7 @@ extension Box {
         collect(lines)
         result += textStrokes.map { $0.offset(origin, snappingFillYTo: scale) }
         for child in children where !child.outOfFlow && !child.isTopLayer {
-            let local = child.positionedFrame(at: origin, parentSize: frame.size)
+            let local = child.positionedFrame(at: origin, containingBlockSize: contentBox(in: frame).size)
             result += child.textSilhouettes(at: child.scrolledContent(in: local).origin, scale: scale)
         }
         return result
