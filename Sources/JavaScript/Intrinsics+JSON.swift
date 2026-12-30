@@ -66,6 +66,12 @@ extension JSInterpreter {
             let text = try interpreter.toJSString(arguments.at(0))
             let reviver = arguments.at(1)
             guard JSInterpreter.isCallable(reviver) else { return try interpreter.parseJSON(text) }
+            if interpreter.ignoresReviverContext(reviver) {
+                let value = try interpreter.parseJSON(text)
+                let root = interpreter.makeObject()
+                root.defineOwn("", JSProperty(slot: .data(value)))
+                return try interpreter.internalize(value, of: root, { "" }, reviver: reviver)
+            }
             let records = JSONParseRecords(text: text, reviver: reviver)
             let value = try interpreter.parseJSON(text, records: records)
             let root = interpreter.makeObject()
@@ -75,7 +81,7 @@ extension JSInterpreter {
                 of: root,
                 { "" },
                 records: records,
-                original: records[0]
+                original: 0
             )
         }
         method(json, "stringify", 3) { interpreter, _, arguments, _ in
@@ -118,33 +124,104 @@ extension JSInterpreter {
         }
     }
 
-    /// `InternalizeJSONProperty`.
+    /// True when `reviver` is a non-native script function whose compiled bytecode cannot observe
+    /// argument index 2 (`context`). Any other callable falls back to recording source spans.
+    private func ignoresReviverContext(_ reviver: JSValue) -> Bool {
+        guard case .object(let object) = reviver,
+            let function = object.asFunction,
+            !function.isNative,
+            let node = function.node,
+            node.kind == .normal,
+            let code = function.code ?? (try? enterableCode(of: object))
+        else { return false }
+        return code._withUnsafeGuaranteedRef {
+            $0.entry.isCallable && $0.parameterCount < 3 && !$0.entry.takesEveryArgument
+        }
+    }
+
+    /// `InternalizeJSONProperty` when the reviver cannot observe the context argument.
+    private func internalize(
+        _ value: JSValue,
+        of holder: JSObject,
+        _ name: () -> JSString,
+        reviver: JSValue
+    ) throws -> JSValue {
+        try step()
+        if case .object(let object) = value {
+            try checkStack()
+            if object.isProxy ? try isArray(value) : object.kind == .array {
+                for index in 0..<Int(try lengthOfArrayLike(object)) {
+                    let element = try element(of: object, at: Double(index))
+                    let name = { JSNumber.text(from: Double(index)) }
+                    let revived = try internalize(element, of: object, name, reviver: reviver)
+                    if case .undefined = revived {
+                        _ = try deleteProperty(object, .string(name()))
+                    } else if object.isPlainArray, object.replaceElement(at: index, with: revived) {
+                    } else {
+                        _ = try defineOwnProperty(object, .string(name()), .data(revived))
+                    }
+                }
+            } else if object.kind == .ordinary, object.storesEveryNamedProperty,
+                object.hostOperations == nil, object.hasOnlySharedNames
+            {
+                let shape = object.shape
+                for index in 0..<Int(shape.count) {
+                    guard case .string(let key) = shape.table.keys[index] else { continue }
+                    let property = shape.table.properties[index]
+                    guard property.attributes.contains(.enumerable) else { continue }
+                    let member =
+                        object.shape === shape && property.attributes.isData
+                        ? object.cachedValue(at: property.slot) : try get(object, .string(key))
+                    let revived = try internalize(member, of: object, { key }, reviver: reviver)
+                    if case .undefined = revived {
+                        _ = try deleteProperty(object, .string(key))
+                    } else if object.shape === shape && property.attributes == .plain {
+                        object.replaceCachedData(at: property.slot, of: key, revived)
+                    } else if !object.replaceOrdinaryData(key, revived) {
+                        _ = try defineOwnProperty(object, .string(key), .data(revived))
+                    }
+                }
+            } else {
+                for key in try enumerableKeys(of: object) {
+                    let member = try get(object, .string(key))
+                    let revived = try internalize(member, of: object, { key }, reviver: reviver)
+                    if case .undefined = revived {
+                        _ = try deleteProperty(object, .string(key))
+                    } else if !object.replaceOrdinaryData(key, revived) {
+                        _ = try defineOwnProperty(object, .string(key), .data(revived))
+                    }
+                }
+            }
+        }
+        return try callBack(reviver, this: .object(holder), count: 2) {
+            $0 == 0 ? .string(name()) : value
+        }
+    }
+
+    /// `InternalizeJSONProperty` when the reviver may observe the context argument.
     private func internalize(
         _ value: JSValue,
         of holder: JSObject,
         _ name: () -> JSString,
         records: JSONParseRecords,
-        original: JSONParseRecords.Record?
+        original: Int?
     ) throws -> JSValue {
         try step()
         // An earlier call can replace a whole subtree, even with a copy
         // whose primitive children compare equal to the original ones.
-        let record = original.flatMap { Self.sameValue($0.value, value) ? $0 : nil }
+        let record = records.matching(original, value: value)
         if case .object(let object) = value {
             try checkStack()
             if try isArray(value) {
                 for index in 0..<Int(try lengthOfArrayLike(object)) {
                     let element = try element(of: object, at: Double(index))
                     let name = { JSNumber.text(from: Double(index)) }
-                    let child = record.flatMap {
-                        $0.elements.indices.contains(index) ? records[$0.elements[index]] : nil
-                    }
                     let revived = try internalize(
                         element,
                         of: object,
                         name,
                         records: records,
-                        original: child
+                        original: records.element(of: record, at: index)
                     )
                     if case .undefined = revived {
                         _ = try deleteProperty(object, .string(name()))
@@ -156,13 +233,12 @@ extension JSInterpreter {
             } else {
                 for key in try enumerableKeys(of: object) {
                     let member = try get(object, .string(key))
-                    let child = record?.entries[key].map { records[$0] }
                     let revived = try internalize(
                         member,
                         of: object,
                         { key },
                         records: records,
-                        original: child
+                        original: records.entry(of: record, for: key)
                     )
                     if case .undefined = revived {
                         _ = try deleteProperty(object, .string(key))
@@ -180,7 +256,7 @@ extension JSInterpreter {
                 return .object(context)
             }
             if let record {
-                let source = records.text.substring(record.start, record.end)
+                let source = records.source(of: record)
                 context.defineOwn("source", JSProperty(slot: .data(.string(source))))
             }
             return .object(context)
