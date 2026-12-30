@@ -72,6 +72,61 @@ struct RTPTests {
         #expect(!lateReceiver.needsKeyFrame)
     }
 
+    @Test(arguments: [true, false])
+    func interruptedH264UnitRequestsNegotiatedRefreshUntilCompleteIDR(feedback: Bool) throws {
+        let codec = RTPCodec(
+            mimeType: "video/H264",
+            clockRate: 90_000,
+            payloadType: 96,
+            supportsPictureLossIndication: feedback
+        )
+        let slice = Data([0x61, 3, 4])
+        // The next slice can arrive alone, aggregated or fragmented.
+        for next in [
+            [slice], [Data([0x78, 0, 3]) + slice], [Data([0x7C, 0x81, 3]), Data([0x7C, 0x41, 4])],
+        ] {
+            var stream = try RTPMediaStream(
+                section: .init(mid: "v", mediaType: .video, codecs: [codec], localSSRC: 8, remoteSSRC: 7),
+                codec: codec,
+                initialSequenceNumber: 1,
+                maximumPacketSize: 1200
+            )
+            stream.start()
+            func receive(_ sequence: UInt16, _ timestamp: UInt32, _ payload: Data, end: Bool = true) throws
+                -> [Data]
+            {
+                let packet = RTPPacket(
+                    marker: end,
+                    payloadType: codec.payloadType,
+                    sequenceNumber: sequence,
+                    timestamp: timestamp,
+                    ssrc: 7,
+                    payload: payload
+                )
+                return try stream.receiveAuthenticatedPacket(packet, arrivalTimestamp: timestamp).map(
+                    \.payload
+                )
+            }
+            let idr = Data([0x65, 1])
+            #expect(try receive(1, 100, idr) == [idr])
+            #expect(try receive(2, 200, Data([0x7C, 0x81, 2]), end: false).isEmpty)
+            #expect(stream.pictureLossIndication(at: 200) == nil)
+            // Sequence 3, the last fragment, is lost.
+            var received: [Data] = []
+            for (index, payload) in next.enumerated() {
+                received += try receive(4 + UInt16(index), 300, payload, end: index == next.count - 1)
+            }
+            #expect(received == [slice])
+            let expected: RTCPPacket? = feedback ? .pictureLossIndication(senderSSRC: 8, mediaSSRC: 7) : nil
+            #expect(stream.pictureLossIndication(at: 300) == expected)
+            let start = 4 + UInt16(next.count)
+            #expect(try receive(start, 400, Data([0x7C, 0x85, 5]), end: false).isEmpty)
+            #expect(stream.pictureLossIndication(at: 1300) == expected)
+            #expect(try receive(start + 1, 400, Data([0x7C, 0x45, 6])) == [Data([0x65, 5, 6])])
+            #expect(stream.pictureLossIndication(at: 2300) == nil)
+        }
+    }
+
     @Test func h264PacketizerRejectsAnRTPAggregationHeaderAsANALUnit() throws {
         var packetizer = try RTPPacketizer(
             codec: .h264,
