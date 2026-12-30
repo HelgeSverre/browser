@@ -40,13 +40,13 @@ struct CSPResourceRejection: Error {
 struct ScriptPolicy: Sendable {
     var network: DocumentNetwork?
     var blobURLs = BlobURLStore.Environment()
-    let isSecureContext: Bool
+    private(set) var isSecureContext: Bool
     private(set) var ancestorURLs: [URL]
     var opaqueOrigin = false
     /// The media loader needs this as the trusted base for local sources and
     /// as the subresource context for cookies, mixed-content checks and
     /// redirects. It remains package-scoped to the web engine.
-    let documentURL: URL
+    private(set) var documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
     private(set) var scriptPolicies:
@@ -82,9 +82,14 @@ struct ScriptPolicy: Sendable {
         for policy in headerValues.flatMap(splitCSPPolicies) { enforce(meta: policy) }
     }
 
-    /// A srcdoc inherits the policy container but owns a fresh global and URL store.
-    func inheritedByFrame(ancestors: [URL]) -> Self {
+    /// Local documents inherit CSP and get a fresh URL store. Unlike srcdoc, a
+    /// data URL has its own address and cannot inherit the parent's secure context.
+    func inheritedByFrame(ancestors: [URL], at url: URL? = nil) -> Self {
         var copy = self
+        if let url {
+            copy.documentURL = url
+            copy.isSecureContext = Self.isTrustworthy(url) && ancestors.allSatisfy(Self.isTrustworthy)
+        }
         copy.ancestorURLs = ancestors
         copy.blobURLs = BlobURLStore.Environment()
         return copy

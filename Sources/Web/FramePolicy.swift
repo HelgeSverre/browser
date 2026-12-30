@@ -172,7 +172,7 @@ struct FramePolicy: Sendable {
     private var embeddingURLs: [URL] { [embedderURL] + ancestorURLs }
 
     private func allowsNavigation(to url: URL) -> Bool {
-        (submission?.allows(url) ?? true)
+        (submission?.allows(url, inFrame: true) ?? true)
             && sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: embedderURL) }
     }
 

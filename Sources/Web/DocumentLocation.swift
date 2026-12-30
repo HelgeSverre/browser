@@ -23,7 +23,10 @@ struct LocationComponents {
     let hash: String
 
     init(_ url: URL, initialHref: String? = nil) {
-        let initial = initialHref.flatMap { URLRecord.parse($0) }
+        // Foundation treats a data URL's entire payload, including its query,
+        // as a resource specifier and returns no path or query components.
+        let serialized = initialHref ?? (url.hasScheme(.data) ? url.absoluteString : nil)
+        let initial = serialized.flatMap { URLRecord.parse($0) }
         let origin = HTTPOrigin(url)
         let path = url.path(percentEncoded: true)
         href = initialHref ?? url.absoluteString

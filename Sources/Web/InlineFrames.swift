@@ -428,6 +428,9 @@ final class InlineFrameDocument {
             } else {
                 destinationSource = .network(page.url)
             }
+        } else if let submission, submission.url.hasScheme(.data) {
+            started = true
+            destinationSource = .submittedData(submission.url, policy: parent.framePolicy)
         } else if let destination {
             started = true
             destinationSource = .network(destination)

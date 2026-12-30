@@ -2120,6 +2120,63 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.submissions.withLock { $0 } == ["POST /save"])
     }
 
+    @Test("A data URL form GET stays in its named, opaque frame")
+    func dataFormTargetsAnOpaqueFrame() async throws {
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        func submit(
+            _ policy: String = "",
+            target: String = "result",
+            sandbox: String = "",
+            method: String = "get"
+        ) async throws
+            -> String
+        {
+            FramePolicyProtocol.reset()
+            let page = Page(
+                html: """
+                    <title>idle</title><iframe name=result \(sandbox)></iframe>
+                    <form target="\(target)" method="\(method)" accept-charset=iso-2022-jp><input name=q value="あ🙂z"></form>
+                    <script nonce="cGFnZQ==">
+                      const form = document.forms[0];
+                      const code = "let access; try { access = parent.document.title } catch(e) { access = e.name }" +
+                        "parent.postMessage([location.search, access, document.characterSet, isSecureContext, location.pathname.startsWith('text/html;')], '*')";
+                      form.action = 'data:text/html;charset=iso-2022-jp,' +
+                        encodeURIComponent('<script>' + code + '<\\/script>');
+                      addEventListener('message', event => {
+                        const frame = document.querySelector('iframe');
+                        document.title = [event.origin, ...event.data, frame.contentDocument === null].join('|');
+                      });
+                      form.submit();
+                    </script>
+                    """,
+                url: embedder
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, policyHeaders: [policy])
+            try await drainImports(on: page, session: session)
+            #expect(page.url == embedder)
+            #expect(page.location.pending == nil)
+            #expect(FramePolicyProtocol.requests.withLock { $0.isEmpty })
+            return page.title
+        }
+        let expected =
+            "null|?q=%1B%24B%24%22%1B%28B%26%23128578%3Bz|SecurityError|ISO-2022-JP|false|true|true"
+        let direct = try await submit()
+        #expect(direct == expected)
+        let sandboxed = try await submit(
+            "form-action data:; frame-src data:",
+            sandbox: "sandbox=allow-scripts"
+        )
+        #expect(sandboxed == expected)
+        #expect(try await submit("form-action 'none'") == "idle")
+        #expect(try await submit("frame-src 'self'") == "idle")
+        #expect(try await submit("script-src 'nonce-cGFnZQ=='") == "idle")
+        #expect(try await submit("sandbox allow-scripts") == "idle")
+        #expect(try await submit(sandbox: "sandbox") == "idle")
+        #expect(try await submit(target: "_top") == "idle")
+        #expect(try await submit(method: "post") == "idle")
+    }
+
     @Test("An uncanceled click replaces a requested submission to the same frame")
     func requestedSubmissionAndButtonDefaultAction() async throws {
         for cancelClick in [false, true] {
