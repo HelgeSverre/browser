@@ -907,7 +907,14 @@ package final class DocumentTimeline {
             earliestFiniteEnd: Instant?,
             affectsLayout: Bool
         ) {
-            let props = activeAnimatedProperties(at: time).subtracting(DocumentTimeline.compositedProperties)
+            // Placeholder text has no layer of its own. Even opacity must be
+            // sampled when the control repaints, and cannot resize the field.
+            let placeholder = pseudo == "placeholder"
+            let composited =
+                placeholder
+                ? DocumentTimeline.compositedTransformProperties
+                : DocumentTimeline.compositedProperties
+            let props = activeAnimatedProperties(at: time).subtracting(composited)
             guard !props.isEmpty else { return ([:], false, nil, nil, false) }
 
             var ctx = context
@@ -938,7 +945,9 @@ package final class DocumentTimeline {
                 }
                 if sample.needsFrame {
                     needsFrame = true
-                    if isInlineContainer || !DocumentTimeline.mainThreadPaintOnlyProperties.contains(prop) {
+                    if !placeholder,
+                        isInlineContainer || !DocumentTimeline.mainThreadPaintOnlyProperties.contains(prop)
+                    {
                         affectsLayout = true
                     }
                 }
@@ -958,7 +967,7 @@ package final class DocumentTimeline {
                 for anim in cssAnimations
                 where !anim.isScrollDriven && !anim.isCanceled && !anim.isPaused && anim.playbackRate != 0 {
                     let mtProps = anim.rule.animatedProperties
-                        .subtracting(DocumentTimeline.compositedProperties)
+                        .subtracting(composited)
                         .subtracting(importantProperties)
                     guard !mtProps.isEmpty else { continue }
                     let target = anim.playbackRate > 0 ? anim.rawEnd : 0
@@ -972,7 +981,7 @@ package final class DocumentTimeline {
                     && anim.playbackRate != 0
                 {
                     guard
-                        !anim.rule.animatedProperties.subtracting(DocumentTimeline.compositedProperties)
+                        !anim.rule.animatedProperties.subtracting(composited)
                             .isEmpty
                     else { continue }
                     let target = anim.playbackRate > 0 ? anim.rawEnd : 0
@@ -981,7 +990,7 @@ package final class DocumentTimeline {
                     }
                 }
                 for (prop, tr) in transitions
-                where !DocumentTimeline.compositedProperties.contains(prop) && !tr.isCanceled && !tr.isPaused
+                where !composited.contains(prop) && !tr.isCanceled && !tr.isPaused
                     && tr.playbackRate != 0
                 {
                     let target = tr.playbackRate > 0 ? tr.rule.releaseTime : 0
@@ -1599,10 +1608,11 @@ package final class DocumentTimeline {
         viewport: CGSize,
         fonts: FontBook?,
         at time: Instant,
-        refresh: inout LayoutEngine.AttributeStyleUpdate
-    ) -> (key: Target, state: State)? {
+        refresh: inout LayoutEngine.AttributeStyleUpdate,
+        record: (Target, State?) -> Void
+    ) {
         let node = box.isGenerated ? box.node.parent : box.node
-        guard let node, node.isElement, box.displayKind != .none else { return nil }
+        guard let node, node.isElement, box.displayKind != .none else { return }
         let key = Target(node, pseudo: box.pseudoElement)
         let previous = states[key].flatMap { $0.node === node ? $0 : nil }
         let parentStyle = parent?.cascadedStyle ?? [:]
@@ -1665,7 +1675,39 @@ package final class DocumentTimeline {
                 refresh = .paint
             }
         }
-        return (key, next)
+        record(key, next)
+
+        // Placeholder text paints inside its control, so it has no child box
+        // to visit. Give it an independent style history on the same clock.
+        guard box.pseudoElement == nil, box.usesTextControl else { return }
+        let hint = Target(node, pseudo: "placeholder")
+        let old = states[hint]
+        guard node.showsTextPlaceholder else {
+            if let old {
+                record(hint, stateAfterRemoval(old, key: hint, sheet: sheet, at: time))
+                if refresh == .unchanged { refresh = .paint }
+            }
+            return
+        }
+        let style = box.placeholderStyle(in: sheet, inheriting: box.cascadedStyle)
+        var hintContext = context
+        hintContext.parentFontSize = box.unanimatedFontSize
+        hintContext.currentColor = parseColor(style["color"] ?? "") ?? box.color
+        let state = resolve(
+            hint,
+            node: node,
+            style: style,
+            parentStyle: box.cascadedStyle,
+            sheet: sheet,
+            context: hintContext,
+            isInlineContainer: true,
+            at: time
+        )
+        if refresh == .unchanged, old?.baseStyle != style || state.hasAnyEffects || old?.hasAnyEffects == true
+        {
+            refresh = .paint
+        }
+        record(hint, state)
     }
 
     private func recomputeNextRelease(at time: Instant) {
@@ -1700,7 +1742,7 @@ package final class DocumentTimeline {
         let time = instant ?? now()
         var refresh = LayoutEngine.AttributeStyleUpdate.unchanged
         for (box, parent) in changedBoxes {
-            if let (key, next) = updateBox(
+            updateBox(
                 box,
                 parent: parent,
                 sheet: sheet,
@@ -1708,7 +1750,7 @@ package final class DocumentTimeline {
                 fonts: fonts,
                 at: time,
                 refresh: &refresh
-            ) {
+            ) { key, next in
                 states[key] = next
             }
         }
@@ -1752,6 +1794,7 @@ package final class DocumentTimeline {
             let node = child.isGenerated ? child.node.parent : child.node
             guard let node, node.isElement else { return }
             removed.insert(Target(node, pseudo: child.pseudoElement))
+            if child.usesTextControl { removed.insert(Target(node, pseudo: "placeholder")) }
         }
         guard animatedTargets.isSubset(of: removed) else { return nil }
         let time = now()
@@ -1819,7 +1862,7 @@ package final class DocumentTimeline {
         var current = [Target: State](minimumCapacity: states.count)
 
         func visit(_ box: Box, parent: Box?) {
-            if let (key, next) = updateBox(
+            updateBox(
                 box,
                 parent: parent,
                 sheet: sheet,
@@ -1827,7 +1870,7 @@ package final class DocumentTimeline {
                 fonts: fonts,
                 at: time,
                 refresh: &refresh
-            ) {
+            ) { key, next in
                 current[key] = next
             }
             for child in box.styleChildren {
@@ -2010,6 +2053,11 @@ package final class DocumentTimeline {
         let node = box.isGenerated ? box.node.parent : box.node
         if let node, node.isElement, box.displayKind != .none {
             let key = Target(node, pseudo: box.pseudoElement)
+            if outcome.update == .unchanged, node.showsTextPlaceholder,
+                animatedTargets.contains(Target(node, pseudo: "placeholder"))
+            {
+                outcome.update = .paint
+            }
             if let state = states[key], state.node === node {
                 let hadOpacity = box.opacityEffect != nil
                 let hadTransform = box.transformEffect != nil
@@ -2098,7 +2146,7 @@ package final class DocumentTimeline {
         let time = now()
         func discard(_ node: Node) {
             guard node.isElement else { return }
-            for pseudo in [nil, "before", "after"] {
+            for pseudo in [nil, "before", "after", "placeholder"] {
                 let key = Target(node, pseudo: pseudo)
                 if let old = states[key], old.node === node {
                     if !hideOrDiscardState(old, key: key, at: time) {
@@ -2149,12 +2197,12 @@ package final class DocumentTimeline {
     ) {
         let time = now()
         let key = Target(node, pseudo: pseudo)
-        if style.displayKind == .none
-            || (pseudo != nil && ["none", "normal"].contains(style["content"] ?? "normal"))
-        {
+        let hidesByContent =
+            pseudo == "placeholder"
+            ? !node.showsTextPlaceholder
+            : pseudo != nil && ["none", "normal"].contains(style["content"] ?? "normal")
+        if style.displayKind == .none || hidesByContent {
             if let old = states[key], old.node === node {
-                let hidesByContent =
-                    pseudo != nil && ["none", "normal"].contains(style["content"] ?? "normal")
                 if !hidesByContent, Self.isConnected(node),
                     canTransitionToDisplayNone(old, afterStyle: style, sheet: sheet, at: time)
                 {

@@ -145,6 +145,38 @@ struct DocumentTimelinePipelineTests {
         #expect(style["width"] == "150px")
     }
 
+    @Test(arguments: [true, false])
+    func placeholderAnimationsRepaintWithoutResizingTheControl(opacity: Bool) throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (_, _, layout) = makeLayout(
+            html: "<input placeholder=hint>",
+            css: """
+                @keyframes change {
+                    from { \(opacity ? "opacity:0" : "color:red") }
+                    to { \(opacity ? "opacity:1" : "color:lime") }
+                }
+                ::placeholder { opacity:1; color:blue; animation:change 1s linear both }
+                """,
+            timeline: timeline
+        )
+        clock.withLock { $0 = start + .milliseconds(500) }
+        #expect(timeline.consumeStyleTick() == .paint)
+        let commands = layout.paint(scroll: 0).displayList.commands
+        let ink = try #require(
+            commands.compactMap { command -> Color? in
+                guard case .text("hint", _, let color, _, _) = command else { return nil }
+                return color
+            }.first
+        )
+        let expected = opacity ? Color(0, 0, 1, 0.5) : Color(128.0 / 255, 128.0 / 255, 0, 1)
+        #expect(ink == expected)
+        clock.withLock { $0 = start + .seconds(1) }
+        #expect(timeline.consumeStyleTick() == .paint)
+        #expect(timeline.nextStyleTick == nil)
+    }
+
     @Test func mainThreadPaintOnlyAndLayoutAnimationsDriveStyleTicksWithoutMutatingCascadedStyle() throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)

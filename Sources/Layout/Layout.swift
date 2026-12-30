@@ -2308,6 +2308,9 @@ final class Engine {
                 if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
                     update.changedBoxes.append((box, parent))
                 }
+            } else if box.node.showsTextPlaceholder {
+                // A selector can change the placeholder without changing the input's style.
+                update.changedBoxes.append((box, parent))
             } else if box.isGenerated || box.pseudoElement != nil || box.node.isElement,
                 let animName = box.cascadedStyle["animation-name"],
                 !animName.isEmpty, animName.lowercased() != "none"
