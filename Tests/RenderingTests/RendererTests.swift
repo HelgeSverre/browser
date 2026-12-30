@@ -3235,7 +3235,7 @@ final class RendererTests: XCTestCase {
             <img id="outsetxywh" src="q.png">
             <img id="empty" src="q.png">
             <img id="none" src="q.png">
-            <img id="bad" src="q.png">
+            <img id="rounded" src="q.png">
             """
         let css = """
             body { margin: 0; background: white; }
@@ -3248,7 +3248,7 @@ final class RendererTests: XCTestCase {
             #outsetxywh { left: 40px; top: 40px; object-view-box: xywh(-20px -20px 80px 80px); }
             #empty { left: 80px; top: 40px; object-view-box: inset(60%); }
             #none { left: 120px; top: 40px; object-view-box: none; }
-            #bad { left: 160px; top: 40px; object-view-box: inset(0px round 4px); }
+            #rounded { left: 160px; top: 40px; object-view-box: inset(50% 50% 0 0 round 8px); }
             """
         let document = HTMLParser.parse(html)
         let list = LayoutEngine(
@@ -3284,11 +3284,12 @@ final class RendererTests: XCTestCase {
             XCTAssertEqual(pixel(img, x: 65, y: 65), yellow)
             // inset(60%) produces an empty view-box -> paints nothing (white background).
             XCTAssertEqual(pixel(img, x: 100, y: 60), white)
-            // none and invalid round() fall back to full natural image.
+            // none uses the full natural image.
             XCTAssertEqual(pixel(img, x: 130, y: 50), red)
             XCTAssertEqual(pixel(img, x: 150, y: 70), yellow)
-            XCTAssertEqual(pixel(img, x: 170, y: 50), red)
-            XCTAssertEqual(pixel(img, x: 190, y: 70), yellow)
+            // The view box uses the rectangle's bounds. Its radii do not clip the image.
+            XCTAssertEqual(pixel(img, x: 161, y: 41), blue)
+            XCTAssertEqual(pixel(img, x: 190, y: 70), blue)
         }
 
         verify(try SoftwareRenderer.render(list, scale: 1))

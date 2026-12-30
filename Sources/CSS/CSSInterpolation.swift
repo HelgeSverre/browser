@@ -1870,8 +1870,8 @@ package enum CSSInterpolation {
         by operation: CSSValueCombination,
         context: CSSInterpolationContext
     ) -> String? {
-        guard let start = CSSClipPath.objectViewBox(from),
-            let end = CSSClipPath.objectViewBox(to)
+        guard let start = CSSClipPath.objectViewBox(from), start.radii == nil,
+            let end = CSSClipPath.objectViewBox(to), end.radii == nil
         else { return nil }
         let edges = zip(start.edges, end.edges).compactMap {
             operation.length($0, $1, nonNegative: false, context: context)
@@ -1885,8 +1885,8 @@ package enum CSSInterpolation {
         _ b: String,
         context: CSSInterpolationContext
     ) -> Bool {
-        guard let start = CSSClipPath.objectViewBox(a),
-            let end = CSSClipPath.objectViewBox(b)
+        guard let start = CSSClipPath.objectViewBox(a), start.radii == nil,
+            let end = CSSClipPath.objectViewBox(b), end.radii == nil
         else { return a.lowercased() == b.lowercased() }
         for (ea, eb) in zip(start.edges, end.edges) {
             guard let la = parseLinearLengthPercent(ea, context: context),

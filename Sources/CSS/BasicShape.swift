@@ -48,7 +48,7 @@ package struct CSSClipPath: Equatable, Sendable {
         /// Horizontal and vertical radii of the corners, clockwise from the top left.
         package let radii: (x: [String], y: [String])?
         /// The function as written. `rect()` and `xywh()` compute to `inset()`.
-        fileprivate let specified: String
+        let specified: String
 
         package static func == (a: Self, b: Self) -> Bool {
             a.edges == b.edges && a.radii?.x == b.radii?.x && a.radii?.y == b.radii?.y
@@ -132,18 +132,10 @@ package struct CSSClipPath: Equatable, Sendable {
         referenceToken = token == "border-box" ? nil : token
     }
 
-    /// Parses CSS Images 4 `object-view-box` (`inset() | rect() | xywh()` without `round`).
+    /// CSS Images 5 §5.1 uses the bounding rectangle of a basic rectangular shape.
     package static func objectViewBox(_ value: String) -> Inset? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
-        guard !trimmed.isEmpty, trimmed.asciiLowercased != "none" else { return nil }
-        guard let open = trimmed.firstIndex(of: "("),
-            matchingParen(in: trimmed, from: open) == trimmed.index(before: trimmed.endIndex)
-        else { return nil }
-        let name = String(trimmed[..<open]).asciiLowercased
-        guard name == "inset" || name == "rect" || name == "xywh" else { return nil }
-        guard let parsed = shape(trimmed), case .inset(let inset) = parsed, inset.radii == nil else {
-            return nil
-        }
+        guard case .inset(let inset)? = shape(trimmed) else { return nil }
         return inset
     }
 
