@@ -790,10 +790,16 @@ public final class LayoutEngine {
         geometryUpdatedViewportFixedBox = nil
         geometryUpdatedViewportFixedHitRegionIsUnclipped = false
         geometryUpdatedOutOfFlowClientBox = nil
+        let classPath =
+            inlineStyleTarget == nil
+            ? isolatedTarget.flatMap { target in
+                classMutationAncestors(of: target).map { (target, $0) }
+            } : nil
         let result = engine.updateGeometryStyles(
             root,
             inlineStyleTarget: inlineStyleTarget,
-            retainingOtherMatches: isolatedTarget != nil
+            retainingOtherMatches: isolatedTarget != nil,
+            classPath: classPath
         )
         geometryUpdatedViewportFixedBox = result.updatedViewportFixedBox
         geometryUpdatedViewportFixedHitRegionIsUnclipped = result.updatedViewportFixedHitRegionIsUnclipped
@@ -881,6 +887,22 @@ public final class LayoutEngine {
         return nil
     }
 
+    /// Follow style parents, including anonymous boxes and unflattened
+    /// display:contents. Hidden children have a style parent but no box.
+    private func classMutationAncestors(of target: ObjectIdentifier) -> Set<ObjectIdentifier>? {
+        var ancestors = Set<ObjectIdentifier>()
+        func find(_ box: Box) -> Bool {
+            if ObjectIdentifier(box.node) == target { return true }
+            guard
+                box.hiddenChildren.contains(where: { ObjectIdentifier($0) == target })
+                    || box.styleChildren.reversed().contains(where: find)
+            else { return false }
+            ancestors.insert(ObjectIdentifier(box.node))
+            return true
+        }
+        return find(root) ? ancestors : nil
+    }
+
     /// Updates the affected path for a direct class write whose selectors cannot
     /// change any other element. This keeps the existing box tree and avoids a
     /// full document recascade for paint changes and positioned display toggles.
@@ -890,30 +912,13 @@ public final class LayoutEngine {
         usesQuirksMode: Bool
     ) -> GeometryStyleUpdate? {
         guard !needsRebuildForPaint, !usesQuirksMode,
-            engine.sheet.classMutationCanRetainOtherMatches(changedNames)
+            engine.sheet.classMutationCanRetainOtherMatches(changedNames),
+            var ancestorIDs = classMutationAncestors(of: target)
         else { return nil }
 
-        var stack = [root]
-        var styleParents = [ObjectIdentifier: Box]()
-        var ancestorIDs: Set<ObjectIdentifier>?
-        while let box = stack.popLast() {
-            if ObjectIdentifier(box.node) == target {
-                var ancestors = Set<ObjectIdentifier>()
-                var current = box
-                while let parent = styleParents[ObjectIdentifier(current)] {
-                    ancestors.insert(ObjectIdentifier(parent.node))
-                    current = parent
-                }
-                ancestorIDs = ancestors
-                break
-            }
-            for child in box.styleChildren {
-                styleParents[ObjectIdentifier(child)] = box
-                stack.append(child)
-            }
-        }
-        guard let ancestorIDs else { return nil }
-
+        // A rule for a pseudo-element can change without changing the
+        // originating element's own computed style.
+        ancestorIDs.insert(target)
         engine.evictMatches(for: [target])
         engine.scrollGeometry = nil
         userActionMatcher = nil

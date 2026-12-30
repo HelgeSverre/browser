@@ -107,9 +107,12 @@ extension Engine {
     /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
     /// needs fresh transformed client rects, `.reflow` for isolated block sizing,
     /// or `.rebuild` when the original tree must be replaced.
-    func updateGeometryStyles(_ root: Box, inlineStyleTarget: ObjectIdentifier?, retainingOtherMatches: Bool)
-        -> GeometryStyleResult
-    {
+    func updateGeometryStyles(
+        _ root: Box,
+        inlineStyleTarget: ObjectIdentifier?,
+        retainingOtherMatches: Bool,
+        classPath: (target: ObjectIdentifier, ancestors: Set<ObjectIdentifier>)?
+    ) -> GeometryStyleResult {
         discardOtherContainerContents()
 
         var rollback: [GeometryRollbackEntry] = []
@@ -319,8 +322,19 @@ extension Engine {
             fixedIsViewport: Bool,
             ancestors: [AncestorFrame]
         ) -> Bool {
+            // Only a proven isolated class change can skip sibling subtrees.
+            // Walk the complete target subtree for inheritance and generated content.
+            let children: [Box]
+            if let classPath, classPath.ancestors.contains(ObjectIdentifier(box.node)) {
+                children = box.styleChildren.filter { child in
+                    let id = ObjectIdentifier(child.node)
+                    return id == classPath.target || classPath.ancestors.contains(id)
+                }
+            } else {
+                children = box.styleChildren
+            }
             if box.isAnonymousBox && box.pseudoElement == nil {
-                for child in box.styleChildren {
+                for child in children {
                     if !visit(
                         child,
                         styleParent: styleParent,
@@ -510,10 +524,10 @@ extension Engine {
                 return false
             }
 
-            guard !box.styleChildren.isEmpty else { return true }
+            guard !children.isEmpty else { return true }
 
             if box.displayKind == .contents {
-                for child in box.styleChildren {
+                for child in children {
                     if !visit(
                         child,
                         styleParent: box,
@@ -563,7 +577,7 @@ extension Engine {
             var nextAncestors = ancestors
             nextAncestors.append(AncestorFrame(box: box, contentSize: contentSize))
 
-            for child in box.styleChildren {
+            for child in children {
                 if !visit(
                     child,
                     styleParent: box,

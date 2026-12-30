@@ -23,6 +23,7 @@ struct DOMRectTests {
                 main:has(aside.closed) footer { height:45px }
                 \(inline ? "main { container-type:inline-size } @container (min-width:160px) { aside a { font-size:21px } }" : "")
                 aside::before, footer::after { content:counter(item) }
+                aside.large::before { font-size:36px }
                 </style>
                 <main><p>before</p><aside id=panel><a href='#'>inside</a></aside><footer>after</footer></main>
                 """,
@@ -63,6 +64,21 @@ struct DOMRectTests {
             #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
         }
         if !inline {
+            // Only the generated counter changes size.
+            let counter = try #require(
+                try await page.evaluateConsole(
+                    "document.querySelector('aside').classList.add('large')",
+                    in: page.console,
+                    session: session
+                )
+            )
+            _ = counter.applyLayout(to: &layout)
+            let displayed = (layout ?? page.makeLayout(viewport: size)).paint(scroll: 0)
+            let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
+            #expect(text(displayed).elementsEqual(text(fresh), by: ==))
+            layout = page.makeLayout(viewport: size)
+            _ = layout?.paint(scroll: 0)
+
             // This class also changes a sibling through the parent.
             let dependent = try #require(
                 try await page.evaluateConsole(
@@ -261,6 +277,41 @@ struct DOMRectTests {
         #expect(retained.frames == fresh.frames)
         #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
         #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+    }
+
+    @Test(arguments: [false, true])
+    func classAttributeSelectorsRefreshSiblingGeometry(forced: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                article { width:45px; height:10px }
+                aside[class~="changed"] + article { width:85px }
+                </style>
+                <aside></aside><article></article>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 240, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let sibling = try #require(page.document.descendants.first { $0.tag == "article" })
+        let id = ObjectIdentifier(sibling)
+        var layout: LayoutEngine? = page.makeLayout(viewport: size)
+        #expect(layout?.paint(scroll: 0).frames[id]?.width == 45)
+        let read =
+            forced ? "document.title = document.querySelector('article').getBoundingClientRect().width" : ""
+        let update = try #require(
+            try await page.evaluateConsole(
+                "document.querySelector('aside').classList.add('changed'); " + read,
+                in: page.console,
+                session: session
+            )
+        )
+        if forced { #expect(page.title == "85") }
+        _ = update.applyLayout(to: &layout)
+        let displayed = (layout ?? page.makeLayout(viewport: size)).paint(scroll: 0)
+        #expect(displayed.frames[id]?.width == 85)
     }
 
     @Test func paintOnlyClassMutationRetainsThePresentedLayout() async throws {

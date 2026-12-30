@@ -77,8 +77,8 @@ public struct StyleSheet: Sendable {
     }
 
     /// Determines whether an isolated class mutation can retain cached matches
-    /// for all other boxes. The caller still recascades every box, so inherited
-    /// values and container-dependent style values remain current.
+    /// for all other boxes. Callers still check attribute selectors and
+    /// recascade the affected subtree for inherited and generated styles.
     package func classMutationCanRetainOtherMatches(_ names: Set<String>) -> Bool {
         guard !names.isEmpty, !hasTreeCountingFunctions, !hasContainerQueries,
             slottedRules.isEmpty, slottedPseudoElementRules.isEmpty,
