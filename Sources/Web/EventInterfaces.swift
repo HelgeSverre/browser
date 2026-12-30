@@ -22,7 +22,7 @@ final class EventInterfaces {
     let controllerSignalSlot = JSHostSlot("signal")
     private let messageFields: MessageEventFields
     private(set) lazy var ports = MessagePorts(context: context, events: self)
-    private let uiFields = UIEventFields()
+    private let uiFields: UIEventFields
     private let clipboardData = EventAttribute("clipboardData")
     private let formData = EventAttribute("formData")
     private let submitter = EventAttribute("submitter")
@@ -133,8 +133,14 @@ final class EventInterfaces {
         }
     }
 
-    init(context: JSContext, clock: PerformanceClock = PerformanceClock(), isWindow: Bool = true) {
+    init(
+        context: JSContext,
+        clock: PerformanceClock = PerformanceClock(),
+        isWindow: Bool = true,
+        isSecureContext: Bool = false
+    ) {
         self.context = context
+        uiFields = UIEventFields(isSecureContext: isSecureContext)
         self.clock = clock
         messageFields = MessageEventFields(context: context, isWindow: isWindow)
         promiseResolve = Result {

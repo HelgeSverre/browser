@@ -192,6 +192,12 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             const hasLock = typeof Lock === "function";
             const hasStorage = "storage" in navigator;
             const hasStorageManager = typeof StorageManager === "function";
+            const positionGlobals = () => ["GeolocationPosition", "GeolocationCoordinates"].map(key => key in window);
+            const expectedPositions = String([\(secure), \(secure)]);
+            assertEq(String(positionGlobals()), expectedPositions, "position globals before accessing navigator");
+            assert(navigator.geolocation instanceof Geolocation, "geolocation always exposed");
+            assertEq(typeof GeolocationPositionError, "function", "position errors always exposed");
+            assertEq(String(positionGlobals()), expectedPositions, "position globals after lazy installation");
             const hasPermissions = "permissions" in navigator;
             const hasPermissionsIface = typeof Permissions === "function";
             const hasPermissionStatus = typeof PermissionStatus === "function";

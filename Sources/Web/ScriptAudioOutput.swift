@@ -118,6 +118,7 @@ enum ScriptAudioOutput {
     }
 
     static func installMediaElement(on prototype: JSHostInterface, in bridge: ScriptBridge) {
+        guard bridge.policy.isSecureContext else { return }
         prototype.getter("sinkId") { [weak bridge] receiver in
             guard let bridge, !bridge.isClosed else { throw JSError.host("Context closed") }
             guard case .object(let element) = receiver else {
@@ -171,6 +172,10 @@ enum ScriptAudioOutput {
         deviceID: String,
         in bridge: ScriptBridge
     ) throws -> String {
+        // AudioContextOptions can request a device even when setSinkId is not exposed.
+        guard bridge.policy.isSecureContext else {
+            throw JSHostException("NotAllowedError", "Audio output selection requires a secure context")
+        }
         guard bridge.policy.network?.clientHints.policy?.allowsFeature("speaker-selection") ?? true else {
             throw JSHostException(
                 "NotAllowedError",

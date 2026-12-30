@@ -213,6 +213,7 @@ enum Navigator: String {
                 }
                 let installed = Self.installGeolocationInterfaces(
                     in: context,
+                    isSecureContext: isSecureContext,
                     timers: timers,
                     overrides: overrides,
                     permissions: gate
@@ -220,7 +221,8 @@ enum Navigator: String {
                 geolocationObject = installed
                 return installed
             }
-            context.defineLazyGlobals(schema: LazyWebAPIs.geolocation) { _ in _ = ensureGeolocation() }
+            let geolocation = isSecureContext ? LazyWebAPIs.geolocation : LazyWebAPIs.insecureGeolocation
+            context.defineLazyGlobals(schema: geolocation) { _ in _ = ensureGeolocation() }
             attribute("geolocation") { .object(ensureGeolocation()) }
             // [Replaceable] shadows only the global property; window.navigator keeps the interface object.
             context.globalObject.defineThrowingAccessor(
@@ -363,6 +365,7 @@ enum Navigator: String {
 
     private static func installGeolocationInterfaces(
         in context: JSContext,
+        isSecureContext: Bool,
         timers: ScriptTimers,
         overrides: NavigatorOverrides? = nil,
         permissions gate: ScriptPermissionGate? = nil
@@ -381,7 +384,7 @@ enum Navigator: String {
             }
         }
 
-        let positions = GeolocationInterfaces(in: context)
+        let positions = isSecureContext ? GeolocationInterfaces(in: context) : nil
         var geolocationInstance: JSObject!
         _ = context.installHostInterface("Geolocation") { interface in
             let state = GeolocationState()
@@ -438,6 +441,7 @@ enum Navigator: String {
                         _ = try context.invoke(failure, arguments: [.object(error)])
                     }
                 }
+                guard let positions else { return fail(code: 1, "Geolocation permission was denied") }
                 func locate() {
                     guard let geo = overrides?.geolocation else {
                         return fail(code: 2, "Geolocation is unavailable")

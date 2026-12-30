@@ -70,6 +70,40 @@ struct AudioOutputTests {
         func revokeAudioOutputs(for requester: ScriptMediaRequester) {}
     }
 
+    @Test(arguments: [
+        ("http://example.test/", false), ("https://example.test/", true), ("http://127.0.0.1/", true),
+    ])
+    func outputSelectionRequiresASecureContext(address: String, secure: Bool) async throws {
+        let provider = TestProvider()
+        let page = Page(
+            html: """
+                <script>
+                  const check = obj => ['sinkId', 'setSinkId'].every(key => (key in obj) === isSecureContext);
+                  const before = [HTMLMediaElement.prototype, AudioContext.prototype].every(check);
+                  const media = document.createElement('audio'), audio = new AudioContext();
+                  const after = [media, audio].every(check);
+                  const controls = typeof media.play === 'function' && audio.destination instanceof AudioDestinationNode;
+                  audio.close();
+                  let selected;
+                  try {
+                    const device = new AudioContext({sinkId: 'opaque-output'});
+                    selected = device.sinkId;
+                    device.close();
+                  } catch (e) { selected = e.name; }
+                  document.title = [before, after, controls, selected].join('|');
+                </script>
+                """,
+            url: try #require(URL(string: address))
+        )
+        defer { page.close() }
+        page.mediaCapture = provider
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true|true|true|" + (secure ? "opaque-output" : "NotAllowedError"))
+        #expect(provider.routedDeviceIDs == (secure ? ["opaque-output"] : []))
+        #expect(provider.selectionRequests == 0)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func selectingAnOutputRequiresActivationAndExposesOnlyOpaqueIdentity() async throws {
         let provider = TestProvider()
         let page = Page(
