@@ -169,10 +169,39 @@ enum MediaTruth: Sendable {
     }
 }
 
+/// Resolve fixed and font-relative lengths once. Viewport units in a media query
+/// depend on the current viewport even when comparing a fixed device dimension.
+private enum MediaQueryLength: Sendable {
+    case pixels(Double)
+    case viewport(String)
+
+    init?(_ source: String) {
+        if CSSLength.dependsOnViewport(source) {
+            self = .viewport(source)
+        } else if let pixels = mediaLength(source) {
+            self = .pixels(pixels)
+        } else {
+            return nil
+        }
+    }
+
+    func resolve(width: Double, height: Double?) -> Double? {
+        switch self {
+        case .pixels(let pixels): return pixels
+        case .viewport(let source):
+            // min and max can return the known width when height is NaN.
+            if height == nil, ["vmin", "vmax", "cqmin", "cqmax"].contains(where: source.contains) {
+                return nil
+            }
+            return mediaLength(source, viewport: CGSize(width: width, height: height ?? .nan))
+        }
+    }
+}
+
 private indirect enum MediaConditionExpression: Sendable {
     case constant(MediaTruth)
-    case width(Double, MediaComparison, Bool)
-    case height(Double, MediaComparison, Bool)
+    case width(MediaQueryLength, MediaComparison, Bool, device: Double? = nil)
+    case height(MediaQueryLength, MediaComparison, Bool, device: Double? = nil)
     case orientation(Bool?)  // true = portrait, false = landscape, nil = boolean presence
     case aspectRatio(numerator: Double, denominator: Double, comparison: MediaComparison, reversed: Bool)
     case hasAspectRatio
@@ -186,12 +215,15 @@ private indirect enum MediaConditionExpression: Sendable {
         switch self {
         case .constant(let result):
             return result
-        case .width(let value, let comparison, let reversed):
-            return (reversed ? comparison.matches(value, width) : comparison.matches(width, value))
+        case .width(let length, let comparison, let reversed, let device):
+            guard let value = length.resolve(width: width, height: height) else { return .unknown }
+            let actual = device ?? width
+            return (reversed ? comparison.matches(value, actual) : comparison.matches(actual, value))
                 ? .true : .false
-        case .height(let value, let comparison, let reversed):
-            guard let height else { return .unknown }
-            return (reversed ? comparison.matches(value, height) : comparison.matches(height, value))
+        case .height(let length, let comparison, let reversed, let device):
+            guard let actual = device ?? height, let value = length.resolve(width: width, height: height)
+            else { return .unknown }
+            return (reversed ? comparison.matches(value, actual) : comparison.matches(actual, value))
                 ? .true : .false
         case .orientation(let portrait):
             guard let height else { return .unknown }
@@ -471,42 +503,16 @@ private final class MediaQueryParser {
         case "scan":
             guard value == "progressive" || value == "interlace" else { return .constant(.unknown) }
             return .constant(value == "progressive" ? .true : .false)
-        case "min-width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .width(length, .greaterThanOrEqual, false)
-        case "max-width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .width(length, .lessThanOrEqual, false)
-        case "width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .width(length, .equal, false)
-        case "min-device-width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceWidthExpression(length, .greaterThanOrEqual, reversed: false)
-        case "max-device-width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceWidthExpression(length, .lessThanOrEqual, reversed: false)
-        case "device-width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceWidthExpression(length, .equal, reversed: false)
-        case "min-height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .height(length, .greaterThanOrEqual, false)
-        case "max-height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .height(length, .lessThanOrEqual, false)
-        case "height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .height(length, .equal, false)
-        case "min-device-height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceHeightExpression(length, .greaterThanOrEqual, reversed: false)
-        case "max-device-height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceHeightExpression(length, .lessThanOrEqual, reversed: false)
-        case "device-height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceHeightExpression(length, .equal, reversed: false)
+        case "width", "height", "device-width", "device-height":
+            return rangeFeature(name: name, value: value, comparison: .equal, reversed: false)
+        case "min-width", "min-height", "min-device-width", "min-device-height",
+            "max-width", "max-height", "max-device-width", "max-device-height":
+            return rangeFeature(
+                name: String(name.dropFirst(4)),
+                value: value,
+                comparison: name.hasPrefix("min-") ? .greaterThanOrEqual : .lessThanOrEqual,
+                reversed: false
+            )
         case "orientation":
             switch value {
             case "portrait": return .orientation(true)
@@ -592,10 +598,8 @@ private final class MediaQueryParser {
         if name == "resolution" || name == "-webkit-device-pixel-ratio" { return .constant(.true) }
         if let (_, current) = keywords(name) { return .constant(current == "none" ? .false : .true) }
         switch name {
-        case "width": return .width(0, .greaterThan, false)
-        case "device-width": return deviceWidthExpression(0, .greaterThan, reversed: false)
-        case "height": return .height(0, .greaterThan, false)
-        case "device-height": return deviceHeightExpression(0, .greaterThan, reversed: false)
+        case "width", "height", "device-width", "device-height":
+            return sizeFeature(name, .pixels(0), .greaterThan, reversed: false)
         case "orientation": return .orientation(nil)
         case "aspect-ratio": return .hasAspectRatio
         case "device-aspect-ratio":
@@ -624,18 +628,9 @@ private final class MediaQueryParser {
         reversed: Bool
     ) -> MediaConditionExpression {
         switch name {
-        case "width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .width(length, comparison, reversed)
-        case "device-width":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceWidthExpression(length, comparison, reversed: reversed)
-        case "height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return .height(length, comparison, reversed)
-        case "device-height":
-            guard let length = mediaLength(value) else { return .constant(.unknown) }
-            return deviceHeightExpression(length, comparison, reversed: reversed)
+        case "width", "height", "device-width", "device-height":
+            guard let length = MediaQueryLength(value) else { return .constant(.unknown) }
+            return sizeFeature(name, length, comparison, reversed: reversed)
         case "aspect-ratio":
             guard let (n, d) = parseMediaRatio(value) else { return .constant(.unknown) }
             return .aspectRatio(numerator: n, denominator: d, comparison: comparison, reversed: reversed)
@@ -667,27 +662,12 @@ private final class MediaQueryParser {
         upperComparison: MediaComparison
     ) -> MediaConditionExpression {
         switch name {
-        case "width":
-            guard let lower = mediaLength(lowerValue), let upper = mediaLength(upperValue)
-            else { return .constant(.unknown) }
-            return .conjunction(.width(lower, lowerComparison, true), .width(upper, upperComparison, false))
-        case "device-width":
-            guard let lower = mediaLength(lowerValue), let upper = mediaLength(upperValue)
+        case "width", "height", "device-width", "device-height":
+            guard let lower = MediaQueryLength(lowerValue), let upper = MediaQueryLength(upperValue)
             else { return .constant(.unknown) }
             return .conjunction(
-                deviceWidthExpression(lower, lowerComparison, reversed: true),
-                deviceWidthExpression(upper, upperComparison, reversed: false)
-            )
-        case "height":
-            guard let lower = mediaLength(lowerValue), let upper = mediaLength(upperValue)
-            else { return .constant(.unknown) }
-            return .conjunction(.height(lower, lowerComparison, true), .height(upper, upperComparison, false))
-        case "device-height":
-            guard let lower = mediaLength(lowerValue), let upper = mediaLength(upperValue)
-            else { return .constant(.unknown) }
-            return .conjunction(
-                deviceHeightExpression(lower, lowerComparison, reversed: true),
-                deviceHeightExpression(upper, upperComparison, reversed: false)
+                sizeFeature(name, lower, lowerComparison, reversed: true),
+                sizeFeature(name, upper, upperComparison, reversed: false)
             )
         case "color", "color-index", "monochrome":
             guard let lower = mediaInteger(lowerValue), let upper = mediaInteger(upperValue),
@@ -741,26 +721,19 @@ private final class MediaQueryParser {
         }
     }
 
-    private func deviceWidthExpression(
-        _ length: Double,
+    private func sizeFeature(
+        _ name: String,
+        _ length: MediaQueryLength,
         _ comparison: MediaComparison,
         reversed: Bool
     ) -> MediaConditionExpression {
-        guard let deviceWidth = preferences.deviceWidth else {
-            return .width(length, comparison, reversed)
+        switch name {
+        case "width": .width(length, comparison, reversed)
+        case "height": .height(length, comparison, reversed)
+        case "device-width": .width(length, comparison, reversed, device: preferences.deviceWidth)
+        case "device-height": .height(length, comparison, reversed, device: preferences.deviceHeight)
+        default: .constant(.unknown)
         }
-        return .capability(actual: deviceWidth, value: length, comparison, reversed: reversed)
-    }
-
-    private func deviceHeightExpression(
-        _ length: Double,
-        _ comparison: MediaComparison,
-        reversed: Bool
-    ) -> MediaConditionExpression {
-        guard let deviceHeight = preferences.deviceHeight else {
-            return .height(length, comparison, reversed)
-        }
-        return .capability(actual: deviceHeight, value: length, comparison, reversed: reversed)
     }
 
     private func deviceAspectRatioExpression(
@@ -987,12 +960,17 @@ private func mediaConnectorEnd(in source: String, at index: String.Index) -> Str
     return nil
 }
 
-func mediaLength(_ source: String, fontSize: Double = 16, rootFontSize: Double = 16) -> Double? {
+func mediaLength(
+    _ source: String,
+    fontSize: Double = 16,
+    rootFontSize: Double = 16,
+    viewport: CGSize = CGSize(width: Double.nan, height: Double.nan)
+) -> Double? {
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
     let lengths = CSSLength(
         fontSize: fontSize,
-        viewport: CGSize(width: Double.nan, height: Double.nan),
+        viewport: viewport,
         rootFontSize: rootFontSize
     )
     guard let value = CSSMathContext(lengths: lengths, percentageBasis: nil).evaluate(trimmed) else {
