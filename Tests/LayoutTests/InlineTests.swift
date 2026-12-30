@@ -2566,6 +2566,32 @@ struct InlineTests {
             }
         }
 
+        // A plain spacer adds to the previous line's unused descent. A
+        // separate formatting context or border stops that clearance.
+        for (spacer, advance) in [
+            ("", 26.0),
+            ("<div style='height:5px'></div>", 26.0),
+            ("<div style='height:10px'></div>", 30.0),
+            ("<div style='height:5px;display:flow-root'></div>", 32.0),
+            ("<div style='height:4px;border-top:1px solid'></div>", 32.0),
+        ] {
+            let sample = render(
+                "<p style='margin:0'>A</p>\(spacer)<p style='margin:0'><ruby>B<rt>c</rt></ruby>!</p>",
+                style: baseCSS
+            )
+            let a = try #require(sample.runs.first { $0.text == "A" })
+            let b = try #require(sample.runs.first { $0.text == "B" })
+            #expect(Double(b.origin.y - a.origin.y) == advance)
+        }
+
+        let nested = render(
+            "<p style='margin:0'>A</p><div style='padding-top:10px'><p style='margin:0'><ruby>B<rt>c</rt></ruby>!</p></div>",
+            style: baseCSS
+        )
+        let firstLine = try #require(nested.runs.first { $0.text == "A" })
+        let nestedBase = try #require(nested.runs.first { $0.text == "B" })
+        #expect(nestedBase.origin.y - firstLine.origin.y == 37)
+
         // CSS display roles on neutral elements produce the same base and annotation metrics.
         let explicit = render(
             """

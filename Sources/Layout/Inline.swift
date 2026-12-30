@@ -15,7 +15,7 @@ extension Engine {
         width: Double,
         floats: FloatContext? = nil,
         startsBlock: Bool = true,
-        spaceAbove: Double = 0,
+        spaceAbove: @autoclosure () -> Double = 0,
         clamp: LineClamp? = nil,
         firstLine: FirstLineStyle? = nil,
         lines: inout InlineLines?
@@ -133,7 +133,6 @@ extension Engine {
             firstLetterBoxID: firstLetterInlineID
         )
         output.lines = lines
-        output.spaceAbove = spaceAbove
         var collapsingSpace = true
 
         func startsWithPreservedSpace(_ content: ArraySlice<InlineContent>) -> Bool {
@@ -388,6 +387,7 @@ extension Engine {
                     )
                     collapsingSpace = true
                 } else if item.displayKind == .ruby {
+                    if output.spaceAbove == nil { output.spaceAbove = spaceAbove() }
                     for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
                         let breakBefore = output.allowsBreak(before: nil, in: context)
                         output.addRubyPair(pair, breakBefore: breakBefore, context: context)
@@ -886,7 +886,7 @@ private struct InlineLineAccumulator {
     }
 
     var cursor: Double
-    var spaceAbove = 0.0
+    var spaceAbove: Double?
     private let startY: Double
     private let textBoxTrim: TextBoxTrim?
     private var isFirstLine: Bool
@@ -2711,7 +2711,7 @@ private struct InlineLineAccumulator {
                     let leading =
                         previousAnnotationDescent > 0
                         ? 0 : max(0, rootBox.lineHeight - strut - rootBox.fontMetrics.descent)
-                    extraAscent = max(0, pair.extraAscent - (isFirstLine ? spaceAbove : leading))
+                    extraAscent = max(0, pair.extraAscent - (isFirstLine ? (spaceAbove ?? 0) : leading))
                 }
                 let descent = pair?.extraDescent ?? 0
                 if descent > 0 { annotationBottom = max(annotationBottom, top + height) }
