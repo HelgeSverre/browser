@@ -85,6 +85,7 @@ def inventory(manifest):
                 "refs": refs or [],
                 "seconds": 60 if meta.get("timeout") == "long" else 10,
                 "skip": bool(skip),
+                "testdriver": bool(meta.get("testdriver")),
             }
 
 
@@ -128,6 +129,7 @@ async def run(args, base, alternate_port):
         + WORKER.read_bytes()
         + Path(__file__).read_bytes()
         + (HERE / "report.js").read_bytes()
+        + (HERE / "driver.js").read_bytes()
     ).hexdigest()
     results = prepare_output(args.output, signature)
     done = set()
@@ -227,12 +229,13 @@ def main():
         serve.stash.StashServer(("127.0.0.1", 0), authkey=str(uuid.uuid4())),
     ):
         routes = serve.RoutesBuilder()
-        routes.add_static(
-            str(HERE / "report.js"),
-            {},
-            "text/javascript",
-            "/resources/testharnessreport.js",
-        )
+        for script, name in (
+            ("report.js", "testharnessreport.js"),
+            ("driver.js", "testdriver-vendor.js"),
+        ):
+            routes.add_static(
+                str(HERE / script), {}, "text/javascript", "/resources/" + name
+            )
         with http_servers(serve, logger, config, routes.get_routes()) as (
             base,
             alternate_port,

@@ -29,6 +29,7 @@ struct Job: Decodable {
     let kind: String
     let refs: [ReftestReference]
     let seconds: Int
+    let testdriver: Bool?
 }
 struct ResultRow: Codable {
     var status: String
@@ -89,6 +90,7 @@ struct ResultRow: Codable {
             checkRetired: { if !$0.diagnostics.isEmpty { diagnostics = true } }
         )
         var row: ResultRow = try await windows.run(
+            testDriver: job.testdriver == true,
             load: { _, ctx in try await load(job.url, ctx) },
             report: { page in
                 guard page.title.hasPrefix("WPT_RESULT:") else { return nil }

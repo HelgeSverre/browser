@@ -84,6 +84,7 @@ package final class OfflineWindows {
     }
 
     package func run<T>(
+        testDriver: Bool = false,
         load: (BrowserSession, AuxiliaryContext) async throws -> Page,
         report: (Page) -> T?,
         finish: (Page, T?) -> Void
@@ -93,7 +94,7 @@ package final class OfflineWindows {
             let page = try await load(session, root)
             let main = Window(root, page)
             windows.append(main)
-            result = .success(try await drive(main, report: report))
+            result = .success(try await drive(main, testDriver: testDriver, report: report))
         } catch {
             result = .failure(error)
         }
@@ -120,13 +121,19 @@ package final class OfflineWindows {
         return try result.get()
     }
 
-    private func drive<T>(_ main: Window, report: (Page) -> T?) async throws -> T {
+    private func drive<T>(_ main: Window, testDriver: Bool, report: (Page) -> T?) async throws -> T {
         let deadline = ContinuousClock.now + timeout
         var signals = inbox.signals.makeAsyncIterator()
         while .now < deadline {
             try Task.checkCancellation()
             try receive()
             if let result = report(main.page) { return result }
+            if testDriver, main.pending == nil, !main.context.isClosed,
+                case .performed(let navigation) = try await driveClick(main.page)
+            {
+                if let navigation { navigate(main, to: navigation) }
+                continue
+            }
             var next: (window: Window, deadline: ContinuousClock.Instant)?
             var fetching = !loads.isEmpty
             // The app pauses tasks in the outgoing document until a navigation resolves.
@@ -154,6 +161,56 @@ package final class OfflineWindows {
             guard await signals.next() != nil else { throw CancellationError() }
         }
         throw NoCompletion(url: main.page.url)
+    }
+
+    private enum DriverStep {
+        case idle
+        case performed(DocumentNavigation?)
+    }
+
+    private struct Click: Decodable {
+        let x, y, scroll: Double
+    }
+
+    /// Run one queued action between document tasks, through the same input path as automation.
+    private func driveClick(_ page: Page) async throws -> DriverStep {
+        func evaluate(_ expression: String) async throws -> WebJSONValue? {
+            let result = try await page.automationEvaluate(
+                expression: expression,
+                returnByValue: true,
+                session: session
+            )
+            if let error = result.exceptionDetails { throw WebAutomationError.evaluationFailed(error.text) }
+            return result.result.value
+        }
+
+        var navigation: DocumentNavigation?
+        var click: Click?
+        for phase in [AutomationPointerPhase.move, .down, .up] {
+            // Recheck after mouse movement, but always release a pressed button.
+            if phase != .up {
+                let value = try await evaluate("window.test_driver_internal?.pendingClick?.()")
+                if value == .bool(false) { return .performed(nil) }
+                guard case .string(let coordinates) = value else { return .idle }
+                click = try JSONDecoder().decode(Click.self, from: Data(coordinates.utf8))
+            }
+            guard let click else { return .idle }
+            let update = try await page.automationDispatchPointer(
+                phase: phase,
+                x: click.x,
+                y: click.y,
+                button: phase == .move ? "none" : "left",
+                viewport: viewport,
+                scroll: click.scroll,
+                session: session
+            )
+            if let request = update?.navigation {
+                navigation = request
+                if phase == .move { break }
+            }
+        }
+        _ = try await evaluate("window.test_driver_internal.finishClick()")
+        return .performed(navigation)
     }
 
     private struct NoCompletion: Error {

@@ -92,6 +92,59 @@ struct WebPlatformTests {
         }
     }
 
+    @Test("Driver clicks require a live, unobstructed target and grant trusted input")
+    func driverClick() async throws {
+        let script = sourceFileURL().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "agent/qa/wpt/driver.js")
+        let driver = try String(contentsOf: script, encoding: .utf8)
+        let page = Page(
+            html: """
+                <script src="/resources/testharness.js"></script>
+                <script src="/resources/testharnessreport.js"></script>
+                <script>window.test_driver_internal = {};</script>
+                <script>\(driver)</script>
+                <style>button,div {position:absolute; inset:10px auto auto 10px; width:80px; height:40px}</style>
+                <button>go</button>
+                <script>
+                promise_test(async t => {
+                  const button = document.querySelector("button");
+                  const events = [];
+                  for (const type of ["mousedown", "mouseup", "click"]) {
+                    document.addEventListener(type, t.step_func(e => {
+                      assert_equals(e.target, button);
+                      assert_true(e.isTrusted);
+                      assert_true(navigator.userActivation.isActive);
+                      events.push(type);
+                    }));
+                  }
+                  const click = () => test_driver_internal.click(button, {x: 50, y: 30});
+                  const removed = click();
+                  button.remove();
+                  await promise_rejects_js(t, Error, removed);
+                  document.body.appendChild(button);
+                  const covered = click();
+                  const cover = document.createElement("div");
+                  document.body.appendChild(cover);
+                  await promise_rejects_js(t, Error, covered);
+                  assert_array_equals(events, []);
+                  assert_false(navigator.userActivation.isActive);
+                  cover.remove();
+                  await click();
+                  assert_array_equals(events, ["mousedown", "mouseup", "click"]);
+                });
+                </script>
+                """,
+            url: OfflineTransport.origin
+        )
+        defer { finish(page) }
+        let report = try await completion(of: page, testDriver: true)
+        #expect(report.status == 0)
+        #expect(
+            report.tests.map(\.status) == [0],
+            Comment(rawValue: report.tests.first?.message ?? "No result")
+        )
+    }
+
     @Test("The reporter preserves failed assertions and waits for asynchronous tests")
     func reporting() async throws {
         let page = Page(
@@ -242,8 +295,9 @@ struct WebPlatformTests {
         return image
     }
 
-    private func completion(of page: Page) async throws -> Report {
+    private func completion(of page: Page, testDriver: Bool = false) async throws -> Report {
         try await OfflineWindows(viewport: viewport).run(
+            testDriver: testDriver,
             load: { session, _ in
                 try await page.prepare(session: session, viewport: .init(size: viewport))
                 return page
