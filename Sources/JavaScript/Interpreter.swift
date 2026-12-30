@@ -157,6 +157,20 @@ final class JSInterpreter {
         return UInt32(min(scaled, UInt64(UInt32.max - 1)))
     }
 
+    /// Returns the effective Tier-2 optimizing JIT tier-up threshold for a function of `wordCount`
+    /// bytecode words. Small and medium functions (`wordCount <= 512`) keep `base`
+    /// (`defaultTier2Threshold = 512`) unchanged so hot compute loops compile promptly; larger
+    /// functions scale smoothly with bytecode size so cold page-load routines avoid premature
+    /// Tier-2 compilation.
+    @inline(__always)
+    static func tier2Threshold(base: UInt32, wordCount: Int) -> UInt32 {
+        if base == .max || base <= 1 || wordCount <= 512 {
+            return base
+        }
+        let scaled = (UInt64(base) &* UInt64(wordCount)) >> 9
+        return UInt32(min(scaled, UInt64(UInt32.max - 1)))
+    }
+
     let limits: JSExecutionLimits
     let jitMode: JSJITMode
     /// Executable memory pool for baseline JIT code, allocated lazily on first compilation.
@@ -974,6 +988,23 @@ final class JSInterpreter {
             } else {
                 fb.arrayPopDirectPtr = 0
             }
+            let preIR = Tier2Codegen.preIRCheck(code, feedback: fb)
+            switch preIR {
+            case .eligible:
+                break
+            case .rejectPermanent:
+                fb.tier2Disabled = true
+                code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                code.tier2Feedback = nil
+                return nil
+            case .rejectTemporary:
+                if fb.profileSamples > 0 && disableOnReject {
+                    fb.tier2Disabled = true
+                    code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                    code.tier2Feedback = nil
+                }
+                return nil
+            }
             let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             guard case .success(var ir) = Tier2IRBuilder.build(code: code, feedback: fb) else {
                 let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
@@ -989,7 +1020,8 @@ final class JSInterpreter {
                 &ir,
                 feedback: fb,
                 preInlineBailout: { !Tier2Codegen.isPotentiallyEligibleBeforeInline($0) },
-                earlyBailout: { !Tier2Codegen.isPotentiallyEligibleAfterInline($0) }
+                earlyBailout: { !Tier2Codegen.isPotentiallyEligibleAfterInline($0) },
+                postSpecializeBailout: { !Tier2Codegen.isPotentiallyEligibleAfterSpecialize($0) }
             )
             guard Tier2Codegen.isEligible(ir) else {
                 let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
@@ -1017,8 +1049,17 @@ final class JSInterpreter {
                             for inst in ir.blocks[bIdx].instructions {
                                 var isPermanentDirty = false
                                 switch inst.op {
-                                case .callGeneric:
-                                    if fb.hasAnyCalleeObservation(at: inst.bytecodeWord),
+                                case .callGeneric(_, _, _, _, _, _, _, _, let dID):
+                                    let snap = ir.deoptSnapshots[dID]
+                                    if snap.inlineDepth > 0 {
+                                        if let calleeFB = snap.calleeCode.tier2Feedback,
+                                            calleeFB.hasAnyCalleeObservation(at: inst.bytecodeWord),
+                                            calleeFB.monomorphicCallee(at: inst.bytecodeWord) == nil,
+                                            calleeFB.monomorphicNativeDirect(at: inst.bytecodeWord) == nil
+                                        {
+                                            isPermanentDirty = true
+                                        }
+                                    } else if fb.hasAnyCalleeObservation(at: inst.bytecodeWord),
                                         fb.monomorphicCallee(at: inst.bytecodeWord) == nil,
                                         fb.monomorphicNativeDirect(at: inst.bytecodeWord) == nil
                                     {

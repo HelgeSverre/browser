@@ -327,6 +327,12 @@ final class JSTier2Feedback {
     var profiledBackedgeWords: Set<Int> = []
     /// Whether an entry-point warmup profiling burst has already been collected.
     var profiledEntry: Bool = false
+    /// Post-deopt call count used for Tier-2 tier-up after Tier-1 deopt saturates `JSBytecode.callCount`.
+    var deoptedCallCount: UInt32 = 0
+    /// Whether any site in this function observed a `TypedArray` receiver.
+    var hasTypedArrayObservation: Bool = false
+    /// Whether any site in this function observed a monomorphic `Math.*` intrinsic.
+    var hasMathIntrinsicObservation: Bool = false
     /// Set to `true` when Tier-2 compilation permanently declines this function (e.g. unsupported IR).
     var tier2Disabled: Bool = false
     /// Cached result of `Tier2Codegen.mayBeEligible(_:)` for `ownerCode` (`nil` = not yet computed).
@@ -816,6 +822,7 @@ final class JSTier2Feedback {
     @inline(__always)
     func recordTypedArrayKind(at word: Int, kind: JSTypedElementKind) {
         guard word >= 0, word < wordCount else { return }
+        hasTypedArrayObservation = true
         guard let idx = Self.allTypedKinds.firstIndex(of: kind) else { return }
         let encoded = UInt8(idx + 1)
         let current = typedArrayKinds[word]
@@ -837,6 +844,7 @@ final class JSTier2Feedback {
     /// Records a monomorphic `Math.*` native direct-body intrinsic at `callNamed` site `word`.
     func recordMathIntrinsic(at word: Int, intrinsic: IRMathIntrinsic, directPtr: UInt64) {
         guard word >= 0, word < wordCount, directPtr != 0 else { return }
+        hasMathIntrinsicObservation = true
         if let existing = mathSites[word] {
             if existing.directPtr != directPtr || existing.intrinsic != intrinsic {
                 mathSites[word] = (intrinsic, 0)
@@ -1009,6 +1017,9 @@ final class JSTier2Feedback {
         lastCompileAttemptSample = 0
         profiledBackedgeWords.removeAll(keepingCapacity: true)
         profiledEntry = false
+        deoptedCallCount = 0
+        hasTypedArrayObservation = false
+        hasMathIntrinsicObservation = false
         tier2Disabled = false
         retainedShapes.removeAll(keepingCapacity: false)
         privateNamedReceiverWords.removeAll(keepingCapacity: true)

@@ -117,7 +117,7 @@
                 case .call, .callMethod, .callNamed:
                     callCount += 1
                 case .newObject, .newObjectFromPlan, .newArray, .newFunction, .construct,
-                    .pushScope, .popScope, .copyScope,
+                    .pushScope, .popScope, .copyScope, .getOuterThis,
                     .newRegExp, .deleteMember, .deleteVariable, .defineComputedProperty,
                     .beginClass, .finishClass, .classKey,
                     .getIterator, .iteratorNext, .typeOf, .typeOfVariable, .isIn:
@@ -136,6 +136,409 @@
             }
             let eligible = loopCount > 0 || (callCount >= 2 && !hasLoopFreeDisqualifier)
             return (eligible, loopCount)
+        }
+
+        /// Result of the cheap O(N) pre-IR bytecode + feedback filter run before `Tier2IRBuilder.build`.
+        enum PreIRDecision {
+            case eligible
+            case rejectTemporary
+            case rejectPermanent
+        }
+
+        /// Returns whether a `.callNamed` instruction at `insn` has feedback or IC observations
+        /// that allow `Tier2IRBuilder` to lower it to a fast non-`callGeneric` op.
+        private static func isKnownFastCallNamed(
+            _ insn: JSInstruction,
+            in code: JSBytecode,
+            feedback: JSTier2Feedback
+        ) -> Bool {
+            let w = insn.start
+            if feedback.monomorphicCallee(at: w) != nil
+                || feedback.monomorphicNativeDirect(at: w) != nil
+                || feedback.monomorphicMathIntrinsic(at: w) != nil
+                || !feedback.polymorphicCallees(at: w).isEmpty
+            {
+                return true
+            }
+            let ops = insn.operands
+            guard ops.count >= 5 else { return false }
+            let argc = Int(ops[2].word)
+            let nameIdx = ops[3].word
+            let cacheIdx = Int(ops[4].word) / MemoryLayout<JSReadCache>.stride
+            let propName = code.names[nameIdx].pointee.text.text
+            let mask: IRTypeMask = feedback.observedTypes(at: w)
+            if propName == "charCodeAt", argc == 1, mask.isOnlyString { return true }
+            if mask.isOnlyString, feedback.stringPrototypeDirect(named: propName) != nil {
+                return true
+            }
+            if (propName == "push" && argc == 1) || (propName == "pop" && argc == 0),
+                feedback.monomorphicArrayIntrinsic(at: w, cacheIndex: cacheIdx, propName: propName)
+                    != nil
+            {
+                return true
+            }
+            return false
+        }
+
+        /// Cheap O(N) pre-IR filter inspecting bytecode structure and accumulated `JSTier2Feedback`
+        /// BEFORE `Tier2IRBuilder.build` constructs SSA IR, liveness, phis, and deopt snapshots.
+        ///
+        /// Rejects functions whose observed runtime feedback or loop structure already guarantees
+        /// `isPotentiallyEligibleBeforeInline` / `isEligible` will decline them.
+        static func preIRCheck(
+            _ code: JSBytecode,
+            feedback: JSTier2Feedback
+        ) -> PreIRDecision {
+            guard code.wordCount > 0 && code.wordCount <= 1500 else { return .rejectPermanent }
+
+            // Linear instruction scan: collect instructions, basic-block leaders, `.loop` backedges,
+            // and quick flags for `.newArray` / dense-array observations.
+            var instructions: [JSInstruction] = []
+            instructions.reserveCapacity(max(16, code.wordCount / 3))
+            var leaders = Set<Int>([0])
+            var loopBackedges: [(insnIdx: Int, headerWord: Int)] = []
+            var hasNewArray = false
+            var hasAnyDenseArrayObs = false
+            var hasIteratorNext = false
+            var word = 0
+            while word < code.wordCount {
+                guard let insn = code.instruction(at: word) else { return .rejectPermanent }
+                let idx = instructions.count
+                instructions.append(insn)
+                let op = insn.opcode
+                switch op {
+                case .loop:
+                    if let back = insn.operands.first?.word {
+                        let header = insn.start + Int(back)
+                        leaders.insert(header)
+                        loopBackedges.append((insnIdx: idx, headerWord: header))
+                    }
+                    if insn.end < code.wordCount { leaders.insert(insn.end) }
+                case .newArray:
+                    hasNewArray = true
+                case .iteratorNext:
+                    hasIteratorNext = true
+                    let mask: IRTypeMask = feedback.observedTypes(at: insn.start)
+                    if !mask.isEmpty && !mask.isOnlyDenseArray {
+                        return .rejectPermanent
+                    }
+                case .getElement, .setElement, .getLength, .getIterator:
+                    if feedback.observedElementKind(at: insn.start) == .denseArray {
+                        hasAnyDenseArrayObs = true
+                    }
+                default:
+                    break
+                }
+                if let targets = code.targets(of: insn), !targets.isEmpty {
+                    for target in targets {
+                        leaders.insert(target)
+                    }
+                    if insn.end < code.wordCount { leaders.insert(insn.end) }
+                } else if !op.format.continues && insn.end < code.wordCount {
+                    leaders.insert(insn.end)
+                }
+                word = insn.end
+            }
+
+            // Every `.iteratorNext` without dense-array feedback or a statically known dense array
+            // lowers to a branching `runtimeFallback`, which `isEligible` unconditionally rejects.
+            if hasIteratorNext && !hasNewArray && !hasAnyDenseArrayObs {
+                var allDense = true
+                for insn in instructions where insn.opcode == .iteratorNext {
+                    let mask: IRTypeMask = feedback.observedTypes(at: insn.start)
+                    if !mask.isOnlyDenseArray {
+                        allDense = false
+                        break
+                    }
+                }
+                if !allDense {
+                    return .rejectTemporary
+                }
+            }
+
+            // Loop-free functions (`loopBackedges.isEmpty`): `isEligible` requires at least two
+            // inlined calls or a direct self-recursive call, zero slow fallbacks, zero generic
+            // calls, and no string length/narrow-byte helper.
+            if loopBackedges.isEmpty {
+                var potentialInlines = 0
+                var selfCalls = 0
+                for insn in instructions {
+                    let w = insn.start
+                    switch insn.opcode {
+                    case .getLength:
+                        if feedback.observedElementKind(at: w) == .string {
+                            return .rejectPermanent
+                        }
+                    case .call, .callMethod:
+                        let isMethod = insn.opcode == .callMethod
+                        if let mono = feedback.monomorphicCallee(at: w) {
+                            if mono === code {
+                                selfCalls += 1
+                            } else {
+                                potentialInlines += 1
+                            }
+                        } else if feedback.monomorphicBoundCallee(at: w) != nil
+                            || (isMethod && feedback.isForwardingCall(at: w))
+                        {
+                            potentialInlines += 1
+                        } else if feedback.monomorphicNativeDirect(at: w) != nil
+                            || (isMethod && feedback.monomorphicMathIntrinsic(at: w) != nil)
+                        {
+                            break
+                        } else if feedback.hasAnyCalleeObservation(at: w) {
+                            return .rejectPermanent
+                        }
+                    case .callNamed:
+                        if let mono = feedback.monomorphicCallee(at: w) {
+                            if mono === code {
+                                selfCalls += 1
+                            } else {
+                                potentialInlines += 1
+                            }
+                        } else if !feedback.polymorphicCallees(at: w).isEmpty {
+                            potentialInlines += 1
+                        } else if isKnownFastCallNamed(insn, in: code, feedback: feedback) {
+                            break
+                        } else if feedback.hasAnyCalleeObservation(at: w) {
+                            return .rejectPermanent
+                        }
+                    case .getNamed:
+                        if insn.operands.count >= 4 {
+                            let cacheIdx = Int(insn.operands[3].word) / MemoryLayout<JSReadCache>.stride
+                            if let entry = feedback.monomorphicReadEntry(at: cacheIdx),
+                                entry.kind == .getter
+                            {
+                                potentialInlines += 1
+                            }
+                        }
+                    case .setNamed:
+                        if insn.operands.count >= 4 {
+                            let cacheIdx = Int(insn.operands[3].word) / MemoryLayout<JSWriteCache>.stride
+                            if feedback.monomorphicSetterEntry(at: cacheIdx) != nil {
+                                potentialInlines += 1
+                            }
+                        }
+                    case .construct:
+                        if feedback.monomorphicConstructSite(at: w) != nil {
+                            potentialInlines += 1
+                        }
+                    default:
+                        break
+                    }
+                }
+                if potentialInlines < 2 && selfCalls == 0 {
+                    return .rejectTemporary
+                }
+                return .eligible
+            }
+
+            // Build lightweight bytecode basic blocks and natural loops via backward BFS from each
+            // `.loop` backedge to its header (mirrors `IRFunction.ensureCFGAndLoops` without SSA).
+            for hIdx in 0..<code.handlers.count {
+                let h = code.handlers.start[hIdx]
+                leaders.insert(Int(h.target))
+            }
+            var blockStartInsn: [Int] = []
+            var blockEndInsn: [Int] = []
+            var blockByWord: [Int: Int] = [:]
+            blockByWord.reserveCapacity(leaders.count)
+            for idx in instructions.indices {
+                let w = instructions[idx].start
+                if leaders.contains(w) {
+                    if !blockStartInsn.isEmpty {
+                        blockEndInsn.append(idx)
+                    }
+                    blockByWord[w] = blockStartInsn.count
+                    blockStartInsn.append(idx)
+                }
+            }
+            if !blockStartInsn.isEmpty {
+                blockEndInsn.append(instructions.count)
+            }
+            let numBlocks = blockStartInsn.count
+            guard numBlocks > 0 else { return .rejectPermanent }
+
+            var preds: [[Int]] = Array(repeating: [], count: numBlocks)
+            var backedgeBlocks: [(backBlock: Int, headerBlock: Int)] = []
+            for b in 0..<numBlocks {
+                let lastInsn = instructions[blockEndInsn[b] - 1]
+                let op = lastInsn.opcode
+                if op == .loop, let back = lastInsn.operands.first?.word {
+                    let headerWord = lastInsn.start + Int(back)
+                    if let hdr = blockByWord[headerWord] {
+                        preds[hdr].append(b)
+                        backedgeBlocks.append((backBlock: b, headerBlock: hdr))
+                    }
+                    if lastInsn.end < code.wordCount, let fall = blockByWord[lastInsn.end] {
+                        preds[fall].append(b)
+                    }
+                } else if let targets = code.targets(of: lastInsn), !targets.isEmpty {
+                    for target in targets {
+                        if let tBlk = blockByWord[target] {
+                            preds[tBlk].append(b)
+                        }
+                    }
+                    if op.format.continues, lastInsn.end < code.wordCount,
+                        let fall = blockByWord[lastInsn.end]
+                    {
+                        preds[fall].append(b)
+                    }
+                } else if op.format.continues, lastInsn.end < code.wordCount,
+                    let fall = blockByWord[lastInsn.end]
+                {
+                    preds[fall].append(b)
+                }
+            }
+
+            // Merge natural loops sharing a header block and compute exact `blockLoopDepth`.
+            var loopBodiesByHeader: [Int: Set<Int>] = [:]
+            for edge in backedgeBlocks {
+                var body = loopBodiesByHeader[edge.headerBlock] ?? Set<Int>([edge.headerBlock])
+                if !body.contains(edge.backBlock) {
+                    var stack = [edge.backBlock]
+                    body.insert(edge.backBlock)
+                    while let cur = stack.popLast() {
+                        for p in preds[cur] where !body.contains(p) {
+                            body.insert(p)
+                            stack.append(p)
+                        }
+                    }
+                }
+                loopBodiesByHeader[edge.headerBlock] = body
+            }
+            guard !loopBodiesByHeader.isEmpty else { return .eligible }
+
+            // Compute loop depths (number of natural loops containing each header/block).
+            var blockLoopDepth = [Int](repeating: 0, count: numBlocks)
+            for body in loopBodiesByHeader.values {
+                for b in body {
+                    blockLoopDepth[b] += 1
+                }
+            }
+
+            // Check whether `code.constants` has any single-character string constant (used to
+            // allow single-char string comparisons like `c >= "0"` that fold in Pass 2).
+            var hasSingleCharStringConst: Bool? = nil
+            func codeHasSingleCharStringConst() -> Bool {
+                if let cached = hasSingleCharStringConst { return cached }
+                for i in 0..<code.constantCount {
+                    if case .string(let s) = code.constants[i], s.text.utf16.count == 1 {
+                        hasSingleCharStringConst = true
+                        return true
+                    }
+                }
+                hasSingleCharStringConst = false
+                return false
+            }
+
+            // Scan every block with `loopDepth > 0` for permanently disqualifying feedback/opcodes.
+            var blockBlocked = [Bool](repeating: false, count: numBlocks)
+            var blockOwnBlocked = [Int](repeating: 0, count: numBlocks)
+            var blockHasTypedArray = [Bool](repeating: false, count: numBlocks)
+
+            for b in 0..<numBlocks where blockLoopDepth[b] > 0 {
+                var ownBlocked = 0
+                for idx in blockStartInsn[b]..<blockEndInsn[b] {
+                    let insn = instructions[idx]
+                    let w = insn.start
+                    switch insn.opcode {
+                    case .add, .subtract, .multiply, .divide, .remainder, .power,
+                        .bitwiseAnd, .bitwiseOr, .bitwiseXor, .leftShift, .rightShift,
+                        .unsignedRightShift, .negate, .bitwiseNot,
+                        .addNumber, .subtractNumber, .multiplyNumber, .divideNumber,
+                        .remainderNumber, .bitwiseAndNumber, .bitwiseOrNumber, .bitwiseXorNumber,
+                        .leftShiftNumber, .rightShiftNumber, .unsignedRightShiftNumber,
+                        .increment, .decrement:
+                        let mask: IRTypeMask = feedback.observedTypes(at: w)
+                        if !mask.isEmpty && !mask.isOnlyNumber {
+                            return .rejectPermanent
+                        }
+                    case .toNumber, .toNumeric:
+                        let mask: IRTypeMask = feedback.observedTypes(at: w)
+                        if !mask.isEmpty && !mask.isOnlyNumber && !mask.isOnlyString {
+                            return .rejectPermanent
+                        }
+                    case .less, .greater, .lessOrEqual, .greaterOrEqual,
+                        .jumpIfLess, .jumpIfNotLess, .jumpIfGreater, .jumpIfNotGreater,
+                        .jumpIfLessOrEqual, .jumpIfNotLessOrEqual,
+                        .jumpIfGreaterOrEqual, .jumpIfNotGreaterOrEqual,
+                        .jumpIfLessNumber, .jumpIfNotLessNumber,
+                        .jumpIfGreaterNumber, .jumpIfNotGreaterNumber,
+                        .jumpIfLessOrEqualNumber, .jumpIfNotLessOrEqualNumber,
+                        .jumpIfGreaterOrEqualNumber, .jumpIfNotGreaterOrEqualNumber:
+                        let mask: IRTypeMask = feedback.observedTypes(at: w)
+                        if !mask.isEmpty && !mask.isOnlyNumber {
+                            if !(mask.isOnlyString && codeHasSingleCharStringConst()) {
+                                return .rejectPermanent
+                            }
+                        }
+                    case .beginClass, .finishClass, .classKey:
+                        return .rejectPermanent
+                    case .call, .callMethod:
+                        // `jsJITCallSlow` marks direct native calls as megamorphic before
+                        // `profileTier2Burst` populates `nativeDirectSites`/`forwardingCallSites`;
+                        // only treat call-site observations as permanent blocks after >= 1 sample.
+                        let isMethod = insn.opcode == .callMethod
+                        if feedback.profileSamples > 0,
+                            feedback.hasAnyCalleeObservation(at: w),
+                            feedback.monomorphicCallee(at: w) == nil,
+                            feedback.monomorphicNativeDirect(at: w) == nil,
+                            !(isMethod && feedback.monomorphicMathIntrinsic(at: w) != nil),
+                            !(isMethod && feedback.isForwardingCall(at: w)),
+                            feedback.monomorphicBoundCallee(at: w) == nil
+                        {
+                            blockBlocked[b] = true
+                            ownBlocked += 1
+                        }
+                    case .callNamed:
+                        if feedback.profileSamples > 0,
+                            feedback.hasAnyCalleeObservation(at: w),
+                            !isKnownFastCallNamed(insn, in: code, feedback: feedback)
+                        {
+                            blockBlocked[b] = true
+                            ownBlocked += 1
+                        }
+                    case .deleteMember, .deleteVariable, .dispose, .getDisposer,
+                        .newRegExp, .defineComputedProperty:
+                        blockBlocked[b] = true
+                        ownBlocked += 1
+                    case .getElement, .setElement:
+                        if feedback.observedElementKind(at: w) == .typedArray {
+                            blockHasTypedArray[b] = true
+                        }
+                    default:
+                        break
+                    }
+                }
+                blockOwnBlocked[b] = ownBlocked
+            }
+
+            var maxPotentiallyCleanDepth = 0
+            var hasTypedArrayLoop = false
+            var ownBlockedByDepth: [Int: Int] = [:]
+            for (hdr, body) in loopBodiesByHeader {
+                let depth = blockLoopDepth[hdr]
+                var isBlocked = false
+                var hasTyped = false
+                for b in body {
+                    if blockBlocked[b] { isBlocked = true }
+                    if blockHasTypedArray[b] { hasTyped = true }
+                    if blockLoopDepth[b] == depth {
+                        ownBlockedByDepth[depth, default: 0] += blockOwnBlocked[b]
+                    }
+                }
+                if !isBlocked {
+                    maxPotentiallyCleanDepth = max(maxPotentiallyCleanDepth, depth)
+                    if hasTyped { hasTypedArrayLoop = true }
+                }
+            }
+            guard maxPotentiallyCleanDepth > 0 else { return .rejectPermanent }
+            var outerBlocked = 0
+            for (d, c) in ownBlockedByDepth where d < maxPotentiallyCleanDepth {
+                outerBlocked += c
+            }
+            if outerBlocked > 4 && !hasTypedArrayLoop { return .rejectPermanent }
+            return .eligible
         }
 
         /// Fast pre-inlining filter run before `inlineSpeculative` so functions whose loops are
@@ -283,6 +686,15 @@
             var rootDirtyCalls = 0
             var rootSelfRecursiveCalls = 0
             var rootHasStringHelper = false
+            var hasTemplateObject = false
+            for blk in fn.blocks where !hasTemplateObject {
+                for inst in blk.instructions {
+                    if case .loadTemplateObject = inst.op {
+                        hasTemplateObject = true
+                        break
+                    }
+                }
+            }
 
             for block in fn.blocks {
                 var fallbacks = 0
@@ -315,8 +727,11 @@
                     case .stringLength, .loadStringNarrowBytes:
                         rootHasStringHelper = true
                     case .callGeneric(_, _, _, let isMethod, _, _, _, _, let deoptID):
-                        // Inlined calls may reside in dead branches eliminated by Pass 2 constant folding.
-                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { break }
+                        // Surviving calls inside an inlined callee (after post-inline constant
+                        // branch folding) cannot be lowered by Tier-2 codegen.
+                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 {
+                            return false
+                        }
                         let isDeadOptionalBranch: Bool =
                             if block.loopDepth > 0, !block.isLoopHeader, isMethod,
                                 fn.inlinedCallCount > 0,
@@ -336,6 +751,8 @@
                         if depth > 0 {
                             if callee === rootCode && depth == 1 && fn.loops.isEmpty {
                                 rootSelfRecursiveCalls += 1
+                            } else {
+                                return false
                             }
                         } else if block.loopDepth > 0 {
                             calls += 1
@@ -344,9 +761,16 @@
                             rootSelfRecursiveCalls += 1
                         }
                     case .runtimeFallback(let w, _, let deoptID):
-                        // Inlined property/element fallbacks can be eliminated by scalar replacement
-                        // in Pass 2; only inspect root-level fallbacks here.
-                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { break }
+                        let snap = fn.deoptSnapshots[deoptID]
+                        if snap.inlineDepth > 0 {
+                            if !hasTemplateObject { return false }
+                            if let op = snap.calleeCode.instruction(at: w)?.opcode,
+                                op != .getLength && op != .getElement && op != .getNamed
+                            {
+                                return false
+                            }
+                            break
+                        }
                         guard let bcInsn = rootCode.instruction(at: w) else { return false }
                         if let targets = rootCode.targets(of: bcInsn), !targets.isEmpty {
                             return false
@@ -376,9 +800,13 @@
                             .setSuper, .bindThis, .bindOuterThis,
                             .postIncrement, .postDecrement:
                             return false
-                        case .getVariable, .getCallVariable, .copyScope, .newFunction,
-                            .getLength, .getElement:
+                        case .getVariable, .getCallVariable, .copyScope, .newFunction:
                             break
+                        case .getLength, .getElement:
+                            if !hasTemplateObject && fn.inlinedCallCount == 0 {
+                                fallbacks += 1
+                                rootDirtyFallbacks += 1
+                            }
                         default:
                             // When no calls were inlined, root fallbacks cannot be dead-branch
                             // folded away by constant arguments and will survive to `isEligible`.
@@ -476,6 +904,150 @@
                 outerDirtyOps += count
             }
             if outerDirtyOps > 4 && !hasTypedArrayLoop { return false }
+            return true
+        }
+
+        /// Fast post-specialization filter run after Pass 2 (`specializeTypesAndPeephole`) and
+        /// early scalar replacement, BEFORE Pass 3 (GVN), Pass 4 (LICM + loop-carried slot
+        /// promotion), and Pass 5. Bails out early when surviving inlined calls/fallbacks or dirty
+        /// loops already guarantee `isEligible` will reject the function.
+        static func isPotentiallyEligibleAfterSpecialize(_ fn: IRFunction) -> Bool {
+            guard !fn.blocks.isEmpty else { return false }
+            let totalInsts = fn.blocks.reduce(0) { $0 + $1.instructions.count }
+            guard totalInsts > 0 && totalInsts <= 5_000 else { return false }
+            let rootCode = fn.rootCode
+
+            var blockSlowFallbacks: [Int: Int] = [:]
+            var blockGenericCalls: [Int: Int] = [:]
+            var blockHasTypedArray = Set<Int>()
+            var rootSlowFallbacks = 0
+            var rootGenericCalls = 0
+            var rootSelfRecursiveCalls = 0
+            var hasInlinedSelfCall = false
+            var rootHasStringHelper = false
+
+            for block in fn.blocks {
+                var slowFallbacks = 0
+                var genericCalls = 0
+                for inst in block.instructions {
+                    switch inst.op {
+                    case .storeOwnSlot(_, _, _, let newShapeID):
+                        if newShapeID != nil { return false }
+                    case .constructSpeculative, .callSpreadDirect, .osrEntry:
+                        return false
+                    case .appendSubstitution(_, _, _, _, let deoptID):
+                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { return false }
+                        slowFallbacks += 1
+                        rootSlowFallbacks += 1
+                    case .callGeneric(_, _, _, let isMethod, _, _, _, _, let deoptID):
+                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { return false }
+                        let isDeadOptionalBranch: Bool =
+                            if block.loopDepth > 0, !block.isLoopHeader, isMethod,
+                                fn.inlinedCallCount > 0,
+                                let fb = rootCode.tier2Feedback
+                            {
+                                !fb.hasAnyCalleeObservation(at: inst.bytecodeWord)
+                                    && fb.observedTypes(at: inst.bytecodeWord).isEmpty
+                            } else {
+                                false
+                            }
+                        if !isDeadOptionalBranch {
+                            genericCalls += 1
+                            rootGenericCalls += 1
+                        }
+                    case .runtimeFallback(let w, _, let deoptID):
+                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { return false }
+                        guard let bcInsn = rootCode.instruction(at: w) else { return false }
+                        if let targets = rootCode.targets(of: bcInsn), !targets.isEmpty {
+                            return false
+                        }
+                        if bcInsn.opcode != .getVariable && bcInsn.opcode != .getCallVariable
+                            && bcInsn.opcode != .copyScope && bcInsn.opcode != .newFunction
+                        {
+                            slowFallbacks += 1
+                            rootSlowFallbacks += 1
+                        }
+                    case .callDirect(let callee, _, _, _, _, _, let deoptID):
+                        let depth = fn.deoptSnapshots[deoptID].inlineDepth
+                        if depth > 0 {
+                            if callee === rootCode && depth == 1 && fn.loops.isEmpty {
+                                hasInlinedSelfCall = true
+                                rootSelfRecursiveCalls += 1
+                            } else {
+                                return false
+                            }
+                        } else if callee === rootCode {
+                            rootSelfRecursiveCalls += 1
+                            if block.loopDepth > 0 {
+                                genericCalls += 1
+                                rootGenericCalls += 1
+                            }
+                        } else if block.loopDepth > 0 {
+                            genericCalls += 1
+                            rootGenericCalls += 1
+                        }
+                    case .loadTypedElem, .storeTypedElem:
+                        blockHasTypedArray.insert(block.id)
+                    case .stringLength, .loadStringNarrowBytes:
+                        rootHasStringHelper = true
+                    default:
+                        break
+                    }
+                }
+                blockSlowFallbacks[block.id] = slowFallbacks
+                blockGenericCalls[block.id] = genericCalls
+            }
+
+            if fn.loops.isEmpty {
+                if hasInlinedSelfCall {
+                    return rootSlowFallbacks == 0 && rootGenericCalls == 0 && !rootHasStringHelper
+                        && isFastSelfRecursiveEligible(fn)
+                }
+                return (fn.inlinedCallCount >= 2 || rootSelfRecursiveCalls >= 1)
+                    && rootSlowFallbacks == 0 && rootGenericCalls == 0
+                    && !rootHasStringHelper
+            }
+
+            var maxCleanLoopDepth = 0
+            var maxDirtyFallbackDepth = 0
+            var maxDirtyCallDepth = 0
+            var hasCleanTypedArrayLoop = false
+            var ownDirtyByDepth: [Int: Int] = [:]
+
+            for loop in fn.loops {
+                var loopFallbacks = 0
+                var loopGenericCalls = 0
+                var loopHasTypedArray = false
+                for bID in loop.bodyBlockIDs {
+                    loopFallbacks += blockSlowFallbacks[bID] ?? 0
+                    loopGenericCalls += blockGenericCalls[bID] ?? 0
+                    if blockHasTypedArray.contains(bID) { loopHasTypedArray = true }
+                }
+                if loopFallbacks == 0 && loopGenericCalls == 0 {
+                    maxCleanLoopDepth = max(maxCleanLoopDepth, loop.depth)
+                    if loopHasTypedArray { hasCleanTypedArrayLoop = true }
+                }
+                var ownFallbacks = 0
+                var ownCalls = 0
+                for bID in loop.bodyBlockIDs {
+                    if let bIdx = fn.blockIndex(for: bID), fn.blocks[bIdx].loopDepth == loop.depth {
+                        ownFallbacks += blockSlowFallbacks[bID] ?? 0
+                        ownCalls += blockGenericCalls[bID] ?? 0
+                    }
+                }
+                if ownFallbacks > 0 { maxDirtyFallbackDepth = max(maxDirtyFallbackDepth, loop.depth) }
+                if ownCalls > 0 { maxDirtyCallDepth = max(maxDirtyCallDepth, loop.depth) }
+                ownDirtyByDepth[loop.depth, default: 0] += ownFallbacks + ownCalls
+            }
+
+            guard maxCleanLoopDepth > 0 else { return false }
+            if maxDirtyFallbackDepth >= maxCleanLoopDepth { return false }
+            if maxDirtyCallDepth >= maxCleanLoopDepth { return false }
+            var outerDirtyOps = 0
+            for (d, count) in ownDirtyByDepth where d < maxCleanLoopDepth {
+                outerDirtyOps += count
+            }
+            if outerDirtyOps > 4 && !hasCleanTypedArrayLoop { return false }
             return true
         }
 

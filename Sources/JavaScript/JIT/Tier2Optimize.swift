@@ -32,7 +32,8 @@ enum Tier2Optimizer {
         feedback: (any Tier2IRFeedback)? = nil,
         options: Options = Options(),
         preInlineBailout: ((IRFunction) -> Bool)? = nil,
-        earlyBailout: ((IRFunction) -> Bool)? = nil
+        earlyBailout: ((IRFunction) -> Bool)? = nil,
+        postSpecializeBailout: ((IRFunction) -> Bool)? = nil
     ) {
         if let preInlineBailout, preInlineBailout(fn) {
             return
@@ -44,6 +45,16 @@ enum Tier2Optimizer {
         // Scalar-replace non-escaping pure single-scope closure factories whose captured slots
         // are only accessed inside a pure region (e.g. `counter(step)` -> `() => (n += step)`).
         _ = scalarReplaceClosureFactories(&fn)
+
+        // Fold any constant-argument dead branches exposed by speculative inlining before
+        // running `earlyBailout`, so surviving inlined calls/fallbacks bail out before heavy
+        // type specialization, scalar replacement, GVN, and LICM.
+        if fn.inlinedCallCount > 0, earlyBailout != nil {
+            if boxUnboxAndConstantPeephole(&fn) {
+                _ = boxUnboxAndConstantPeephole(&fn)
+                Tier2IRBuilder.eliminateTrivialPhis(&fn)
+            }
+        }
 
         // Bail out early before running heavy optimization passes when uninlinable calls or
         // unavoidable fallbacks already disqualify the function from Tier-2 codegen.
@@ -78,6 +89,12 @@ enum Tier2Optimizer {
                 specializeTypesAndPeephole(&fn, feedback: feedback)
                 srProgress = true
             }
+        }
+
+        // Bail out before GVN, LICM, loop-carried slot promotion, and late passes when
+        // surviving inlined calls/fallbacks or dirty loops already disqualify Tier-2 codegen.
+        if let postSpecializeBailout, postSpecializeBailout(fn) {
+            return
         }
 
         // Pass 3: Dominator-Based GVN & Redundant Guard/Load Elimination
@@ -896,12 +913,14 @@ enum Tier2Optimizer {
         var madeProgress = true
         var calleeIRCache: [ObjectIdentifier: IRFunction?] = [:]
         var rootHasLocalClass = false
+        var rootHasTemplateObject = false
         do {
             var w = 0
             while w < fn.rootCode.wordCount, let insn = fn.rootCode.instruction(at: w) {
                 if insn.opcode == .beginClass {
                     rootHasLocalClass = true
-                    break
+                } else if insn.opcode == .templateObject {
+                    rootHasTemplateObject = true
                 }
                 w = insn.end
             }
@@ -1218,6 +1237,12 @@ enum Tier2Optimizer {
                                     if !built.loops.isEmpty,
                                         !Tier2Codegen.isPotentiallyEligibleBeforeInline(built)
                                     {
+                                        cachedIR = nil
+                                    } else if calleeHasUnavoidableInlinedDisqualifier(
+                                        built,
+                                        calleeFeedback: calleeFeedback,
+                                        rootHasTemplateObject: rootHasTemplateObject
+                                    ) {
                                         cachedIR = nil
                                     } else {
                                         cachedIR = built
@@ -1799,6 +1824,54 @@ enum Tier2Optimizer {
             w = insn.end
         }
         return true
+    }
+
+    /// Returns `true` when `calleeIR` is guaranteed to inject an uninlinable `callGeneric` or
+    /// uneliminable `runtimeFallback` into its caller (which `Tier2Codegen.isEligible` always
+    /// rejects at `inlineDepth > 0`). Checks only the callee's unconditional entry block (which
+    /// cannot be eliminated by constant-argument branch folding) plus any callee `callGeneric`
+    /// site already observed as megamorphic/non-inlinable at runtime.
+    private static func calleeHasUnavoidableInlinedDisqualifier(
+        _ calleeIR: IRFunction,
+        calleeFeedback: (any Tier2IRFeedback)?,
+        rootHasTemplateObject: Bool
+    ) -> Bool {
+        guard let entry = calleeIR.blocks.first else { return false }
+        let calleeCode = calleeIR.rootCode
+        for inst in entry.instructions {
+            switch inst.op {
+            case .callGeneric:
+                if calleeFeedback?.monomorphicCallee(at: inst.bytecodeWord) == nil {
+                    return true
+                }
+            case .runtimeFallback(let w, _, _):
+                if !rootHasTemplateObject {
+                    return true
+                }
+                if let op = calleeCode.instruction(at: w)?.opcode,
+                    op != .getLength && op != .getElement && op != .getNamed
+                {
+                    return true
+                }
+            case .appendSubstitution:
+                return true
+            default:
+                break
+            }
+        }
+        if let calleeT2 = calleeCode.tier2Feedback {
+            for blk in calleeIR.blocks {
+                for inst in blk.instructions {
+                    if case .callGeneric = inst.op,
+                        calleeT2.hasAnyCalleeObservation(at: inst.bytecodeWord),
+                        calleeT2.monomorphicCallee(at: inst.bytecodeWord) == nil
+                    {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private static func feedbackFor(

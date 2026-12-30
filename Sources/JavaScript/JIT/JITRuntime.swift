@@ -1230,12 +1230,23 @@ private func recordJITSlowCall(
             // (such as TypedArray element accesses) already accumulated exact Tier-2 feedback during
             // those fallback calls; immediately promote them to Tier-2 when eligible.
             if state.pointee.tier2Threshold != .max {
+                let baseTier2 = state.pointee.tier2Threshold
                 frame.pointee.code._withUnsafeGuaranteedRef { code in
                     if code.jitTier2Entry == nil,
-                        code.tier2Feedback != nil,
-                        Tier2Codegen.staticProfileInfo(code).loopCount <= 1
+                        let fb = code.tier2Feedback,
+                        !fb.tier2Disabled,
+                        Tier2Codegen.staticProfileInfo(code).loopCount == 1
                     {
-                        _ = vm.compileForTier2JIT(code)
+                        let effectiveTier2 = JSInterpreter.tier2Threshold(
+                            base: baseTier2,
+                            wordCount: code.wordCount
+                        )
+                        let tickThreshold = max(UInt32(1), effectiveTier2 >> 6)
+                        if fb.hasTypedArrayObservation || fb.hasMathIntrinsicObservation
+                            || code.jitFastTicks >= tickThreshold
+                        {
+                            _ = vm.compileForTier2JIT(code)
+                        }
                     }
                 }
             }
@@ -1857,7 +1868,11 @@ private func jsJITChargeLoop(
             code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
             code.tier2Feedback?.tier2Disabled != true
         else { return false }
-        let profileTick = max(UInt32(1), tier2Threshold >> 6)
+        let effectiveTier2 = JSInterpreter.tier2Threshold(
+            base: tier2Threshold,
+            wordCount: code.wordCount
+        )
+        let profileTick = max(UInt32(1), effectiveTier2 >> 6)
         guard next >= profileTick else { return false }
         let info = Tier2Codegen.staticProfileInfo(code)
         if !info.eligible {

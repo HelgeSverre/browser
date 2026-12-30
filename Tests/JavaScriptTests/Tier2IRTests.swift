@@ -1634,6 +1634,91 @@ struct Tier2IRTests {
             )
             defer { finCtx.invalidate() }
             #expect(!Tier2Codegen.mayBeEligible(finCode))
+
+            // Pre-IR filter keeps clean numeric loops eligible and rejects non-numeric loop
+            // arithmetic, non-dense for-of loops, and loop-free functions with observed
+            // megamorphic calls before IR construction.
+            #expect(Tier2Codegen.preIRCheck(code, feedback: fb) == .eligible)
+
+            let (strLoopCtx, _, strLoopCode) = try compileFunction(
+                """
+                function joinParts(n, s) {
+                    let out = "";
+                    for (let i = 0; i < n; i++) out = out + s;
+                    return out;
+                }
+                joinParts(4, "a");
+                """,
+                name: "joinParts"
+            )
+            defer { strLoopCtx.invalidate() }
+            let strFB = strLoopCode.ensureTier2Feedback()
+            var scanW = 0
+            while scanW < strLoopCode.wordCount, let insn = strLoopCode.instruction(at: scanW) {
+                if insn.opcode == .add {
+                    strFB.recordType(at: insn.start, mask: .string)
+                }
+                scanW = insn.end
+            }
+            #expect(Tier2Codegen.preIRCheck(strLoopCode, feedback: strFB) == .rejectPermanent)
+
+            let (iterCtx, _, iterCode) = try compileFunction(
+                """
+                function walkIterable(src) {
+                    let total = 0;
+                    for (const item of src) total += item;
+                    return total;
+                }
+                walkIterable([1, 2, 3]);
+                """,
+                name: "walkIterable"
+            )
+            defer { iterCtx.invalidate() }
+            let iterFB = iterCode.ensureTier2Feedback()
+            scanW = 0
+            while scanW < iterCode.wordCount, let insn = iterCode.instruction(at: scanW) {
+                if insn.opcode == .iteratorNext {
+                    iterFB.recordElementKind(at: insn.start, kind: .generic)
+                }
+                scanW = insn.end
+            }
+            #expect(Tier2Codegen.preIRCheck(iterCode, feedback: iterFB) == .rejectPermanent)
+
+            let (lfCtx, _, lfCode) = try compileFunction(
+                """
+                function dispatch(a, b, x) {
+                    return a(x) + b(x);
+                }
+                dispatch(v => v + 1, v => v + 2, 3);
+                """,
+                name: "dispatch"
+            )
+            defer { lfCtx.invalidate() }
+            let lfFB = lfCode.ensureTier2Feedback()
+            #expect(Tier2Codegen.preIRCheck(lfCode, feedback: lfFB) == .rejectTemporary)
+            scanW = 0
+            while scanW < lfCode.wordCount, let insn = lfCode.instruction(at: scanW) {
+                if insn.opcode == .call {
+                    lfFB.recordNonBytecodeCall(at: insn.start)
+                    break
+                }
+                scanW = insn.end
+            }
+            #expect(Tier2Codegen.preIRCheck(lfCode, feedback: lfFB) == .rejectPermanent)
+
+            // Loop-free arrow reading outer `this` is rejected statically in `mayBeEligible`.
+            let (outerCtx, _, outerCode) = try compileFunction(
+                """
+                function makeArrow() {
+                    return (x) => this.a(x) + this.b(x);
+                }
+                const arrow = makeArrow.call({ a: v => v, b: v => v });
+                arrow(1);
+                """,
+                name: "arrow"
+            )
+            defer { outerCtx.invalidate() }
+            #expect(!Tier2Codegen.mayBeEligible(outerCode))
         #endif
     }
 }
