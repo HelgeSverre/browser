@@ -1873,8 +1873,9 @@ enum ScriptWebRTC {
             guard !connection.isClosed else {
                 throw JSHostException("InvalidStateError", "RTCPeerConnection is closed")
             }
-            connection.rtpState.removeSender(sender)
-            if let events { connection.requestNegotiation(on: peerObject, events: events) }
+            if try connection.rtpState.removeSender(sender), let events {
+                connection.requestNegotiation(on: peerObject, events: events)
+            }
             return .undefined
         }
         interface.method("addTransceiver", length: 1) { [weak context, weak events] receiver, arguments in

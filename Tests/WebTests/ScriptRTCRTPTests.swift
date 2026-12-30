@@ -425,13 +425,47 @@ struct ScriptRTCRTPTests {
         let peer = ScriptRTCRtpPeerState()
         peer.addTransceiver(transceiver)
 
-        peer.removeSender(sender)
+        #expect(try !peer.removeSender(sender))
 
         #expect(peer.senders().count == 1)
         #expect(peer.receivers().count == 1)
         #expect(sender.trackObject == nil)
         #expect(transceiver.stopped == false)
         #expect(transceiver.direction == "sendrecv")
+    }
+
+    @Test func removingOneOfTwoVideoSendersOnlyStopsSendingOnItsOwnSection() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const pc = new RTCPeerConnection();
+                  const camera = pc.addTransceiver("video");
+                  const display = pc.addTransceiver("video", { direction: "sendonly" });
+                  await camera.sender.replaceTrack(display.receiver.track);
+                  await display.sender.replaceTrack(camera.receiver.track);
+                  const other = new RTCPeerConnection();
+                  other.removeTrack(camera.sender);
+                  pc.removeTrack(display.sender);
+                  const sections = (await pc.createOffer()).sdp.split("m=video");
+                  const keptCamera = camera.sender.track === display.receiver.track;
+                  pc.removeTrack(camera.sender);
+                  document.title = [
+                    keptCamera, sections[1].includes("a=sendrecv"),
+                    sections[2].includes("a=inactive"), display.sender.track === null,
+                    camera.direction === "recvonly", pc.getSenders().length === 2
+                  ].join(",");
+                  pc.close();
+                  other.close();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func transceiverDirectionRequiresValidLiveDirection() throws {

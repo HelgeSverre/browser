@@ -395,11 +395,21 @@ final class ScriptRTCRtpPeerState: JSReferenceHolder {
     func receivers() -> [ScriptRTCRtpReceiver] { transceivers.map(\.receiver) }
     func senders() -> [ScriptRTCRtpSender] { transceivers.map(\.sender) }
 
-    func removeSender(_ sender: ScriptRTCRtpSender) {
-        // `removeTrack()` keeps the sender and its transceiver observable. It
-        // only removes the associated track and stream ownership.
-        try? sender.replaceTrack(nil, kind: nil)
+    @discardableResult
+    func removeSender(_ sender: ScriptRTCRtpSender) throws -> Bool {
+        guard sender.peerState === self, sender.trackObject != nil,
+            let transceiver = sender.transceiver, !transceiver.stopped
+        else { return false }
+        // Unlike replaceTrack(null), removeTrack must stop advertising an
+        // outgoing track on this MID in the next offer.
+        switch transceiver.direction {
+        case "sendrecv": try transceiver.setDirection("recvonly", notifyPeer: false)
+        case "sendonly": try transceiver.setDirection("inactive", notifyPeer: false)
+        default: break
+        }
+        try sender.replaceTrack(nil, kind: nil)
         sender.setStreams([])
+        return true
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
