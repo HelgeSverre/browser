@@ -456,6 +456,14 @@ final class DocumentModules {
 
     func hostDefined(for options: ScriptFetchOptions) -> Int { map.hostDefined(for: options) }
 
+    func preparse(_ response: Response, identity: String) {
+        map.preparse(response, identity: identity)
+    }
+
+    func clearPreparsed() {
+        map.clearPreparsed()
+    }
+
     func registerImportMap(_ source: String, base: URLRecord) throws {
         try map.resolver.merge(map.context.parseJSON(source), base: base)
     }

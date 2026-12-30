@@ -128,6 +128,11 @@ final class CustomElements {
         }
     }
 
+    @inline(__always)
+    private static func mayBeCustomElement(_ node: Node) -> Bool {
+        node.isElement && node.namespace == .html && node.tag.utf8.contains(0x2D)
+    }
+
     private func define(_ arguments: [JSValue]) throws {
         guard arguments.count >= 2 else { throw JSError.type("Missing definition") }
         let key = try name(arguments)
@@ -162,7 +167,10 @@ final class CustomElements {
         definitions[key] = definition
         constructors[id] = definition
         bridge.hasCustomElementDefinitions = true
-        let matches = candidates([bridge.document]).filter { $0.tag == key }
+        var matches: [Node] = []
+        Node.forEachShadowIncluding([bridge.document]) { node in
+            if node.namespace == .html && node.tag == key { matches.append(node) }
+        }
         if let promise = pending.removeValue(forKey: key) {
             try context.resolve(promise, with: .object(constructor))
         }
@@ -316,10 +324,10 @@ final class CustomElements {
     }
 
     func create(_ node: Node) -> JSValue {
-        guard !definitions.isEmpty, node.namespace == .html, node.ownerDocument === bridge.document,
+        guard !definitions.isEmpty, Self.mayBeCustomElement(node), node.ownerDocument === bridge.document,
             let definition = definitions[node.tag]
         else {
-            return bridge.wrapNewNode(node)
+            return bridge.wrapNewElement(node)
         }
         do {
             let value = try context.construct(definition.constructor)
@@ -349,7 +357,7 @@ final class CustomElements {
     private func candidates(_ roots: [Node]) -> [Node] {
         var result: [Node] = []
         Node.forEachShadowIncluding(roots) { node in
-            if node.namespace == .html && definitions[node.tag] != nil { result.append(node) }
+            if Self.mayBeCustomElement(node) && definitions[node.tag] != nil { result.append(node) }
         }
         return result
     }
@@ -402,7 +410,9 @@ final class CustomElements {
     }
 
     func attributeChanged(_ name: QualifiedName, on node: Node, from old: DOMString?, to new: DOMString?) {
-        guard upgraded[ObjectIdentifier(node)]?.observed.contains(name.localName) == true else { return }
+        guard !upgraded.isEmpty, Self.mayBeCustomElement(node),
+            upgraded[ObjectIdentifier(node)]?.observed.contains(name.localName) == true
+        else { return }
         invoke(
             "attributeChangedCallback",
             on: node,
@@ -426,7 +436,9 @@ final class CustomElements {
         guard !upgraded.isEmpty else { return nil }
         let association = formAssociationReactions([node])
         guard node.root(composed: true) === bridge.document else { return association }
+        guard node.isElement || !node.children.isEmpty else { return association }
         let removed = candidates([node])
+        guard !removed.isEmpty else { return association }
         return {
             association?()
             for element in removed { self.invoke("disconnectedCallback", on: element) }
@@ -438,6 +450,7 @@ final class CustomElements {
         let association = formAssociationReactions([node])
         guard parent.root(composed: true) === bridge.document else { return association }
         let moved = candidates([node])
+        guard !moved.isEmpty else { return association }
         return {
             association?()
             for element in moved {
@@ -452,6 +465,36 @@ final class CustomElements {
         }
     }
 
+    /// Zero-allocation fast path for inserting a single detached non-fragment child.
+    func singleDetachedInsertionReactions(_ child: Node, into parent: Node) -> (() -> Void)? {
+        guard !definitions.isEmpty else { return nil }
+        if !child.isElement && child.children.isEmpty { return nil }
+        let hasLeafOnly = child.children.isEmpty && child.shadowRoot == nil
+        let isCustomLeaf = hasLeafOnly && Self.mayBeCustomElement(child) && definitions[child.tag] != nil
+        if hasLeafOnly && !isCustomLeaf && formAssociations.isEmpty { return nil }
+        let connected = parent.root(composed: true) === bridge.document
+        let association = formAssociations.isEmpty ? nil : formAssociationReactions([child])
+        if !connected { return association }
+        let added: [Node]
+        if hasLeafOnly {
+            added = isCustomLeaf ? [child] : []
+        } else {
+            added = candidates([child])
+        }
+        guard !added.isEmpty else { return association }
+        return {
+            association?()
+            var seen = Set<ObjectIdentifier>()
+            for element in added where seen.insert(ObjectIdentifier(element)).inserted {
+                if self.upgraded[ObjectIdentifier(element)] != nil {
+                    self.invoke("connectedCallback", on: element)
+                } else {
+                    self.upgrade(element)
+                }
+            }
+        }
+    }
+
     /// Capture fragment children before insertion. Failed insertions discard these reactions.
     func insertionReactions(_ children: [Node], into parent: Node, removing replaced: [Node]) -> (() -> Void)?
     {
@@ -460,9 +503,10 @@ final class CustomElements {
         let incoming = children.flatMap { $0.isDocumentFragment ? $0.children : [$0] }
         var removed = incoming.filter { $0.root(composed: true) === bridge.document }
         if connected { removed += replaced }
-        let disconnected = candidates(removed)
-        let added = connected ? candidates(incoming) : []
-        let association = formAssociationReactions(incoming + replaced)
+        let disconnected = removed.isEmpty ? [] : candidates(removed)
+        let added = connected && !incoming.isEmpty ? candidates(incoming) : []
+        let association = formAssociations.isEmpty ? nil : formAssociationReactions(incoming + replaced)
+        guard !disconnected.isEmpty || !added.isEmpty || association != nil else { return nil }
         return {
             association?()
             var seen = Set<ObjectIdentifier>()

@@ -449,7 +449,7 @@ extension ScriptBridge {
             && (parent.isInsideStyleElement || child.containsStyleSheetAffectingNode)
         let reactions =
             hasCustomElementDefinitions
-            ? customElements.insertionReactions([child], into: parent, removing: []) : nil
+            ? customElements.singleDetachedInsertionReactions(child, into: parent) : nil
         do {
             try parent.insertSingleDetachedChild(child, before: reference)
         } catch {

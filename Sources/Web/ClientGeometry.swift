@@ -437,6 +437,67 @@ final class ClientGeometry {
         return ObjectIdentifier(layout)
     }
 
+    /// Update a clean provisional script measurement in place when initial
+    /// document assets finish decoding, preserving its cascade and layout for
+    /// first presentation.
+    func refreshMeasurementImages(
+        _ images: [String: DecodedImage],
+        provider: @escaping LayoutEngine.ImageProvider
+    ) -> Bool {
+        guard layout == nil, let current = measurement, textChange == nil, !current.requiresPaintRebuild
+        else { return false }
+        if current.refreshImages(images, provider: provider) {
+            boxes = nil
+            cachedHitRegions = nil
+            resizeObservers?.invalidated = true
+        }
+        return !current.requiresPaintRebuild
+    }
+
+    /// Returns a clean provisional script measurement for presentation when it
+    /// matches `target` and requires no rebuild. Resolves an isolated style
+    /// candidate in place if possible.
+    func reusableMeasurement(for target: LayoutViewport) -> LayoutEngine? {
+        guard layout == nil, let viewport,
+            viewport.size == target.size,
+            viewport.scale == target.scale,
+            viewport.scrollbarStyle == target.scrollbarStyle
+        else { return nil }
+        if let measurement, textChange == nil, !measurement.requiresPaintRebuild {
+            return measurement
+        }
+        guard textChange == nil, presentedCandidate == nil, let candidate = measurementCandidate else {
+            return nil
+        }
+        measurementCandidate = nil
+        retainedBoxes = nil
+        retainedHitRegions = nil
+        retainedHitNodes = nil
+        let mutation = styleMutation
+        styleMutation = nil
+        switch mutation?.updateGeometry(in: candidate) ?? candidate.updateForGeometry() {
+        case .unchanged, .paintOnly, .repositionedOutOfFlow:
+            guard !candidate.requiresPaintRebuild else { return nil }
+            measurement = candidate
+            isFullyInvalidated = false
+            boxes = nil
+            cachedHitRegions = nil
+            if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+            return candidate
+        case .reflow:
+            guard !candidate.requiresPaintRebuild else { return nil }
+            measurement = candidate
+            isFullyInvalidated = false
+            boxes = nil
+            cachedHitRegions = nil
+            if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+            refreshScrollTimelines(in: candidate)
+            return candidate
+        case .rebuild:
+            return nil
+        }
+    }
+
     func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
         currentLayout(reader: "resizeBoxes")?.resizeBoxes(for: targets) ?? [:]
     }

@@ -48,8 +48,15 @@ final class ModuleMap {
     let resolver: ModuleResolver
     /// Receives each request that a policy stopped, with the address it stopped at.
     var didReject: ((Request, URL) -> Void)?
+    private struct PreparsedModule {
+        let base: URL
+        let data: Data
+        let record: JSModuleRecord
+    }
+
     private var failures: [JSModuleKey: Error] = [:]
     private var records: [JSModuleKey: JSModuleRecord] = [:]
+    private var preparsed: [String: PreparsedModule] = [:]
     private var referrers: [String: Referrer] = [:]
     private var dependencies: [String: [JSModuleRequest: JSModuleKey]] = [:]
     /// The distinct fetch options of classic scripts, indexed by [[HostDefined]].
@@ -58,6 +65,31 @@ final class ModuleMap {
     init(context: JSContext, resolver: ModuleResolver = ModuleResolver()) {
         self.context = context
         self.resolver = resolver
+    }
+
+    /// Speculatively parse a preloaded JavaScript module while blocking
+    /// stylesheets are still downloading. Static import specifiers are not
+    /// resolved until `register` runs, so later import maps still apply.
+    func preparse(_ response: Response, identity: String) {
+        let key = JSModuleKey(identity)
+        guard records[key] == nil, preparsed[identity] == nil, JSModuleType.javaScript.accepts(response)
+        else { return }
+        let source = ScriptBodyInit.decodeText(response.data)
+        let metadata = context.moduleMetadata(base: response.url, resolver: resolver)
+        if response.url.scheme == "blob" { metadata["url"] = .string(identity) }
+        guard
+            let record = try? context.parseModule(
+                source,
+                sourceName: identity,
+                sourceStart: nil,
+                importMeta: metadata
+            )
+        else { return }
+        preparsed[identity] = PreparsedModule(base: response.url, data: response.data, record: record)
+    }
+
+    func clearPreparsed() {
+        preparsed.removeAll(keepingCapacity: false)
     }
 
     func register(
@@ -77,6 +109,24 @@ final class ModuleMap {
             sourceStart: sourceStart,
             importMeta: metadata
         )
+        try register(
+            record: record,
+            identity: identity,
+            base: base,
+            credentials: credentials,
+            policy: policy,
+            options: options
+        )
+    }
+
+    private func register(
+        record: JSModuleRecord,
+        identity: String,
+        base: URL,
+        credentials: ScriptCredentials,
+        policy: ReferrerPolicy,
+        options: ScriptFetchOptions
+    ) throws {
         // Static imports resolve when the script is prepared. Linking and
         // graph traversal must use those same identities after later maps.
         var resolved: [JSModuleRequest: JSModuleKey] = [:]
@@ -111,6 +161,21 @@ final class ModuleMap {
         do {
             let response = try result.get()
             guard key.type.accepts(response) else { throw JSError.type("module MIME type mismatch") }
+            if key.type == .javaScript,
+                let cached = preparsed.removeValue(forKey: key.identity),
+                cached.base == response.url,
+                cached.data == response.data
+            {
+                try register(
+                    record: cached.record,
+                    identity: key.identity,
+                    base: response.url,
+                    credentials: request.referrer.credentials,
+                    policy: response.referrerPolicy ?? request.referrer.policy,
+                    options: request.referrer.options
+                )
+                return
+            }
             let source = ScriptBodyInit.decodeText(response.data)
             if key.type == .json {
                 records[key] = try context.parseJSONModule(source)
