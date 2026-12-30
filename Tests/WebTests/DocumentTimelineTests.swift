@@ -1,6 +1,7 @@
 import DOM
 import Foundation
 import Graphics
+import JavaScript
 import Layout
 import Networking
 import Synchronization
@@ -86,6 +87,59 @@ struct DocumentTimelineTests {
         #expect(!frame().sampled(at: later).needsFrame)
         box.parent?.attributes["style"] = nil
         #expect(opacities(frame(), at: later) == [0])
+    }
+
+    @Test(arguments: [false, true])
+    func geometryReadsPreserveClassTransitionsOnPositionedElements(inheritColor: Bool) async throws {
+        let session = BrowserSession()
+        let start = ContinuousClock.now
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                aside { position:absolute; width:80px; opacity:0; transition:opacity 1s linear }
+                aside::before { content:"label"; color:inherit }
+                aside.open { opacity:1 }
+                \(inheritColor ? "aside.open" : "aside") { color:green }
+                </style>
+                <section>first</section><aside>text</aside>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: size), now: { start })
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let layout = page.makeLayout(viewport: size)
+        _ = layout.paint(scroll: 0)
+        let width = try context.evaluate(
+            """
+            const target = document.querySelector('aside');
+            target.classList.add('open');
+            target.getBoundingClientRect().width
+            """
+        )
+        #expect(width.description == "80")
+        let geometry = try #require(page.clientGeometry)
+        #expect(geometry.hasPresentedLayout)
+        // A color change can retain geometry but needs new text commands for paint.
+        if !inheritColor { #expect(!layout.requiresPaintRebuild) }
+        let displayed = try #require(geometry.interactionLayout())
+        let half = start + .milliseconds(500)
+        #expect(opacities(displayed.displayList, at: half) == [0.5])
+        let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
+        #expect(opacities(fresh.displayList, at: half) == [0.5])
+        #expect(displayed.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+        func text(_ result: LayoutResult) -> [(String, Color, CGPoint)] {
+            result.displayList.sampled(at: half).list.commands.flatMap { command -> [DrawCommand] in
+                if case .group(_, _, let children) = command { return children }
+                return [command]
+            }.compactMap {
+                if case .text(let value, _, let color, let origin, _) = $0 { return (value, color, origin) }
+                return nil
+            }
+        }
+        let runs = text(displayed)
+        #expect(runs.contains { $0.0 == "label" && $0.1.y > $0.1.x })
+        #expect(runs.elementsEqual(text(fresh), by: ==))
     }
 
     @Test func opacityChangesStartFromTheLastPresentedStyleAndReverseInFlight() async throws {
