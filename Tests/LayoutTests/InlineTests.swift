@@ -2328,7 +2328,7 @@ struct InlineTests {
         // 1. initial-letter: 3 (drop cap: size=3, sink=3)
         let drop = renderDropCap(
             "<p>\(text)</p>",
-            css: baseCSS + " p::first-letter { initial-letter: 3; }"
+            css: baseCSS + " p::first-letter { initial-letter: 3; initial-letter: 0; }"
         )
         let dropCap = try #require(drop.first { $0.text == "A" })
         #expect(dropCap.size > 40)
@@ -2376,11 +2376,12 @@ struct InlineTests {
         #expect(abs(raiseCap.y - raiseLpha.y) < 0.5)
         #expect(abs((raiseLpha.y - dropLpha.y) - 32) < 0.5)
 
-        // 4. initial-letter: normal and invalid initial-letter: 0 are no-ops.
+        // A separate valid style keeps the first letter distinct even when
+        // the parser discards an invalid initial-letter declaration.
         for value in ["normal", "0", "-2", "2 invalid"] {
             let noop = renderDropCap(
                 "<p>\(text)</p>",
-                css: baseCSS + " p::first-letter { initial-letter: \(value); }"
+                css: baseCSS + " p::first-letter { color: green; initial-letter: \(value); }"
             )
             #expect(noop.allSatisfy { $0.size == 12 }, "\(value)")
             let a = try #require(noop.first { $0.text == "A" })
