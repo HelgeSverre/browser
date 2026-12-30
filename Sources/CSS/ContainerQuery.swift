@@ -77,7 +77,11 @@ package struct ContainerQuery: Sendable {
         requiresBlock = parsed.requiresBlock
     }
 
-    package func matches(in containers: [ContainerSnapshot], rootFontSize: Double = 16) -> Bool {
+    package func matches(
+        in containers: [ContainerSnapshot],
+        rootFontSize: Double = 16,
+        viewport: CGSize = CGSize(width: Double.nan, height: Double.nan)
+    ) -> Bool {
         let queriesSize = requiresInline || requiresBlock
         for (index, container) in containers.enumerated() {
             if let name, !container.names.contains(name) { continue }
@@ -90,15 +94,22 @@ package struct ContainerQuery: Sendable {
                     continue
                 }
             }
-            let parentCustomProperties =
-                index + 1 < containers.count ? containers[index + 1].customProperties : nil
+            // Relative units are evaluated on the selected container. Its own size
+            // cannot supply a query unit, and each axis can come from a different ancestor.
+            let ancestors = containers[(index + 1)...]
+            let lengths = CSSLength(
+                fontSize: container.fontSize,
+                viewport: viewport,
+                rootFontSize: rootFontSize,
+                containerWidth: queriesSize ? ancestors.first { $0.width != nil }?.width : nil,
+                containerHeight: queriesSize ? ancestors.first { $0.height != nil }?.height : nil
+            )
             return expression.evaluate(
                 width: container.width,
                 height: container.height,
-                fontSize: container.fontSize,
-                rootFontSize: rootFontSize,
+                lengths: lengths,
                 customProperties: container.customProperties,
-                parentCustomProperties: parentCustomProperties
+                parentCustomProperties: ancestors.first?.customProperties
             ).matches
         }
         return false
@@ -108,8 +119,8 @@ package struct ContainerQuery: Sendable {
 private struct ContainerLengthValue: Sendable {
     let raw: String
 
-    func resolve(fontSize: Double, rootFontSize: Double) -> Double? {
-        mediaLength(raw, fontSize: fontSize, rootFontSize: rootFontSize)
+    func resolve(_ lengths: CSSLength) -> Double? {
+        mediaLength(raw, lengths: lengths)
     }
 }
 
@@ -383,11 +394,21 @@ private indirect enum ContainerConditionExpression: Sendable {
     func evaluate(
         width: Double?,
         height: Double?,
-        fontSize: Double,
-        rootFontSize: Double,
+        lengths: CSSLength,
         customProperties: [String: String],
         parentCustomProperties: [String: String]? = nil
     ) -> MediaTruth {
+        let fontSize = lengths.fontSize
+        let rootFontSize = lengths.rootFontSize
+        func test(_ expression: Self) -> MediaTruth {
+            expression.evaluate(
+                width: width,
+                height: height,
+                lengths: lengths,
+                customProperties: customProperties,
+                parentCustomProperties: parentCustomProperties
+            )
+        }
         switch self {
         case .constant(let truth):
             return truth
@@ -451,12 +472,12 @@ private indirect enum ContainerConditionExpression: Sendable {
             if first == .unknown || second == .unknown { return .unknown }
             return first.and(second)
         case .width(let length, let comparison, let reversed):
-            guard let width, let target = length.resolve(fontSize: fontSize, rootFontSize: rootFontSize)
+            guard let width, let target = length.resolve(lengths)
             else { return .unknown }
             return (reversed ? comparison.matches(target, width) : comparison.matches(width, target))
                 ? .true : .false
         case .height(let length, let comparison, let reversed):
-            guard let height, let target = length.resolve(fontSize: fontSize, rootFontSize: rootFontSize)
+            guard let height, let target = length.resolve(lengths)
             else { return .unknown }
             return (reversed ? comparison.matches(target, height) : comparison.matches(height, target))
                 ? .true : .false
@@ -478,50 +499,11 @@ private indirect enum ContainerConditionExpression: Sendable {
             guard let width, let height else { return .unknown }
             return width > 0 && height > 0 ? .true : .false
         case .negated(let inner):
-            return inner.evaluate(
-                width: width,
-                height: height,
-                fontSize: fontSize,
-                rootFontSize: rootFontSize,
-                customProperties: customProperties,
-                parentCustomProperties: parentCustomProperties
-            ).negated()
+            return test(inner).negated()
         case .conjunction(let lhs, let rhs):
-            return lhs.evaluate(
-                width: width,
-                height: height,
-                fontSize: fontSize,
-                rootFontSize: rootFontSize,
-                customProperties: customProperties,
-                parentCustomProperties: parentCustomProperties
-            ).and(
-                rhs.evaluate(
-                    width: width,
-                    height: height,
-                    fontSize: fontSize,
-                    rootFontSize: rootFontSize,
-                    customProperties: customProperties,
-                    parentCustomProperties: parentCustomProperties
-                )
-            )
+            return test(lhs).and(test(rhs))
         case .disjunction(let lhs, let rhs):
-            return lhs.evaluate(
-                width: width,
-                height: height,
-                fontSize: fontSize,
-                rootFontSize: rootFontSize,
-                customProperties: customProperties,
-                parentCustomProperties: parentCustomProperties
-            ).or(
-                rhs.evaluate(
-                    width: width,
-                    height: height,
-                    fontSize: fontSize,
-                    rootFontSize: rootFontSize,
-                    customProperties: customProperties,
-                    parentCustomProperties: parentCustomProperties
-                )
-            )
+            return test(lhs).or(test(rhs))
         }
     }
 
@@ -968,7 +950,7 @@ private struct ContainerQueryParser {
     }
 
     private func containerLength(_ source: String) -> ContainerLengthValue? {
-        guard mediaLength(source) != nil else { return nil }
+        guard CSSLength.dependsOnViewport(source) || mediaLength(source) != nil else { return nil }
         return ContainerLengthValue(raw: source.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }

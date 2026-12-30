@@ -189,11 +189,8 @@ private enum MediaQueryLength: Sendable {
         switch self {
         case .pixels(let pixels): return pixels
         case .viewport(let source):
-            // min and max can return the known width when height is NaN.
-            if height == nil, ["vmin", "vmax", "cqmin", "cqmax"].contains(where: source.contains) {
-                return nil
-            }
-            return mediaLength(source, viewport: CGSize(width: width, height: height ?? .nan))
+            let lengths = CSSLength(fontSize: 16, viewport: CGSize(width: width, height: height ?? .nan))
+            return mediaLength(source, lengths: lengths)
         }
     }
 }
@@ -962,17 +959,10 @@ private func mediaConnectorEnd(in source: String, at index: String.Index) -> Str
 
 func mediaLength(
     _ source: String,
-    fontSize: Double = 16,
-    rootFontSize: Double = 16,
-    viewport: CGSize = CGSize(width: Double.nan, height: Double.nan)
+    lengths: CSSLength = CSSLength(fontSize: 16, viewport: CGSize(width: Double.nan, height: Double.nan))
 ) -> Double? {
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
-    let lengths = CSSLength(
-        fontSize: fontSize,
-        viewport: viewport,
-        rootFontSize: rootFontSize
-    )
     guard let value = CSSMathContext(lengths: lengths, percentageBasis: nil).evaluate(trimmed) else {
         return nil
     }

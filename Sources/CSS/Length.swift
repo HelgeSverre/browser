@@ -202,18 +202,24 @@ package struct CSSLength {
         case "vh", "svh", "lvh", "dvh", "vb", "svb", "lvb", "dvb":
             return .length(value * viewport.height / 100)
         case "vmin", "svmin", "lvmin", "dvmin":
+            guard viewport.width.isFinite, viewport.height.isFinite else { return nil }
             return .length(value * min(viewport.width, viewport.height) / 100)
         case "vmax", "svmax", "lvmax", "dvmax":
+            guard viewport.width.isFinite, viewport.height.isFinite else { return nil }
             return .length(value * max(viewport.width, viewport.height) / 100)
         case "cqw", "cqi":
             return .length(value * (containerWidth ?? viewport.width) / 100)
         case "cqh", "cqb":
             return .length(value * (containerHeight ?? viewport.height) / 100)
         case "cqmin":
+            guard (containerWidth ?? viewport.width).isFinite, (containerHeight ?? viewport.height).isFinite
+            else { return nil }
             return .length(
                 value * min(containerWidth ?? viewport.width, containerHeight ?? viewport.height) / 100
             )
         case "cqmax":
+            guard (containerWidth ?? viewport.width).isFinite, (containerHeight ?? viewport.height).isFinite
+            else { return nil }
             return .length(
                 value * max(containerWidth ?? viewport.width, containerHeight ?? viewport.height) / 100
             )
