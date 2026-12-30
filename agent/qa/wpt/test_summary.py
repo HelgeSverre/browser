@@ -2,9 +2,38 @@ import unittest
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock
 
-from run import inventory, prepare_output
+from run import http_servers, inventory, prepare_output
 from summary import metrics, reconcile
+
+
+class ServerTests(unittest.TestCase):
+    def test_ports_and_cleanup(self):
+        config = SimpleNamespace(
+            browser_host="127.0.0.1", paths={}, ports={"http": [8000, 8001]}
+        )
+        serve = Mock()
+        first, second = Mock(port=49300), Mock(port=49301)
+        serve.start_http_server.side_effect = [first, second]
+        with (
+            self.assertRaises(KeyboardInterrupt),
+            http_servers(serve, None, config, []) as endpoints,
+        ):
+            self.assertEqual(endpoints, ("http://127.0.0.1:49300/", 49301))
+            self.assertEqual(config.ports["http"], [49300, 49301])
+            raise KeyboardInterrupt
+        first.stop.assert_called_once()
+        second.stop.assert_called_once()
+
+    def test_alternate_bind_failure_stops_primary(self):
+        config = SimpleNamespace(browser_host="127.0.0.1", paths={}, ports={})
+        serve, first = Mock(), Mock(port=49300)
+        serve.start_http_server.side_effect = [first, OSError]
+        with self.assertRaises(OSError), http_servers(serve, None, config, []):
+            self.fail("unexpected successful bind")
+        first.stop.assert_called_once()
 
 
 class ScoreTests(unittest.TestCase):

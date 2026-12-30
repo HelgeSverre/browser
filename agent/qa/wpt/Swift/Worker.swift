@@ -6,12 +6,16 @@ import Rendering
 import WPTSupport
 import Web
 
-// The controller starts one loopback WPT server. Reject other destinations.
+// Allow only the controller's loopback origin and its optional second HTTP port.
 final class BlockExternal: URLProtocol, @unchecked Sendable {
     static let base = URL(string: CommandLine.arguments[1])!
+    static let alternatePort = ProcessInfo.processInfo.environment["BROWSER_WPT_ALTERNATE_PORT"]
+        .flatMap(UInt16.init).map(Int.init)
     override class func canInit(with request: URLRequest) -> Bool {
-        guard let url = request.url else { return true }
-        return url.host != base.host || url.port != base.port || url.scheme != base.scheme
+        guard let url = request.url, url.scheme == base.scheme, url.host == base.host else { return true }
+        if url.port == base.port { return false }
+        guard let alternatePort else { return true }
+        return url.port != alternatePort
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
