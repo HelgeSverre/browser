@@ -42,6 +42,7 @@ public struct StyleSheet: Sendable {
     private let keyframeRules: [KeyframesRule]
     private var keyframes: [String: KeyframesRule]
     private var registeredProperties: [String: PropertyRegistration]
+    package var hasRegisteredProperties: Bool { !registeredProperties.isEmpty }
     package private(set) var userActions: UserActionState = []
     var viewportWidth: Double
     var viewportHeight: Double?
@@ -2136,6 +2137,34 @@ public struct StyleSheet: Sendable {
             inheritedColor: parent["color"],
             treeCount: treeCount
         )
+    }
+
+    /// Local declarations stop an inherited sample even if their value happens
+    /// to equal the parent's base value. Explicit inherit works for properties
+    /// registered with inherits: false, too.
+    package func inheritedAnimatedVariables(
+        _ samples: [String: String],
+        for node: Node,
+        pseudoElement: String?,
+        containers: [ContainerSnapshot],
+        rootFontSize: Double
+    ) -> [String: String] {
+        let matched = match(node, pseudoElement: pseudoElement)
+        let sheet = matched.scope.flatMap { shadowSheets[$0] } ?? self
+        let candidates = sheet.cascadeCandidates(
+            for: matched,
+            containers: containers,
+            rootFontSize: rootFontSize
+        )
+        return samples.filter { name, _ in
+            let inherits = sheet.registeredProperties[name]?.inherits ?? true
+            guard let winner = candidates[name].flatMap(Candidate.winner) else { return inherits }
+            switch winner.declaration.wideKeyword {
+            case .inherit: return true
+            case .unset: return inherits
+            default: return false
+            }
+        }
     }
 
     /// A custom property can change after the base cascade was cached. Recompute its

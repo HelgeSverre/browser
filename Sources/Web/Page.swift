@@ -384,6 +384,7 @@ public final class Page {
         if !hasQueries, let cached = computedStyles[id] {
             return sampled(cached)
         }
+        let connected = node.root(composed: false) === document
         var usesContainers = hasQueries
         var inherited: ComputedStyle = [:]
         var hiddenRoot: Node?
@@ -466,7 +467,7 @@ public final class Page {
             for ancestor in node.flatTreeElementAncestors.reversed() {
                 parentStyle = inherited
                 // Reuse the base cascade of connected ancestors already read
-                // under these inputs. Animation overlays belong to the target.
+                // under these inputs. Apply animation samples after the base cascade.
                 if !hasQueries, let cached = computedStyles[.init(ancestor, pseudo: nil)] {
                     inherited = cached
                 } else {
@@ -492,6 +493,21 @@ public final class Page {
                         rootFontSize: rootFontSize,
                         containers: hasQueries ? containers : nil
                     )
+                    // A read on a child also establishes the before-change style
+                    // for transitions of registered properties on its ancestors.
+                    if ancestor !== node, connected, hiddenRoot == nil, inherited["display"] != "none",
+                        sheet.hasRegisteredProperties || inherited["animation-name"] != nil
+                    {
+                        timeline.updateStyle(
+                            for: ancestor,
+                            pseudo: nil,
+                            style: inherited,
+                            sheet: sheet,
+                            parentStyle: parentStyle,
+                            viewport: viewportSize
+                        )
+                        if !usesContainers { computedStyles[.init(ancestor, pseudo: nil)] = inherited }
+                    }
                 }
                 rootFontSize = rootFontSize ?? inherited["font-size"] ?? "16px"
                 if hiddenRoot == nil, inherited["display"] == "none",
@@ -509,7 +525,7 @@ public final class Page {
         }
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
-        if !usesContainers, node.root(composed: false) === document {
+        if !usesContainers, connected {
             computedStyles[id] = inherited
         }
         guard node.root(composed: true) === document else { return inherited }

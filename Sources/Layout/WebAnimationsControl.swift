@@ -252,7 +252,7 @@ extension DocumentTimeline {
         } else {
             if let stale = states[key] {
                 unregisterHandles(of: stale)
-                animatedTargets.remove(key)
+                removeAnimatedTarget(key)
             }
             state = State(node: node, pseudo: nil, baseStyle: [:], hasResolvedBaseStyle: false)
             states[key] = state
@@ -268,7 +268,7 @@ extension DocumentTimeline {
         )
         state.webAnimations.append(instance)
         handleIndex[instance.handle] = key
-        animatedTargets.insert(key)
+        updateAnimatedIndex(for: key, state: state)
         needsBoxSync = true
         recomputeStyleTick(at: time)
         recomputeLifecycleEventDeadline(at: time)
@@ -335,6 +335,7 @@ extension DocumentTimeline {
         guard let anim = state.webAnimations.first(where: { $0.handle == handle }) else { return false }
         let time = now()
         anim.rule = effect
+        updateAnimatedIndex(for: target, state: state)
         anim.scriptTimeline = scriptTimeline
         needsBoxSync = true
         recomputeStyleTick(at: time)
@@ -359,14 +360,14 @@ extension DocumentTimeline {
         } else {
             if let stale = states[newTarget] {
                 unregisterHandles(of: stale)
-                animatedTargets.remove(newTarget)
+                removeAnimatedTarget(newTarget)
             }
             newState = State(node: node, pseudo: nil, baseStyle: [:], hasResolvedBaseStyle: false)
             states[newTarget] = newState
         }
         newState.webAnimations.append(anim)
         handleIndex[handle] = newTarget
-        animatedTargets.insert(newTarget)
+        updateAnimatedIndex(for: newTarget, state: newState)
         let time = now()
         needsBoxSync = true
         recomputeStyleTick(at: time)
