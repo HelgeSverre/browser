@@ -395,7 +395,7 @@ final class EventInterfaces {
     }
 
     func dispatchHashChange(on receiver: JSObject, from old: URL, to new: URL) throws {
-        let event = DOMEvent(type: "hashchange", bubbles: true)
+        let event = DOMEvent(type: "hashchange")
         try dispatch(event, on: receiver, prototype: hashChangePrototype) { object in
             oldURL.slot[object] = .string(old.absoluteString)
             newURL.slot[object] = .string(new.absoluteString)
