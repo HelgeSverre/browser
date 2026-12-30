@@ -914,7 +914,7 @@ extension JSInterpreter {
         }
         installTypedArrayMethods(typedArrayPrototype)
 
-        constructor("DataView", 3, prototype: dataViewPrototype) {
+        constructor("DataView", 1, prototype: dataViewPrototype) {
             interpreter,
             _,
             arguments,
@@ -958,8 +958,8 @@ extension JSInterpreter {
             let getter = getter(dataViewPrototype, name) { interpreter, this, _, _ in
                 let view = try interpreter.dataView(of: this, operation: "DataView.prototype.\(name)")
                 if value == 0 { return .object(view.bufferObject) }
-                try view.requireInBounds()
-                return .number(Double(value == 1 ? view.byteOffset : view.byteLength))
+                if value == 1 { return .number(view.isOutOfBounds ? 0 : Double(view.byteOffset)) }
+                return .number(Double(view.byteLength))
             }
             dataViewPrototype.defineOwn(
                 name,

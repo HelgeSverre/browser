@@ -39,10 +39,17 @@ describe("resizable ArrayBuffer", () => {
         expect(() => fixed.fill(1)).toThrow(TypeError);
         buffer.resize(1);
         expect([tracking.length, tracking.byteOffset]).toEqual([0, 0]);
-        expect(() => data.byteLength).toThrow(TypeError);
+        expect([data.byteLength, data.byteOffset]).toEqual([0, 0]);
+        expect(() => data.setInt8(0, 1)).toThrow(TypeError);
         expect(() => data.getInt8(0)).toThrow(TypeError);
         buffer.resize(8);
         expect([tracking.length, fixed.length, fixed.byteOffset]).toEqual([3, 3, 2]);
+        expect([data.byteLength, data.byteOffset]).toEqual([4, 4]);
+        const fixedData = new DataView(buffer, 1, 2);
+        buffer.transfer();
+        expect([fixedData.byteLength, fixedData.byteOffset]).toEqual([0, 0]);
+        expect(fixedData.buffer).toBe(buffer);
+        expect(() => fixedData.getUint8(0)).toThrow(TypeError);
     });
 
     test("subarray keeps tracking, while iteration sees a resize", () => {
