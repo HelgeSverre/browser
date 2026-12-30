@@ -57,6 +57,7 @@ struct InlineFrameContext: Sendable {
 final class FrameNavigation {
     enum Source: Sendable {
         case network(URL)
+        case submittedData(URL, policy: ScriptPolicy?)
         case inline(
             String,
             base: URL,
@@ -171,7 +172,7 @@ final class FrameNavigation {
                 let isSrcdoc: Bool
                 let isBlank: Bool
                 switch source {
-                case .network:
+                case .network, .submittedData:
                     isSrcdoc = false
                     isBlank = false
                 case .inline(_, _, _, _, let blank):
@@ -252,6 +253,7 @@ final class FrameNavigation {
                 )
             }
             func load() async throws -> Prepared {
+                var context = context
                 let response: Response
                 let inheritedPolicy: ScriptPolicy?
                 let baseURL: URL?
@@ -273,6 +275,14 @@ final class FrameNavigation {
                             })
                     else { throw URLError(.cannotLoadFromNetwork) }
                     inheritedPolicy = nil
+                    baseURL = nil
+                case .submittedData(let url, let parentPolicy):
+                    let checks = policy.requestPolicy
+                    guard checks.allows(url) else { throw BrowserSessionError.policyRejected }
+                    response = try dataURLResponse(url)
+                    guard checks.allows(response) else { throw BrowserSessionError.policyRejected }
+                    context.sandboxedOrigin = true
+                    inheritedPolicy = parentPolicy?.inheritedByFrame(ancestors: context.ancestorURLs, at: url)
                     baseURL = nil
                 case .inline(let html, let base, let parentPolicy, let navigation, _):
                     response = Response(

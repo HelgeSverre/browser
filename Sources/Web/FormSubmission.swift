@@ -47,7 +47,9 @@ struct FormSubmission: Sendable {
             var address = URLRecord.parse(
                 action.isEmpty ? documentURL.absoluteString : action,
                 base: URLRecord.parse(baseURL.absoluteString)
-            ), ["http:", "https:"].contains(address.get(.protocol))
+            ),
+            ["http:", "https:"].contains(address.get(.protocol))
+                || (method == .get && address.get(.protocol) == "data:")
         else { return nil }
 
         let encoding = Self.encoding(for: form)

@@ -27,8 +27,11 @@ package struct FormNavigation: Sendable, Equatable {
         referrerPolicy = relations?.contains("noreferrer") == true ? .noReferrer : policy.referrerPolicy
     }
 
-    func allows(_ destination: URL) -> Bool {
-        destination.isNetworkNavigable && destination.user == nil && destination.password == nil
+    func allows(_ destination: URL, inFrame: Bool = false) -> Bool {
+        // A data URL is only a direct frame GET, never a redirect or a new top-level document.
+        let local = inFrame && post == nil && url.hasScheme(.data) && destination == url
+        return (destination.isNetworkNavigable || local) && destination.user == nil
+            && destination.password == nil
             && actions.allSatisfy { $0.allowsExternal(destination, documentURL: source) }
     }
 }
@@ -94,7 +97,6 @@ extension Page {
             )
         else { return }
         let request = FormNavigation(submission, from: self, form: form, policy: policy)
-        guard request.allows(request.url) else { return }
         let frame: Node?
         switch submission.target.asciiLowercased {
         case "", "_self": frame = nil
@@ -115,6 +117,7 @@ extension Page {
                 frame = destination
             }
         }
+        guard request.allows(request.url, inFrame: frame != nil) else { return }
         plannedSubmissions.removeAll { $0.form === form }
         plannedSubmissions.append(PlannedSubmission(form: form, frame: frame, request: request))
     }
