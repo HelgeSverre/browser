@@ -320,7 +320,7 @@ final class InlineContext {
     /// when none of them clones, even if the advances are zero.
     let clonedEdges: (start: Double, end: Double)?
 
-    init(_ box: Box, parent: InlineContext?, isContainingBlock: Bool = false) {
+    init(_ box: Box, parent: InlineContext?, isContainingBlock: Bool = false, hasRubyChild: Bool = false) {
         self.box = box
         self.parent = parent
         self.isContainingBlock = isContainingBlock
@@ -328,8 +328,10 @@ final class InlineContext {
             x: (parent?.offset.x ?? 0) + box.inlineOffset.x,
             y: (parent?.offset.y ?? 0) + box.inlineOffset.y
         )
+        // Measure the inline itself when an annotation extends beyond its font edges.
+        // Unioning the annotation and base would give its parent two fragments.
         decorated =
-            isContainingBlock || box.padding.horizontal != 0 || box.padding.vertical != 0
+            isContainingBlock || hasRubyChild || box.padding.horizontal != 0 || box.padding.vertical != 0
             || box.margin.left != 0 || box.margin.right != 0
             || box.border.horizontal != 0 || box.border.vertical != 0 || box.hasBackground
             || box.hasBoxShadow

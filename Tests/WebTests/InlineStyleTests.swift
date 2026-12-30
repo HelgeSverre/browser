@@ -267,9 +267,11 @@ import Web
                   const rows = Array.from(document.querySelectorAll('p'), p => {
                     const label = p.querySelector('em').getBoundingClientRect();
                     const next = p.querySelector('i').getBoundingClientRect();
+                    const parent = p.querySelector('span');
                     const line = p.getBoundingClientRect();
                     return [label.left, label.top - line.top, label.width, label.height, next.left,
-                            line.height].map(Math.round);
+                            next.top - line.top, line.height, parent.getClientRects().length,
+                            parent.getBoundingClientRect().height].map(Math.round);
                   });
                   document.title = rows.join('|');
                 </script>
@@ -283,7 +285,9 @@ import Web
         )
         #expect(page.diagnostics.isEmpty)
         let expected =
-            display == "inline" ? "48,0,19,9,67,29|48,-1,10,9,58,28" : "39,19,19,9,0,68|39,19,10,9,0,68"
+            display == "inline"
+            ? "48,0,19,9,67,9,29,1,19|48,-1,10,9,58,8,28,1,19"
+            : "39,19,19,9,0,48,68,1,28|39,19,10,9,0,48,68,1,28"
         #expect(page.title == expected)
     }
 
