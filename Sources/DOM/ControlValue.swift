@@ -7,8 +7,10 @@ final class ControlValue {
     let raw: DOMString
     let dirty: Bool
     let userEdited: Bool
+    let numberDraft: DOMString?
 
-    init(raw: DOMString, dirty: Bool, userEdited: Bool = false) {
+    init(raw: DOMString, dirty: Bool, userEdited: Bool = false, numberDraft: DOMString? = nil) {
+        self.numberDraft = numberDraft
         self.raw = raw
         self.dirty = dirty
         self.userEdited = userEdited
@@ -88,6 +90,9 @@ extension Node {
     /// HTML §4.10.5.4. A value write leaves the default untouched in value mode.
     package var controlValue: String { domControlValue.text }
 
+    /// Keep incomplete numeric input visible to the editor while its form value is empty.
+    package var editingValue: DOMString { valueState?.numberDraft ?? domControlValue }
+
     package var domControlValue: DOMString {
         if tag == "textarea" {
             return (valueState?.raw ?? defaultControlValue).normalizingLineBreaks(multiline: true)
@@ -129,13 +134,24 @@ extension Node {
 
     /// A range replacement computes its own final selection, avoiding any
     /// observable move to the end between the old and new ranges.
+    /// Returns nil for rejected edits so callers preserve the current selection.
     @discardableResult
-    func writeControlText(_ value: DOMString, moveCursor: Bool, userEdited: Bool = false) -> Bool {
-        let old = domControlValue
+    func writeControlText(_ value: DOMString, moveCursor: Bool, userEdited: Bool = false) -> Bool? {
+        let old = editingValue
         let raw = tag == "textarea" ? value : sanitized(value, for: inputType)
+        var draft: DOMString?
+        if userEdited, tag == "input", inputType == "number", raw == "", value != "" {
+            // Accept an unfinished sign, fraction or exponent. Inserting unrelated
+            // text must not erase a previously valid number.
+            guard
+                value.text.wholeMatch(of: /-?(?:[0-9]*\.?|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)[eE][+-]?[0-9]*)/)
+                    != nil
+            else { return nil }
+            draft = value
+        }
         let wasUserEdited = valueState?.userEdited == true
-        valueState = ControlValue(raw: raw, dirty: true, userEdited: userEdited)
-        guard domControlValue != old else {
+        valueState = ControlValue(raw: raw, dirty: true, userEdited: userEdited, numberDraft: draft)
+        guard editingValue != old else {
             if wasUserEdited != userEdited { textControlChanged() }
             return false
         }

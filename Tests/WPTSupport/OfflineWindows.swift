@@ -249,7 +249,7 @@ package final class OfflineWindows {
             guard field.isConnected, !field.isDisabledFormControl else { return false }
             if arrowDown { return field.isDropDownSelect || field.isListBox }
             return field["readonly"] == nil
-                && (field.isTextEntryControl || (field.tag == "input" && field.inputType == "number"))
+                && field.isTextEntryControl
         }
         guard eligible() else {
             throw NotEditable()

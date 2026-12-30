@@ -202,7 +202,7 @@ final class TextEditing {
         }
         guard let selection = field.textSelection?.range, field["readonly"] == nil,
             let marked = field.markedTextRange, selection.clamped(to: marked) == selection,
-            composition.value == field.domControlValue
+            composition.value == field.editingValue
         else {
             finishComposition(in: field)
             return
@@ -232,7 +232,7 @@ final class TextEditing {
     ) throws {
         guard let selection = field.textSelection, field["readonly"] == nil else { return }
         let text = field.normalizedLineBreaks(in: string)
-        let value = field.domControlValue
+        let value = field.editingValue
         let range = replacement ?? field.markedTextRange ?? selection.range
         guard range.lowerBound >= 0, range.upperBound <= value.utf16Count else { return }
         if composition == nil {
@@ -247,7 +247,7 @@ final class TextEditing {
         }
         func canContinue() -> Bool {
             guard composition != nil, focused(), field.isTextEntryControl, field["readonly"] == nil,
-                field.domControlValue == value
+                field.editingValue == value
             else {
                 finishComposition(in: field)
                 return false
@@ -265,9 +265,13 @@ final class TextEditing {
         let details = InputEventDetails(data: text, inputType: "insertCompositionText", isComposing: true)
         try field.dispatchComposition(.update, data: text)
         guard canContinue(), try field.dispatchBeforeInput(details), canContinue() else { return }
-        field.replaceControlText(.unicode(text), in: range)
-        let start = min(range.lowerBound, field.domControlValue.utf16Count)
-        let end = min(start + count, field.domControlValue.utf16Count)
+        let previous = uncommittedValue ?? field.domControlValue
+        guard field.replaceControlText(.unicode(text), in: range) else {
+            finishComposition(in: field)
+            return
+        }
+        let start = min(range.lowerBound, field.editingValue.utf16Count)
+        let end = min(start + count, field.editingValue.utf16Count)
         field.markedTextRange = start..<end
         if let selected {
             let selection = selected.clamped(to: 0..<(end - start))
@@ -277,10 +281,10 @@ final class TextEditing {
                 userInitiated: true
             )
         }
-        composition = Composition(value: field.domControlValue, text: text)
+        composition = Composition(value: field.editingValue, text: text)
         granularity = .character
         revealCaret(in: field)
-        if uncommittedValue == nil { uncommittedValue = value }
+        uncommittedValue = previous
         field.userActionState.insert(.edited)
         try field.dispatchInput(details)
         if selected == nil || text.isEmpty || !focused() {
@@ -322,9 +326,9 @@ final class TextEditing {
             hit = offset..<offset
         } else if field.isPasswordField {
             // The mask is one uninterrupted run regardless of the underlying separators.
-            hit = 0..<field.domControlValue.utf16Count
+            hit = 0..<field.editingValue.utf16Count
         } else {
-            hit = granularity.range(containing: offset, in: field.controlValue)
+            hit = granularity.range(containing: offset, in: field.editingValue.text)
         }
         if !dragging {
             if mouse.modifiers.shiftKey {
@@ -3276,7 +3280,7 @@ final class TextEditing {
             return (true, [])
         case .copy, .cut:
             guard !range.isEmpty else { return (false, []) }
-            let value = field.controlValue as NSString
+            let value = field.editingValue.text as NSString
             let text = value.substring(with: NSRange(location: range.lowerBound, length: range.count))
             if case .cut = action { try apply(.cut, to: field, focused: focused) }
             return (true, [.string(type: "text/plain", value: text)])
@@ -3520,7 +3524,7 @@ final class TextEditing {
         guard try field.dispatchBeforeInput(details), focused(), field["readonly"] == nil,
             let selection = field.textSelection
         else { return false }
-        let value = field.domControlValue
+        let value = field.editingValue
         var range = explicitRange ?? selection.range
         guard range.lowerBound >= 0, range.upperBound <= value.utf16Count else { return false }
         var replacement: String
@@ -3550,10 +3554,11 @@ final class TextEditing {
             }
         }
         granularity = .character
-        field.replaceControlText(.unicode(replacement), in: range)
+        let previous = uncommittedValue ?? field.domControlValue
+        guard field.replaceControlText(.unicode(replacement), in: range) else { return false }
         revealCaret(in: field)
-        guard value != field.domControlValue else { return false }
-        if uncommittedValue == nil { uncommittedValue = value }
+        guard value != field.editingValue else { return false }
+        uncommittedValue = previous
         field.userActionState.insert(.edited)
         let applied =
             details.data == nil ? details : InputEventDetails(data: replacement, inputType: details.inputType)
@@ -3575,7 +3580,7 @@ final class TextEditing {
 
     private func destination(_ unit: HorizontalUnit, from offset: Int, in field: Node, backward: Bool) -> Int
     {
-        let value = field.controlValue
+        let value = field.editingValue.text
         switch unit {
         case .character:
             return TextGranularity.character.destination(from: offset, in: value, backward: backward)
@@ -3645,11 +3650,11 @@ final class TextEditing {
                 target = destination(unit, from: active, in: field, backward: backward)
             }
         case .document(let backward):
-            target = backward ? 0 : field.domControlValue.utf16Count
+            target = backward ? 0 : field.editingValue.utf16Count
         case .paragraph(let backward):
             target = TextGranularity.paragraph.destination(
                 from: active,
-                in: field.controlValue,
+                in: field.editingValue.text,
                 backward: backward
             )
         case .vertical(let step):
@@ -3687,6 +3692,7 @@ final class TextEditing {
 
 extension Node {
     fileprivate func availableLength(replacing range: Range<Int>) -> Int? {
+        guard tag != "input" || inputType != "number" else { return nil }
         guard let attribute = self["maxlength"], let limit = Int(attribute), limit >= 0 else { return nil }
         return limit - (domControlValue.utf16Count - range.count)
     }

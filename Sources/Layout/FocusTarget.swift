@@ -476,7 +476,7 @@ struct InteractionGeometry {
                     secure: node.isPasswordField,
                     selection: selection.range,
                     marked: node.markedTextRange,
-                    value: focused && !node.isPasswordField ? node.controlValue : nil,
+                    value: focused && !node.isPasswordField ? node.editingValue.text : nil,
                     lines: focused ? textLines : [],
                     origin: focused ? textOrigin : .zero
                 )
@@ -544,7 +544,7 @@ struct InteractionGeometry {
                     secure: node.isPasswordField,
                     selection: selection.range,
                     marked: node.markedTextRange,
-                    value: focused && !node.isPasswordField ? node.controlValue : nil,
+                    value: focused && !node.isPasswordField ? node.editingValue.text : nil,
                     lines: focused ? textLines : [],
                     origin: focused ? textOrigin : .zero
                 )

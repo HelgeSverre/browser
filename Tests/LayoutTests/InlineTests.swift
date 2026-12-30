@@ -713,6 +713,9 @@ struct InlineTests {
             <input id=week type=week>
             <input id=dt type=datetime-local>
             <input id=num type=number>
+            <input id=num-sized type=number style='width:90px'>
+            <input id=txt-sized type=text style='width:90px'>
+            <input id=num-border type=number style='width:90px;box-sizing:border-box'>
             <input id=big-date type=date style='font-size:24px'>
             <input id=sized-color type=color style='width:80px; height:40px'>
             <input id=inline-file type=file style='display:inline; width:140px'>
@@ -750,6 +753,9 @@ struct InlineTests {
         #expect(week.width > 110 && week.height >= 20)
         #expect(dt.width > 160 && dt.height >= 20)
         #expect(num.width > 100 && num.height >= 20)
+        let textSize = try frame("txt-sized").size
+        #expect(try frame("num-sized").size == textSize)
+        #expect(try frame("num-border").width == 90)
 
         #expect(bigDate.width > date.width && bigDate.height > date.height)
         #expect(inlineFile.width == 140 && inlineFile.height == file.height)

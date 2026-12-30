@@ -71,7 +71,6 @@ input:not(
         [type=week i],
         [type=time i],
         [type=datetime-local i],
-        [type=number i],
         [type=range i],
         [type=color i],
         [type=checkbox i],
@@ -94,11 +93,6 @@ textarea {
 
 ::placeholder {
     color: light-dark(#545454, #a0a0a0);
-}
-
-input[type=number i] {
-    color: FieldText;
-    background-color: Field;
 }
 
 input[type=date i],

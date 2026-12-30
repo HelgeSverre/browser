@@ -95,11 +95,12 @@ extension Node {
         case "hidden", "reset", "button", "submit", "image", "color", "range": break
         default:
             let value = domControlValue
+            if valueState?.numberDraft != nil { failures.insert(.badInput) }
             if value == "" {
                 if required && !isDisabledFormControl && self["readonly"] == nil {
                     failures.insert(.valueMissing)
                 }
-            } else if isTextEntryControl {
+            } else if type != "number" && isTextEntryControl {
                 failures.formUnion(textFailures(value, type: type))
             } else {
                 failures.formUnion(numericFailures(value.text, type: type))
