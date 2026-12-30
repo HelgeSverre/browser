@@ -60,45 +60,21 @@ extension CGRect {
 }
 
 private struct Capture: Decodable {
-    struct Snapshot: Decodable {
-        struct Document: Decodable {
-            struct Layout: Decodable {
-                let nodeIndex: [Int]
-                let bounds: [[Double]]
-            }
-            struct Nodes: Decodable { let attributes: [[Int]] }
-            let layout: Layout
-            let nodes: Nodes
-        }
-        let documents: [Document]
-        let strings: [String]
+    struct Probe: Decodable {
+        let key: String
+        let bounds: [Double]
     }
-    let snapshot: Snapshot
+    let clientRects: [Probe]
 }
 
 func chromeFrames(_ file: URL) throws -> Frames {
-    let snapshot = try JSONDecoder().decode(Capture.self, from: Data(contentsOf: file)).snapshot
-    guard let doc = snapshot.documents.first else { throw AtlasError("Missing Chrome document") }
-    guard let classIndex = snapshot.strings.firstIndex(of: "class") else {
-        throw AtlasError("Missing Chrome probes")
-    }
+    // CDP layout bounds can round transformed edges outwards. Match the DOM
+    // client rectangles that Snapshot reports, including fractional translations.
+    let probes = try JSONDecoder().decode(Capture.self, from: Data(contentsOf: file)).clientRects
     var result: Frames = [:]
-    guard doc.layout.nodeIndex.count == doc.layout.bounds.count else {
-        throw AtlasError("Incomplete Chrome layout")
-    }
-    for (index, bounds) in zip(doc.layout.nodeIndex, doc.layout.bounds) {
-        guard doc.nodes.attributes.indices.contains(index) else { throw AtlasError("Invalid Chrome node") }
-        let attributes = doc.nodes.attributes[index]
-        guard attributes.count.isMultiple(of: 2) else { throw AtlasError("Invalid Chrome attributes") }
-        for i in stride(from: 0, to: attributes.count, by: 2) where attributes[i] == classIndex {
-            guard snapshot.strings.indices.contains(attributes[i + 1]) else {
-                throw AtlasError("Invalid Chrome probe index")
-            }
-            let key = snapshot.strings[attributes[i + 1]]
-            guard let frame = CGRect(bounds: bounds), result.updateValue(frame, forKey: key) == nil else {
-                throw AtlasError("Invalid or duplicate Chrome probe \(key)")
-            }
-        }
+    for probe in probes {
+        guard let frame = CGRect(bounds: probe.bounds), result.updateValue(frame, forKey: probe.key) == nil
+        else { throw AtlasError("Invalid or duplicate Chrome probe \(probe.key)") }
     }
     return result
 }

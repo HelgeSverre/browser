@@ -12,6 +12,10 @@ struct ChromeCDPCapture {
         "classic-scrollbars",
         help: "Disable overlay scrollbars."
     )
+    private static let clientRectsOption = Flag(
+        "client-rects",
+        help: "Include DOM client rectangles for rendered elements with a class."
+    )
     private static let fixtureArgument = Argument<String>(
         "fixture",
         help: "Input HTML file to capture."
@@ -40,6 +44,7 @@ struct ChromeCDPCapture {
         parameters: [
             scaleOption,
             classicOption,
+            clientRectsOption,
             fixtureArgument,
             screenshotArgument,
             framesArgument,
@@ -68,6 +73,7 @@ struct ChromeCDPCapture {
         }
         let scale = parsed[scaleOption] ?? 1.0
         let classic = parsed[classicOption]
+        let clientRects = parsed[clientRectsOption]
         guard let fixturePath = parsed[fixtureArgument],
             let screenshotPath = parsed[screenshotArgument],
             let frameDumpPath = parsed[framesArgument]
@@ -107,6 +113,7 @@ struct ChromeCDPCapture {
                 width,
                 height,
                 classic: classic,
+                clientRects: clientRects,
                 client: client,
                 sessionID: sessionID
             )
@@ -120,6 +127,7 @@ struct ChromeCDPCapture {
         _ width: Int,
         _ height: Int,
         classic: Bool,
+        clientRects: Bool,
         client: ChromeDevToolsClient,
         sessionID: String
     ) async throws {
@@ -161,9 +169,18 @@ struct ChromeCDPCapture {
                         animation.currentTime = 1000;
                     }
                     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                    if (\(clientRects)) {
+                        return [...document.querySelectorAll('[class]')]
+                            .filter(node => node.getClientRects().length)
+                            .map(node => {
+                                const {x, y, width, height} = node.getBoundingClientRect();
+                                return {key: node.getAttribute('class'), bounds: [x, y, width, height]};
+                            });
+                    }
                 })()
                 """,
                 "awaitPromise": true,
+                "returnByValue": clientRects,
             ],
             sessionID: sessionID
         )
@@ -199,7 +216,7 @@ struct ChromeCDPCapture {
             withIntermediateDirectories: true
         )
         try png.write(to: screenshotURL, options: .atomic)
-        let dump: [String: Any] = [
+        var dump: [String: Any] = [
             "fixture": fixtureURL.lastPathComponent,
             "browserVersion": browserVersion,
             "viewport": [
@@ -210,6 +227,12 @@ struct ChromeCDPCapture {
             "metrics": metrics,
             "snapshot": snapshot,
         ]
+        if clientRects {
+            guard let result = ready["result"] as? [String: Any],
+                let frames = result["value"] as? [[String: Any]]
+            else { throw DevToolsError.malformedProtocolResponse }
+            dump["clientRects"] = frames
+        }
         let dumpData = try JSONSerialization.data(
             withJSONObject: dump,
             options: [.prettyPrinted, .sortedKeys]

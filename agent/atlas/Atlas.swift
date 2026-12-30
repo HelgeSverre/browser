@@ -75,7 +75,7 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
         if fm.fileExists(atPath: stamp.path) { try fm.removeItem(at: stamp) }
         _ = try run(
             out.appendingPathComponent("capture"),
-            [file.path, chrome.path, dump.path, String(width), String(height)]
+            [file.path, chrome.path, dump.path, String(width), String(height), "--client-rects"]
         )
         try key.write(to: stamp, atomically: true, encoding: .utf8)
     }
