@@ -264,7 +264,7 @@ package struct BitmapMip {
         filter(UnsafeRawPointer(base), sourceStride: sourceWidth, outputRows: height, into: destination)
     }
 
-    private func reduced(_ source: UnsafeBufferPointer<Pixel>) -> Data {
+    func reduced(_ source: UnsafeBufferPointer<Pixel>) -> Data {
         var data = Self.uninitializedData(byteCount: width * height * 4)
         data.withUnsafeMutableBytes { output in
             reduced(source, into: output.bindMemory(to: Pixel.self))
@@ -281,6 +281,9 @@ package struct BitmapMip {
     ) -> Bool {
         precondition(pixels.count == width * height)
         let curve = ImageToneCurve(image)
+        if curve == nil, PNGDecoder.seedMip(from: image, origin: origin, mip: self, into: pixels) {
+            return true
+        }
         if curve == nil,
             let raw = Self.rawRGBA8(for: image, origin: origin, width: sourceWidth, height: sourceHeight),
             seed(from: raw, into: pixels)
@@ -393,7 +396,7 @@ package struct BitmapMip {
         return true
     }
 
-    private func filter(
+    func filter(
         _ source: UnsafeRawPointer,
         sourceStride: Int,
         outputRows: Int,
