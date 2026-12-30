@@ -478,6 +478,7 @@ final class InlineFrameDocument {
         navigation = FrameNavigation(
             source: destinationSource,
             declaredSource: declared,
+            parentEncoding: WebTextEncoding.document(parent.document),
             timingClock: element.tag == "iframe" && destination == nil && !reload
                 ? parent.scripts?.performance.clock : nil,
             // Only the element's own data can turn into an image or its fallback content.

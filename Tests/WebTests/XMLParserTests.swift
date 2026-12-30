@@ -153,6 +153,30 @@ struct XMLParserTests {
         #expect(result == "passed")
     }
 
+    @Test(arguments: [true, false])
+    func xmlNavigationUsesTheByteOrderMarkAndRejectsMalformedUTF16(littleEndian: Bool) throws {
+        func parse(_ units: [UInt16], odd: Bool = false) throws -> Node {
+            var data = Data()
+            for unit in [0xFEFF] + units {
+                let low = UInt8(truncatingIfNeeded: unit)
+                let high = UInt8(unit >> 8)
+                data.append(contentsOf: littleEndian ? [low, high] : [high, low])
+            }
+            if odd { data.append(0) }
+            let response = Response(data: data, url: pageURL, status: 200, mimeType: "application/xml")
+            let document = try #require(NavigatedDocument.nonHTML(for: response))
+            #expect(document.documentCharset == (littleEndian ? "UTF-16LE" : "UTF-16BE"))
+            return document
+        }
+        let valid = Array("<item>ñ🌱</item>".utf16)
+        let root = try #require(parse(valid).children.first)
+        #expect(root.tag == "item")
+        #expect(root.textContent == "ñ🌱")
+        let malformed = Array("<item>".utf16) + [0xD801] + Array("</item>".utf16)
+        #expect(try parse(malformed).children.first?.tag == "parsererror")
+        #expect(try parse(valid, odd: true).children.first?.tag == "parsererror")
+    }
+
     @Test func xmlParserHandlesDeepNestingAndEntities() {
         let depth = 300
         let open = String(repeating: "<n>", count: depth)
