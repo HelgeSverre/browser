@@ -645,7 +645,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         if try remoteDTLSAssociationChanged(to: remote) {
             tlsID = try RTCDTLSTLSID(value: ScriptRTCSDP.randomTLSID())
         }
-        let answer = try RTCJSEPNegotiator.makeAnswer(to: remote, configuration: jsepConfiguration())
+        let answer = try RTCJSEPNegotiator.makeAnswer(
+            to: remote,
+            configuration: jsepConfiguration(answering: remote)
+        )
         let sdp = try RTCSDP.serialize(answer)
         updateNegotiatedTransceivers(from: answer, setsCurrentDirection: false)
         lastCreatedAnswer = sdp
@@ -903,7 +906,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
             updateNegotiatedTransceivers(
                 from: description,
-                setsCurrentDirection: type == "answer",
+                // Remote directions are relative to the other peer. The
+                // negotiated local direction is applied once both SDPs exist.
+                setsCurrentDirection: false,
                 context: context
             )
             ensureSCTPTransport(
@@ -1430,13 +1435,26 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         }
     }
 
-    private func jsepConfiguration() throws -> RTCJSEPConfiguration {
+    private func jsepConfiguration(answering offer: RTCSDPDocument? = nil) throws -> RTCJSEPConfiguration {
         guard let numericSessionID = UInt64(sessionID) else {
             throw JSHostException("OperationError", "Invalid WebRTC session identifier")
         }
         let fingerprint = try RTCDTLSFingerprint(value: fingerprint)
+        // SCTP shares the m-line index and MID namespace with RTP, but has no
+        // transceiver. Keep its negotiated position when new tracks are added.
+        let previous = offer ?? localDescription.flatMap { try? RTCSDP.parse($0.data.sdp) }
+        let sections = previous?.media ?? []
+        let data = sections.first { $0.kind == .application }
+        var reserved = Set(sections.compactMap(\.mid))
+        reserved.formUnion(rtpState.transceivers.compactMap(\.mid))
+        var next = 0
+        func allocateMID() -> String {
+            while !reserved.insert(String(next)).inserted { next += 1 }
+            defer { next += 1 }
+            return String(next)
+        }
         var media: [RTCJSEPMedia] = []
-        for (index, transceiver) in rtpState.transceivers.enumerated() {
+        for transceiver in rtpState.transceivers {
             let kind: RTCSDPMediaKind = transceiver.kind == "audio" ? .audio : .video
             let direction = RTCSDPDirection(rawValue: transceiver.direction) ?? .inactive
             let codecs = rtpCodecs(for: kind, preferences: transceiver.preferredCodecs)
@@ -1448,7 +1466,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             media.append(
                 RTCJSEPMedia(
                     kind: kind,
-                    mid: transceiver.mid ?? String(index),
+                    mid: transceiver.mid ?? allocateMID(),
                     direction: direction,
                     codecs: codecs,
                     streamIDs: streamIDs,
@@ -1458,7 +1476,15 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             )
         }
         if hasDataChannel {
-            media.append(.dataChannel(mid: String(media.count)))
+            media.append(.dataChannel(mid: data?.mid ?? allocateMID()))
+        }
+        if offer == nil, !sections.isEmpty {
+            var order: [String: Int] = [:]
+            for (index, section) in sections.enumerated() {
+                if let mid = section.mid { order[mid] = index }
+            }
+            // Stable sorting keeps newly created transceivers in creation order.
+            media.sort { (order[$0.mid] ?? sections.count) < (order[$1.mid] ?? sections.count) }
         }
         return RTCJSEPConfiguration(
             origin: RTCSDPOrigin(sessionID: numericSessionID, sessionVersion: sessionVersion),

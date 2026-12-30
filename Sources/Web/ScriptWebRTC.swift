@@ -1823,11 +1823,22 @@ enum ScriptWebRTC {
             guard let trackValue = arguments.first else { throw JSError.type("MediaStreamTrack is required") }
             let (track, mediaTrack) = try ScriptMediaTrack.require(trackValue)
             let streams = try arguments.dropFirst().map { try ScriptMediaStream.require($0).0 }
+            guard !connection.isClosed else {
+                throw JSHostException("InvalidStateError", "RTCPeerConnection is closed")
+            }
             if connection.rtpState.sender(for: track) != nil {
                 throw JSHostException(
                     "InvalidAccessError",
                     "Track is already associated with this peer connection"
                 )
+            }
+            if let sender = try connection.rtpState.reuseSender(
+                for: track,
+                kind: mediaTrack.kind.rawValue,
+                streams: streams
+            ) {
+                connection.requestNegotiation(on: peerObject, events: events)
+                return .object(sender)
             }
             let transceiver = try ScriptRTCRtpBindings.makeTransceiver(
                 kind: mediaTrack.kind.rawValue,
