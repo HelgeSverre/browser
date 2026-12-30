@@ -2553,6 +2553,50 @@ struct InlineTests {
         #expect(abs((base.origin.y - plainBase.origin.y) - 8) < 0.01)
         #expect(abs((overNext.origin.y - plainNext.origin.y) - 8) < 0.01)
 
+        // CSS display roles on neutral elements produce the same base and annotation metrics.
+        let explicit = render(
+            """
+            <p style="margin:0">Pre <span style="display:ruby">Base<span
+            style="display:ruby-text;font-size:50%;line-height:1">note</span></span> Post</p>
+            """,
+            style: baseCSS,
+            width: 300
+        )
+        #expect(explicit.runs.first { $0.text == "Base" }?.origin == base.origin)
+        #expect(explicit.runs.first { $0.text == "note" }?.origin == note.origin)
+        #expect(explicit.runs.first { $0.text.hasSuffix("Post") }?.origin == post.origin)
+
+        let document = HTMLParser.parse(
+            """
+            <!doctype html><body><span style="display:ruby">Base<span
+            style="display:ruby-text;font-size:50%;line-height:1">note</span></span></body>
+            """
+        )
+        let layout = LayoutEngine(
+            document,
+            css: "body { \(baseCSS) }",
+            viewport: CGSize(width: 300, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let boxes = layout.clientBoxes(scroll: 0)
+        let roles = document.descendants.filter { $0.tag == "span" }
+        let baseRect = try #require(boxes[ObjectIdentifier(roles[0])]?.rects.first)
+        let annotation = try #require(boxes[ObjectIdentifier(roles[1])]?.rects.first)
+        #expect(baseRect.width > 0 && annotation.width > 0)
+        #expect(annotation.midY < baseRect.minY)
+        #expect(abs(annotation.midX - baseRect.midX) < 0.1)
+
+        let overridden = render(
+            "<ruby style='display:inline'>Base<rt style='display:inline'>note</rt></ruby>",
+            style: baseCSS,
+            width: 300
+        )
+        let ordinary = try #require(overridden.runs.first { $0.text == "Base" })
+        let adjacent = try #require(overridden.runs.first { $0.text == "note" })
+        #expect(adjacent.origin.y == ordinary.origin.y)
+        #expect(adjacent.origin.x > ordinary.origin.x)
+
         // 2. <rp> fallback parentheses are hidden (never measured or painted).
         let withRP = render(
             "<p style='margin:0'><ruby>Base<rp>(</rp><rt>note</rt><rp>)</rp></ruby></p>",

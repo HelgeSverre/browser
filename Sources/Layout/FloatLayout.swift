@@ -330,8 +330,7 @@ extension Engine {
                 }
                 return
             }
-            if child.displayKind == .inline || child.displayKind.isInlinePrefixed || child.node.tag == "#text"
-            {
+            if child.displayKind.isInlineLevel || child.node.tag == "#text" {
                 inlineRun.append(.box(child, inlineContext))
                 hasInlineContent = true
                 return

@@ -29,7 +29,7 @@ extension Box {
 
     var isInlineContainer: Bool {
         displayKind == .inline && !outOfFlow && !isReplaced && !isTable && nativeControlSize == nil
-            && !hidesElementChildren && node.tag != "#text" && node.tag != "br" && node.tag != "ruby"
+            && !hidesElementChildren && node.tag != "#text" && node.tag != "br"
             && !usesTextControl
     }
 

@@ -6,6 +6,7 @@ import Graphics
 /// A single styled text run belonging to either a ruby base or annotation.
 struct RubyRun {
     let box: Box
+    let annotation: Box?
     let text: String
     let width: Double
 }
@@ -53,7 +54,7 @@ struct RubyPairLayout {
     var annotationTracks: [RubyAnnotationTrack] { overTracks + underTracks }
 }
 
-private enum RubyChildTag {
+private enum RubyChildRole {
     case rb
     case rbc
     case rt
@@ -62,11 +63,14 @@ private enum RubyChildTag {
     case text
     case other
 
-    init(_ tag: String) {
-        switch tag {
+    init(_ box: Box) {
+        if box.displayKind == .rubyText {
+            self = .rt
+            return
+        }
+        switch box.node.tag {
         case "rb": self = .rb
         case "rbc": self = .rbc
-        case "rt": self = .rt
         case "rtc": self = .rtc
         case "rp": self = .rp
         case "#text": self = .text
@@ -161,7 +165,7 @@ enum RubyLayout {
             var hasExplicitRT = false
             for child in rtc.children {
                 guard !child.displayKind.isNone else { continue }
-                if RubyChildTag(child.node.tag) == .rt {
+                if RubyChildRole(child) == .rt {
                     hasExplicitRT = true
                     break
                 }
@@ -181,7 +185,7 @@ enum RubyLayout {
             }
             for child in rtc.children {
                 guard !child.displayKind.isNone else { continue }
-                switch RubyChildTag(child.node.tag) {
+                switch RubyChildRole(child) {
                 case .rp:
                     continue
                 case .rt:
@@ -201,7 +205,7 @@ enum RubyLayout {
         func walkChildren(of container: Box) {
             for child in container.children {
                 guard !child.displayKind.isNone else { continue }
-                switch RubyChildTag(child.node.tag) {
+                switch RubyChildRole(child) {
                 case .rp:
                     continue
                 case .rb:
@@ -213,7 +217,7 @@ enum RubyLayout {
                     flushImplicitBase()
                     for rbChild in child.children {
                         guard !rbChild.displayKind.isNone else { continue }
-                        switch RubyChildTag(rbChild.node.tag) {
+                        switch RubyChildRole(rbChild) {
                         case .rp:
                             continue
                         case .rb:
@@ -273,7 +277,7 @@ enum RubyLayout {
         var stack = box.children
         while let current = stack.popLast() {
             guard !current.displayKind.isNone else { continue }
-            switch RubyChildTag(current.node.tag) {
+            switch RubyChildRole(current) {
             case .rb, .rbc, .rt, .rtc:
                 return true
             case .rp, .text:
@@ -290,7 +294,7 @@ enum RubyLayout {
         var stack: [Box] = [root]
         while let current = stack.popLast() {
             guard !current.displayKind.isNone else { continue }
-            let tag = RubyChildTag(current.node.tag)
+            let tag = RubyChildRole(current)
             guard tag != .rp else { continue }
             if tag == .text {
                 result.append(current)
@@ -304,7 +308,7 @@ enum RubyLayout {
     }
 
     private static func isCollapsibleWhitespaceOnly(_ box: Box) -> Bool {
-        guard RubyChildTag(box.node.tag) == .text else { return false }
+        guard RubyChildRole(box) == .text else { return false }
         let mode = box.whiteSpaceCollapseKind
         guard mode == .collapse || mode == .preserveBreaks else { return false }
         return box.node.data.allSatisfy(isASCIIWhitespace)
@@ -394,7 +398,12 @@ enum RubyLayout {
             case .parallel(let annotations):
                 maxParallelCount = max(maxParallelCount, annotations.count)
                 let measured = annotations.map { ann -> (runs: [RubyRun], width: Double, align: RubyAlign) in
-                    let runs = measureRuns(ann.boxes, width: availableWidth, engine: engine)
+                    let runs = measureRuns(
+                        ann.boxes,
+                        annotation: ann.element,
+                        width: availableWidth,
+                        engine: engine
+                    )
                     let w = runs.reduce(0.0) { $0 + $1.width }
                     let align = ann.element?.rubyAlignKind ?? level.container?.rubyAlignKind ?? rubyAlign
                     return (runs, w, align)
@@ -781,8 +790,12 @@ enum RubyLayout {
         return positioned
     }
 
-    private static func measureRuns(_ boxes: [Box], width availableWidth: Double, engine: Engine) -> [RubyRun]
-    {
+    private static func measureRuns(
+        _ boxes: [Box],
+        annotation: Box? = nil,
+        width availableWidth: Double,
+        engine: Engine
+    ) -> [RubyRun] {
         var prepared: [(box: Box, text: String, collapses: Bool)] = []
         prepared.reserveCapacity(boxes.count)
         for box in boxes {
@@ -819,7 +832,7 @@ enum RubyLayout {
         runs.reserveCapacity(prepared.count)
         for entry in prepared where !entry.text.isEmpty {
             let runWidth = engine.textWidth(entry.text, box: entry.box, spacing: entry.box.spacing)
-            runs.append(RubyRun(box: entry.box, text: entry.text, width: runWidth))
+            runs.append(RubyRun(box: entry.box, annotation: annotation, text: entry.text, width: runWidth))
         }
         return runs
     }
