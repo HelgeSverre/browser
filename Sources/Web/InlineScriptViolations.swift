@@ -21,16 +21,26 @@ extension ScriptBridge {
                     resolvedBlob: address.hasScheme(.blob)
                 )
             else { continue }
-            fetches.reporting?.recordCSPViolation(
-                documentURL: location.documentURL.absoluteString,
-                referrer: documentReferrer.isEmpty ? nil : documentReferrer,
-                blockedURL: url.absoluteString,
-                effectiveDirective: "script-src-elem",
-                originalPolicy: policy,
-                sample: "",
-                element: nil
-            )
+            reportExternalViolation(of: url, directive: "script-src-elem", policy: policy)
         }
+    }
+
+    func reportResourceViolation(_ rejection: CSPResourceRejection) {
+        for policy in rejection.policies {
+            reportExternalViolation(of: rejection.url, directive: rejection.directive, policy: policy)
+        }
+    }
+
+    private func reportExternalViolation(of url: URL, directive: String, policy: String) {
+        fetches.reporting?.recordCSPViolation(
+            documentURL: location.documentURL.absoluteString,
+            referrer: documentReferrer.isEmpty ? nil : documentReferrer,
+            blockedURL: url.absoluteString,
+            effectiveDirective: directive,
+            originalPolicy: policy,
+            sample: "",
+            element: nil
+        )
     }
 
     /// CSP §4.2.3. Reports each policy that blocks an inline script or event handler.

@@ -286,6 +286,9 @@ final class DocumentImages {
                             } else {
                                 false
                             }
+                        if !allowed, let url = fresh.url, let rejection = policy.imageRejection(url) {
+                            bridge?.reportResourceViolation(rejection)
+                        }
                         selection = complete(
                             fresh,
                             success: allowed,

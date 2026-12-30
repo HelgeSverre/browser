@@ -17,6 +17,14 @@ extension JSModuleType {
     }
 }
 
+/// The network task carries only the requested address and the policies that
+/// rejected it. Delivery belongs to the document that issued the request.
+struct CSPResourceRejection: Error {
+    let url: URL
+    let directive: String
+    let policies: [String]
+}
+
 /// CSP checks for scripts, inline handlers, fonts, images, media and script-initiated connections.
 ///
 /// All policies must allow each request. Each policy can independently
@@ -39,11 +47,11 @@ struct ScriptPolicy: Sendable {
             []
     private var evalPolicies: [(policy: String, tokens: [String])] = []
     private var mediaLists: [CSPSourceList] = []
-    private var connectionLists: [CSPSourceList] = []
-    private var connectionPolicies: [(policy: String, list: CSPSourceList)] = []
-    private var styleLists: [CSPSourceList] = []
-    private var fontLists: [CSPSourceList] = []
-    private var imageLists: [CSPSourceList] = []
+    private typealias ResourceList = (policy: String, list: CSPSourceList)
+    private var connectionPolicies: [ResourceList] = []
+    private var styleLists: [ResourceList] = []
+    private var fontLists: [ResourceList] = []
+    private var imageLists: [ResourceList] = []
     private var workerLists: [(list: CSPSourceList, isScriptDirective: Bool)] = []
     private(set) var objectSources: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
@@ -125,18 +133,16 @@ struct ScriptPolicy: Sendable {
             mediaLists.append(CSPSourceList(tokens: media))
         }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
-            let list = CSPSourceList(tokens: connections)
-            connectionLists.append(list)
-            connectionPolicies.append((value, list))
+            connectionPolicies.append((value, CSPSourceList(tokens: connections)))
         }
         if let styles = directives["style-src-elem"] ?? directives["style-src"] ?? directives["default-src"] {
-            styleLists.append(CSPSourceList(tokens: styles))
+            styleLists.append((value, CSPSourceList(tokens: styles)))
         }
         if let fonts = directives["font-src"] ?? directives["default-src"] {
-            fontLists.append(CSPSourceList(tokens: fonts))
+            fontLists.append((value, CSPSourceList(tokens: fonts)))
         }
         if let images = directives["img-src"] ?? directives["default-src"] {
-            imageLists.append(CSPSourceList(tokens: images))
+            imageLists.append((value, CSPSourceList(tokens: images)))
         }
         if let trustedTypes = directives["trusted-types"] {
             trustedTypesDirectives.append(TrustedTypesDirective(tokens: trustedTypes, originalPolicy: value))
@@ -205,7 +211,7 @@ struct ScriptPolicy: Sendable {
     var isCredentialless: Bool { embedderPolicy == "credentialless" }
 
     private func resourcePolicy(
-        _ lists: [CSPSourceList],
+        _ lists: [ResourceList],
         cors: Bool,
         nonce: String? = nil,
         isolatesClient: Bool = false
@@ -220,7 +226,7 @@ struct ScriptPolicy: Sendable {
                             && (cors || isolatesClient || sameOrigin || !isCredentialless))
                 else { return false }
                 return lists.allSatisfy {
-                    $0.matchesNonce(nonce) || $0.allowsExternal(url, documentURL: documentURL)
+                    $0.list.allowsResource(url, documentURL: documentURL, nonce: nonce)
                 }
             },
             checkResponse: {
@@ -356,14 +362,14 @@ struct ScriptPolicy: Sendable {
         type: FilterTypes = .xmlhttprequest
     ) -> ResourceRequestPolicy {
         if noCORS && !opaqueOrigin {
-            return resourcePolicy(connectionLists, cors: false)
+            return resourcePolicy(connectionPolicies, cors: false)
         }
         return ResourceRequestPolicy(
             checkRequest: { url in
                 // Fetch derives the CORS client from a URL. Only the WebSocket
                 // transport can supply a separate opaque Origin at present.
                 (!opaqueOrigin || webSocket) && (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
-                    && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                    && connectionPolicies.allSatisfy { $0.list.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { _ in true },
             filter: network?.filter?.requesting(type)
@@ -383,18 +389,45 @@ struct ScriptPolicy: Sendable {
     /// A resolved blob inherits its creator's origin, including opaque origins.
     /// Only the store can establish this relationship from a URL.
     func allowsResolvedBlobConnection(_ url: URL) -> Bool {
-        connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
+        connectionPolicies.allSatisfy {
+            $0.list.allowsExternal(url, documentURL: documentURL, resolvedBlob: true)
+        }
     }
 
     func allowsResolvedBlobImage(_ url: URL) -> Bool {
-        imageLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
+        imageLists.allSatisfy { $0.list.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
     }
 
     func allowsResolvedBlobStyleSheet(_ url: URL, nonce: String?) -> Bool {
         styleLists.allSatisfy {
-            $0.matchesNonce(nonce)
-                || $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true)
+            $0.list.allowsResource(url, documentURL: documentURL, nonce: nonce, resolvedBlob: true)
         }
+    }
+
+    func imageRejection(_ url: URL) -> CSPResourceRejection? {
+        rejection(of: url, directive: "img-src", lists: imageLists, nonce: nil)
+    }
+
+    func styleSheetRejection(_ url: URL, nonce: String?) -> CSPResourceRejection? {
+        rejection(of: url, directive: "style-src-elem", lists: styleLists, nonce: nonce)
+    }
+
+    /// A request can also fail for transport or embedding reasons. Only report
+    /// source lists that would reject this URL under the original request policy.
+    private func rejection(of url: URL, directive: String, lists: [ResourceList], nonce: String?)
+        -> CSPResourceRejection?
+    {
+        let blocked = lists.compactMap { policy, list -> String? in
+            list.allowsResource(
+                url,
+                documentURL: documentURL,
+                nonce: nonce,
+                resolvedBlob: url.hasScheme(.blob)
+            )
+                ? nil : policy
+        }
+        guard !blocked.isEmpty else { return nil }
+        return CSPResourceRejection(url: url, directive: directive, policies: blocked)
     }
 
     func allowsInlineScript(_ source: String, options: ScriptFetchOptions) -> Bool {
@@ -643,6 +676,10 @@ struct CSPSourceList: Sendable, Equatable {
     var allowsInline: Bool {
         guard !strictDynamic, !tokens.contains(where: { Self.authorization($0) != nil }) else { return false }
         return tokens.contains { $0.caseInsensitiveCompare("'unsafe-inline'") == .orderedSame }
+    }
+
+    func allowsResource(_ url: URL, documentURL: URL, nonce: String?, resolvedBlob: Bool = false) -> Bool {
+        matchesNonce(nonce) || allowsExternal(url, documentURL: documentURL, resolvedBlob: resolvedBlob)
     }
 
     func allowsExternal(_ url: URL, documentURL: URL, resolvedBlob: Bool = false) -> Bool {

@@ -381,6 +381,66 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths.isEmpty)
     }
 
+    @Test(arguments: [
+        "<img src=/image><link rel=stylesheet href=/style>",
+        """
+        <script nonce=n>
+            const img = new Image();
+            img.src = '/image';
+            const sheet = document.createElement('link');
+            sheet.rel = 'stylesheet';
+            sheet.href = '/style';
+            document.head.append(sheet);
+            document.body.append(img);
+        </script>
+        """,
+    ])
+    func blockedImagesAndSheetsReportTheirPolicy(markup: String) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <body><script nonce=n>
+                    const reports = [];
+                    document.onsecuritypolicyviolation = event => {
+                        reports.push([event.target.nodeName, event.effectiveDirective, event.blockedURI,
+                                      event.originalPolicy].join('|'));
+                        document.title = reports.sort().join(';');
+                    };
+                </script>
+                """ + markup,
+            url: URL(string: "https://example.test/")!
+        )
+        let policy = "default-src 'none'; script-src 'nonce-n'"
+        try await page.prepare(
+            session: session,
+            policyHeaders: [policy, "img-src 'self'; style-src 'self'", "img-src 'none'"]
+        )
+        try await drainImports(on: page, session: session)
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
+        #expect(
+            page.title == "#document|img-src|https://example.test/image|\(policy);"
+                + "#document|img-src|https://example.test/image|img-src 'none';"
+                + "#document|style-src-elem|https://example.test/style|\(policy)"
+        )
+    }
+
+    @Test func allowedResourceFailuresProduceNoPolicyReports() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title>clean</title><script>
+                    document.onsecuritypolicyviolation = () => document.title = 'reported';
+                </script>
+                <link rel=stylesheet nonce=s href=/style><img src=/missing><link rel=stylesheet href=/missing.css nonce=s>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session, policyHeaders: ["img-src 'self'; style-src-elem 'nonce-s'"])
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "clean")
+        #expect(ModuleLoadingProtocol.paths.sorted() == ["/missing", "/missing.css", "/style"])
+    }
+
     /// CSP §5.5. The report hides where a redirect led.
     @Test(arguments: ["", "type=module"])
     func violationsNameTheRequestedAddressAndOnlyBlockingPolicies(attributes: String) async throws {

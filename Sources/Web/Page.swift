@@ -1736,9 +1736,12 @@ public final class Page {
         // Publish in parser order. Links sharing one request also share one timing entry.
         var reportedSheets: Set<StyleSheetLoader.Key> = []
         func reportSheets(of node: Node) {
-            guard let transfers = sheets[ObjectIdentifier(node)]?.transfers, !transfers.isEmpty else {
-                return
+            guard let loaded = sheets[ObjectIdentifier(node)] else { return }
+            for rejection in loaded.rejections where reportedSheets.insert(rejection.key).inserted {
+                bridge?.reportResourceViolation(rejection.violation)
             }
+            let transfers = loaded.transfers
+            guard !transfers.isEmpty else { return }
             let media = node["media"] ?? ""
             let blocking =
                 node.parent?.tag == "head"
@@ -3235,7 +3238,7 @@ public final class Page {
                 )
             }
         }
-        var (files, failedImages, blocked) = try await imageFiles
+        var (files, failedImages, blocked, rejections) = try await imageFiles
         if !preloadedImageTasks.isEmpty {
             for (source, task) in preloadedImageTasks {
                 switch await SpeculativePreloads.awaitValue(of: task) {
@@ -3246,12 +3249,15 @@ public final class Page {
                     blocked.insert(source)
                 case .failure(let error as HTTPStatusError):
                     failedImages[source] = error.response
+                case .failure(let rejection as CSPResourceRejection):
+                    rejections.append(rejection)
                 case .failure:
                     break
                 }
             }
         }
         guard documentFonts === fonts else { throw CancellationError() }
+        for rejection in rejections { scripts?.reportResourceViolation(rejection) }
         cssImageRevision = CSSImageRevision(
             selectors: selectors,
             sheets: sheets,
@@ -3556,6 +3562,9 @@ public final class Page {
         case .failure(let error as HTTPStatusError):
             file = nil
             recordElementTiming(error.response, initiator: "css")
+        case .failure(let rejection as CSPResourceRejection):
+            scripts?.reportResourceViolation(rejection)
+            file = nil
         case .failure:
             file = nil
         }
@@ -3608,6 +3617,8 @@ public final class Page {
             recordElementTiming(file, initiator: node.tag)
         case .failure(let error as HTTPStatusError):
             recordElementTiming(error.response, initiator: node.tag)
+        case .failure(let rejection as CSPResourceRejection):
+            scripts?.reportResourceViolation(rejection)
         case .failure:
             break
         }
@@ -3644,6 +3655,7 @@ public final class Page {
         switch result {
         case .success(.link(let loaded)):
             guard authorSheets.hasCurrentRequest(for: node) else { return }
+            for rejection in loaded.rejections { bridge.reportResourceViolation(rejection.violation) }
             for transfer in loaded.transfers {
                 recordElementTiming(transfer.response, initiator: transfer.isImport ? "css" : "link")
             }
@@ -3666,6 +3678,7 @@ public final class Page {
             try node.dispatchEvent(DOMEvent(type: "load"))
         case .success(.style(let source, let loaded)):
             guard authorSheets.hasCurrentStyleRequest(for: node, source: source) else { return }
+            for rejection in loaded.rejections { bridge.reportResourceViolation(rejection.violation) }
             for transfer in loaded.transfers {
                 recordElementTiming(transfer.response, initiator: "css")
             }
