@@ -115,7 +115,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         let hasAudio: Bool
     }
 
-    private struct Frame: @unchecked Sendable {
+    struct Frame: @unchecked Sendable {
         let time: Double
         let buffer: CVPixelBuffer
         /// Seeking begins decoding from a preceding sync picture. Pictures
@@ -124,21 +124,39 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         let countsAsDrop: Bool
     }
 
-    /// Pictures that have completed decoding but are superseded before the
-    /// document asks to present them. This lives beside the decoded queue so
-    /// producer, compositor and document executor observe one consistent
-    /// count without treating decoder preroll as a drop.
-    private struct DecodedFrames: @unchecked Sendable {
+    /// The feed prunes old buffers independently of compositor polling. Keep
+    /// the presentation window across pruning calls until a picture is taken.
+    struct DecodedFrames: @unchecked Sendable {
         var pending: [Frame] = []
-        var dropped: UInt64 = 0
+        var counts = VideoFrameCounts()
         var generation: UInt64 = 0
+        var interval = 1.0 / Double(VideoPlaybackFrame.pollRate)
+        private var waitingSince: Double?
+
+        mutating func reset() {
+            pending.removeAll()
+            waitingSince = nil
+            generation &+= 1
+        }
 
         mutating func latestDue(at time: Double, consume: Bool) -> Frame? {
             guard let index = pending.lastIndex(where: { $0.time <= time }) else { return nil }
             let latest = pending[index]
-            for frame in pending.prefix(index) where frame.countsAsDrop && dropped < .max {
-                dropped += 1
+            for i in 0..<index where pending[i].countsAsDrop {
+                let start = pending[i].time
+                let end = pending[i + 1].time
+                let deadline = (waitingSince ?? start) + interval
+                // One missed opportunity per complete display interval, at
+                // most one per replaced picture. Allow for rounding a PTS sum.
+                if interval > 0, deadline <= end.nextUp {
+                    if counts.dropped < .max { counts.dropped += 1 }
+                    waitingSince = start + interval <= end.nextUp ? nil : deadline
+                } else {
+                    if counts.coalesced < .max { counts.coalesced += 1 }
+                    if waitingSince == nil { waitingSince = start }
+                }
             }
+            if consume { waitingSince = nil }
             pending.removeFirst(consume ? index + 1 : index)
             return latest
         }
@@ -178,7 +196,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
         synchronizer.addRenderer(audioRenderer)
         observer = synchronizer.addPeriodicTimeObserver(
-            forInterval: CMTime(value: 1, timescale: 60),
+            forInterval: CMTime(value: 1, timescale: VideoPlaybackFrame.pollRate),
             queue: feed
         ) { [weak self] _ in self?.service() }
     }
@@ -213,6 +231,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
             serialized {
                 guard !stopped, newValue >= 0, Float(newValue).isFinite else { return }
                 rate = newValue
+                frames.withLock { $0.interval = newValue / Double(VideoPlaybackFrame.pollRate) }
                 if running { synchronizer.rate = Float(rate) }
             }
         }
@@ -222,12 +241,8 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     var playbackStateSource: @Sendable () -> Bool { { [weak self] in self?.playing ?? false } }
     var frameSource: @Sendable () -> VideoPlaybackFrame? { { [weak self] in self?.copyFrame() } }
 
-    /// Unlike AVPlayer, the sample-buffer path owns every decoded picture. A
-    /// picture becomes dropped when a later decoded picture supersedes it
-    /// before it can be presented. Seeking and source-buffer mutation clear
-    /// stale decoder output without inflating playback quality counters.
-    var droppedFrameSource: @Sendable () -> UInt64? {
-        { [weak self] in self?.frames.withLock { $0.dropped } }
+    var frameCountsSource: @Sendable () -> VideoFrameCounts? {
+        { [weak self] in self?.frames.withLock { $0.counts } }
     }
 
     var buffered: [ClosedRange<Double>] { serialized { playableRanges() } }
@@ -464,7 +479,10 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
             // A reordered picture may be needed before its presentation time.
             let decodeTime =
                 sample.decodeTimeStamp.isNumeric ? sample.decodeTimeStamp : sample.presentationTimeStamp
-            guard decodeTime.seconds <= time + sample.duration.seconds else { break }
+            // Short samples can span less than one feed callback interval.
+            // Have the next interval decoded before the compositor polls it.
+            let lead = max(sample.duration.seconds, 1.0 / Double(VideoPlaybackFrame.pollRate))
+            guard decodeTime.seconds <= time + lead else { break }
             video.next += 1
             decode(sample)
         }
@@ -502,20 +520,17 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         let time = currentTime
         let frame = frames.withLock { $0.latestDue(at: time, consume: true) }
         guard let frame else { return nil }
-        let image = CIImage(cvPixelBuffer: frame.buffer)
-        guard let rendered = imageContext.createCGImage(image, from: image.extent.integral) else {
-            return nil
-        }
-        return VideoPlaybackFrame(image: rendered, presentationTime: frame.time)
+        return VideoPlaybackFrame(
+            buffer: frame.buffer,
+            imageContext: imageContext,
+            presentationTime: frame.time
+        )
     }
 
     private func resetDecoder() {
         if let decoder { VTDecompressionSessionInvalidate(decoder) }
         decoder = nil
-        frames.withLock { frames in
-            frames.pending.removeAll()
-            frames.generation &+= 1
-        }
+        frames.withLock { $0.reset() }
     }
 
     private static func isSync(_ sample: CMSampleBuffer) -> Bool {

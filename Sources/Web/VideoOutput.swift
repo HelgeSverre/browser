@@ -18,10 +18,20 @@ enum VideoOutputEvent: Sendable {
     case failed
 }
 
+/// Running counts of pictures that did not reach the compositor. Only
+/// pictures that missed a display opportunity count as dropped.
+struct VideoFrameCounts: Sendable {
+    var dropped: UInt64 = 0
+    var coalesced: UInt64 = 0
+}
+
 /// A decoded picture together with the media timestamp selected by the native
 /// output for presentation. Native polling can account for a picture before
 /// the retained paint list needs its bitmap, so conversion stays on demand.
 struct VideoPlaybackFrame: @unchecked Sendable {
+    /// The fallback document poll and the sample-buffer feed share this clock.
+    static let pollRate: Int32 = 60
+
     let presentationTime: Double
     private enum Source {
         case image(CGImage)
@@ -65,7 +75,7 @@ protocol VideoPlayback: AnyObject {
     var playbackStateSource: @Sendable () -> Bool { get }
     var frameSource: @Sendable () -> VideoPlaybackFrame? { get }
     /// Nil means the native pipeline does not expose a reliable drop counter.
-    var droppedFrameSource: @Sendable () -> UInt64? { get }
+    var frameCountsSource: @Sendable () -> VideoFrameCounts? { get }
 
     /// A nil route asks macOS to use the current default output device.
     func setOutputDevice(_ routingID: String?) throws
@@ -182,14 +192,14 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
         { [weak self] in self?.copyFrame() }
     }
 
-    var droppedFrameSource: @Sendable () -> UInt64? {
+    var frameCountsSource: @Sendable () -> VideoFrameCounts? {
         { [weak self] in
             guard let self, !self.isStopped,
                 let count = self.item.accessLog()?.events.reversed().first(where: {
                     $0.numberOfDroppedVideoFrames >= 0
                 })?.numberOfDroppedVideoFrames
             else { return nil }
-            return UInt64(count)
+            return VideoFrameCounts(dropped: UInt64(count))
         }
     }
 
