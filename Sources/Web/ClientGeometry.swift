@@ -170,13 +170,8 @@ final class ClientGeometry {
     /// from the DOM. Resolve those identities once per painted region cache rather
     /// than walking the flat tree for every CSSOM hit test.
     private var cachedHitNodes: [ObjectIdentifier: Node]?
-    /// A direct inline style mutation since the retained layout. Kept weakly
-    /// so a removed element cannot be retained by geometry caching.
-    private weak var inlineStyleTarget: Node?
-    /// A class mutation can retain unrelated selector matches only after the
-    /// stylesheet proves that the changed names have no relational selectors.
-    private weak var classMutationTarget: Node?
-    private var classMutationNames = Set<String>()
+    /// Object identities keep detached nodes out of the geometry cache.
+    private var styleMutation: ScriptBridge.RetainedStyleMutation?
     var didScroll: ((Node?) -> Void)?
     var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var requestedScroll: Double?
@@ -349,7 +344,7 @@ final class ClientGeometry {
         self.viewport = viewport
         boxes = nil
         cachedHitRegions = nil
-        inlineStyleTarget = nil
+        styleMutation = nil
         if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
         if let previous, previous != viewport.scroll {
             viewportSmoothScroll = nil
@@ -399,37 +394,13 @@ final class ClientGeometry {
                 retainedHitNodes = currentHitNodes
             }
             measurement = nil
-            if let target {
-                if inlineStyleTarget == nil, currentPresented == nil, currentMeasurement == nil,
-                    presentedCandidate != nil || measurementCandidate != nil
-                {
-                    // An earlier untracked mutation already owns this candidate.
-                    // A later direct write cannot safely replace its target.
-                    inlineStyleTarget = nil
-                } else if let inlineStyleTarget, inlineStyleTarget !== target {
-                    self.inlineStyleTarget = nil
-                } else {
-                    inlineStyleTarget = target
-                }
-            } else {
-                inlineStyleTarget = nil
-            }
-            if let classMutation {
-                if classMutationTarget == nil, currentPresented == nil, currentMeasurement == nil,
-                    presentedCandidate != nil || measurementCandidate != nil
-                {
-                    classMutationTarget = nil
-                    classMutationNames.removeAll(keepingCapacity: true)
-                } else if let prior = classMutationTarget, prior !== classMutation.target {
-                    classMutationTarget = nil
-                    classMutationNames.removeAll(keepingCapacity: true)
-                } else {
-                    classMutationTarget = classMutation.target
-                    classMutationNames.formUnion(classMutation.changedNames)
-                }
-            } else {
-                classMutationTarget = nil
-                classMutationNames.removeAll(keepingCapacity: true)
+            // Once a mutation is untracked, a later write cannot replace it.
+            if currentPresented != nil || currentMeasurement != nil || styleMutation != nil {
+                styleMutation = ScriptBridge.RetainedStyleMutation(
+                    after: styleMutation,
+                    inline: target,
+                    classes: classMutation
+                )
             }
             isFullyInvalidated = false
             return
@@ -439,9 +410,7 @@ final class ClientGeometry {
         retainedBoxes = nil
         retainedHitRegions = nil
         retainedHitNodes = nil
-        inlineStyleTarget = nil
-        classMutationTarget = nil
-        classMutationNames.removeAll(keepingCapacity: true)
+        styleMutation = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
         if let parent, measurement != nil {
@@ -612,21 +581,10 @@ final class ClientGeometry {
             retainedBoxes = nil
             retainedHitRegions = nil
             retainedHitNodes = nil
-            let targetedInlineStyle = inlineStyleTarget
-            self.inlineStyleTarget = nil
-            let targetedClassMutation = classMutationTarget.map { ($0, classMutationNames) }
-            classMutationTarget = nil
-            classMutationNames.removeAll(keepingCapacity: true)
+            let mutation = styleMutation
+            styleMutation = nil
             let start = trace.map { _ in ContinuousClock.now }
-            switch candidate.updateForGeometry(
-                inlineStyleTarget: targetedInlineStyle.map(ObjectIdentifier.init),
-                classMutation: targetedClassMutation.map {
-                    (
-                        ObjectIdentifier($0.0), $0.1,
-                        $0.0.nodeDocument?.quirksMode == true
-                    )
-                }
-            ) {
+            switch mutation?.updateGeometry(in: candidate) ?? candidate.updateForGeometry() {
             case .unchanged, .paintOnly:
                 if wasPresented { layout = candidate } else { measurement = candidate }
                 isFullyInvalidated = false

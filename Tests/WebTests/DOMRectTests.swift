@@ -351,6 +351,69 @@ struct DOMRectTests {
         #expect(displayed.frames[id]?.width == 85)
     }
 
+    @Test(arguments: [false, true])
+    func classEditsInsideOneBlockReflowFollowingContent(forced: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin:0 }
+                  header { position:sticky; top:0 }
+                  div { padding:15px }
+                  .tight { padding:5px }
+                  p { margin:0; height:20px }
+                  .short { height:12px }
+                  [class~="push"] + main { margin-top:30px }
+                </style>
+                <header><div><p></p></div></header>
+                <main style="height:300px"></main>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 300, height: 200)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        let main = try #require(page.document.descendants.first { $0.tag == "main" })
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        let initial = try #require(layout)
+        #expect(initial.paint(scroll: 0).frames[ObjectIdentifier(main)]?.minY == 50)
+        let update = try #require(
+            try await page.evaluateConsole(
+                """
+                const head = document.querySelector('header');
+                head.classList.add('condensed');
+                document.querySelector('div').className = 'tight';
+                document.querySelector('p').classList.add('short');
+                \(forced ? "document.title = String(document.querySelector('main').getBoundingClientRect().top)" : "")
+                """,
+                in: page.console,
+                session: session
+            )
+        )
+        if forced {
+            #expect(page.title == "22")
+            #expect(trace.entries.last?.kind == .flow)
+        } else {
+            #expect(update.applyLayout(to: &layout))
+            #expect(layout === initial)
+        }
+        #expect(initial.paint(scroll: 0).frames[ObjectIdentifier(main)]?.minY == 22)
+        _ = try await page.evaluateConsole(
+            """
+            head.classList.add('push');
+            document.querySelector('div').className = '';
+            document.title = String(document.querySelector('main').getBoundingClientRect().top)
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "72")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func paintOnlyClassMutationRetainsThePresentedLayout() async throws {
         let session = BrowserSession()
         let page = Page(
