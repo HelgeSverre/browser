@@ -5,6 +5,13 @@ import Foundation
 import JavaScript
 import Networking
 
+extension Response {
+    /// MIME Sniffing §4.6. The argument is the MIME type essence without parameters.
+    static func isJSONMIMEType(_ essence: String) -> Bool {
+        essence == "application/json" || essence == "text/json" || essence.hasSuffix("+json")
+    }
+}
+
 extension JSModuleType {
     func accepts(_ response: Response) -> Bool {
         guard let essence = response.mimeType else { return false }
@@ -12,7 +19,7 @@ extension JSModuleType {
         case .javaScript:
             return ScriptPolicy.javaScriptTypes.contains(essence)
         case .json:
-            return essence == "application/json" || essence == "text/json" || essence.hasSuffix("+json")
+            return Response.isJSONMIMEType(essence)
         }
     }
 }

@@ -1115,6 +1115,8 @@ struct FramePolicyTests {
         arguments: [
             ("note.txt", "0|1|pre|true|undefined|CSS1Compat|<p>x</p><script>parent.ran = true</script>"),
             ("script.js", "0|1|pre|true|undefined|CSS1Compat|<p>x</p><script>parent.ran = true</script>"),
+            ("data.json", #"0|1|pre|true|undefined|CSS1Compat|{"value":"<p>å</p>"}"#),
+            ("data+json", #"0|1|pre|true|undefined|CSS1Compat|{"value":"<p>å</p>"}"#),
             ("pixel.png", "0|1|img|true|undefined|CSS1Compat|"),
             ("vector.svg", "0|0|svg|http://www.w3.org/2000/svg|undefined|CSS1Compat|"),
             ("data.xml", "0|0|root||undefined|CSS1Compat|"),
@@ -1362,6 +1364,16 @@ struct FramePolicyTests {
         defer { legacy.close() }
         let legacyPre = try #require(legacy.document.descendants.first { $0.tag == "pre" })
         #expect(legacyPre.textContent == "あ")
+
+        let json = try await Page.load(
+            origin.appendingPathComponent("data.json"),
+            session: session,
+            waitingFor: .windowLoad()
+        )
+        defer { json.close() }
+        #expect(json.document.documentCharset == "UTF-8")
+        let jsonPre = try #require(json.document.descendants.first { $0.tag == "pre" })
+        #expect(jsonPre.textContent == #"{"value":"<p>å</p>"}"#)
     }
 
     @Test(arguments: [
@@ -2386,6 +2398,14 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200, fields)
         case ("embedder.example.test", "/note.txt"):
             response = makeResponse(url, 200, ["Content-Type": "text/plain; charset=utf-8"])
+        case ("embedder.example.test", "/data.json"):
+            response = makeResponse(url, 200, ["Content-Type": "application/json; charset=windows-1252"])
+        case ("embedder.example.test", "/data+json"):
+            response = makeResponse(
+                url,
+                200,
+                ["Content-Type": "application/example+json; charset=windows-1252"]
+            )
         case ("embedder.example.test", "/legacy.txt"):
             response = makeResponse(url, 200, ["Content-Type": "text/plain; charset=shift_jis"])
         case ("embedder.example.test", "/script.js"):
@@ -2545,6 +2565,9 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             ]
             var body = Data((bodies[url.path] ?? "").utf8)
             if url.path == "/legacy.txt" { body = Data([0x82, 0xA0]) }
+            if url.path == "/data.json" || url.path == "/data+json" {
+                body = Data(#"{"value":"<p>å</p>"}"#.utf8)
+            }
             if url.path == "/tile.gif" {
                 body = Data(base64Encoded: "R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=")!
             }
