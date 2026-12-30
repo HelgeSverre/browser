@@ -62,6 +62,7 @@ final class Test262Runner {
         "String.prototype.isWellFormed", "String.prototype.toWellFormed", "RegExp.escape",
         "Math.sumPrecise", "AggregateError", "well-formed-json-stringify",
         "Array.fromAsync", "upsert",
+        "align-detached-buffer-semantics-with-web-reality",
         "TypedArray.prototype.at", "stable-typedarray-sort",
         "DataView.prototype.setUint8", "DataView.prototype.getInt8",
         "DataView.prototype.getInt16", "DataView.prototype.getInt32",
