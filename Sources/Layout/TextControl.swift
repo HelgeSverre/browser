@@ -296,6 +296,7 @@ final class TextControlGeometry {
     private let offsets: [Int]
     private let placeholderText: String?
     private let contentSize: CGSize
+    private let fitsContentWidth: Bool
     private let wraps: Bool
     private let multiline: Bool
     let showsPlaceholder: Bool
@@ -340,13 +341,13 @@ final class TextControlGeometry {
             wraps: wraps,
             plaintext: usePlaintext
         )
-        // Leave room for the insertion caret after the final glyph.
         let width = lines.lazy.map { $0.indent + $0.advance }.max() ?? 0
+        fitsContentWidth = !multiline && box.usesContentFieldSizing && width <= size.width
         overflowExtent =
             showsPlaceholder
             ? .zero
             : CGSize(
-                width: max(0, width + 1 - size.width),
+                width: fitsContentWidth ? 0 : max(0, width + 1 - size.width),
                 height: multiline ? max(0, Double(lines.count) * height - size.height) : 0
             )
     }
@@ -374,8 +375,7 @@ final class TextControlGeometry {
             plaintext: usePlaintext
         )
         let widest = lines.lazy.map(\.advance).max() ?? 0
-        // Leave 1px for the insertion caret after the final glyph (matching TextControlGeometry).
-        return ceil(widest + 1)
+        return box.node.tag == "textarea" ? ceil(widest + 1) : widest
     }
 
     static func contentHeight(of box: Box, width: Double) -> Double {
@@ -590,6 +590,13 @@ final class TextControlGeometry {
         return sourceOffset(lines[Int(row)].offset(at: point.x - origin.x))
     }
 
+    /// Keep the final caret inside a content-sized input without adding to the
+    /// measured advance. Constrained inputs can still scroll to reveal the caret.
+    private func caretX(in line: Line, at offset: Int) -> Double {
+        let x = line.x(for: offset)
+        return fitsContentWidth ? min(x, max(0, contentSize.width - 1)) : x
+    }
+
     func caret(from offset: Int, movingByLines delta: Int = 0, preferredX: Double? = nil, origin: CGPoint)
         -> TextControlCaret
     {
@@ -610,7 +617,7 @@ final class TextControlGeometry {
                 : sourceOffset(destination.range.lowerBound)..<sourceOffset(destination.range.upperBound),
             preferredX: goal,
             rect: CGRect(
-                x: origin.x + destination.x(for: target),
+                x: origin.x + caretX(in: destination, at: target),
                 y: origin.y + destination.top,
                 width: 1,
                 height: height
@@ -627,7 +634,7 @@ final class TextControlGeometry {
             var index = line.localRange.lowerBound
             while true {
                 let offset = line.paragraphOffset + index
-                stops.append(.init(offset: sourceOffset(offset), x: line.x(for: offset)))
+                stops.append(.init(offset: sourceOffset(offset), x: caretX(in: line, at: offset)))
                 if showsPlaceholder || index >= line.localRange.upperBound { break }
                 index = min(
                     NSMaxRange(line.paragraph.rangeOfComposedCharacterSequence(at: index)),

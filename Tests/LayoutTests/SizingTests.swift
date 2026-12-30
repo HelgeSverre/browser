@@ -1063,6 +1063,45 @@ import Testing
         #expect(try frame("stretched").minY - frame("item").minY == 40)
     }
 
+    @Test(arguments: [("16px Menlo", "x"), ("18px Arial", "Window")])
+    func contentSizedInputFitsTextAndShowsItsEndCaret(font: String, text: String) throws {
+        let document = HTMLParser.parse(
+            """
+            <input value="\(text)"><input placeholder="\(text)"><span>\(text)</span>
+            """
+        )
+        let fields = document.descendants.filter { $0.tag == "input" }
+        let field = try #require(fields.first)
+        let reference = try #require(document.descendants.first { $0.tag == "span" })
+        let end = text.utf16.count
+        field.userActionState = .focus
+        field.setTextSelection(start: end, end: end)
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin: 0 }
+                input, span { appearance: none; font: \(font); padding: 0; border: 0; margin: 0 }
+                input { display: block; field-sizing: content; min-width: 0 }
+                span { display: inline-block }
+                """,
+            viewport: CGSize(width: 400, height: 120),
+            images: [:],
+            fonts: [:]
+        )
+        let clients = engine.clientBoxes(scroll: 0)
+        let measured = try #require(clients[ObjectIdentifier(reference)]?.rects.first)
+        for input in fields {
+            let frame = try #require(clients[ObjectIdentifier(input)]?.rects.first)
+            #expect(abs(frame.width - measured.width) < 0.01)
+        }
+        let rect = try #require(clients[ObjectIdentifier(field)]?.rects.first)
+        let caret = try #require(
+            engine.textControlPosition(in: field, from: end, movingByLines: 0, scroll: 0)
+        )
+        #expect(caret.rect.minX >= rect.minX && caret.rect.maxX <= rect.maxX)
+        #expect(engine.textControlPosition(in: field, at: caret.rect.origin, scroll: 0) == end)
+    }
+
     @Test func fieldSizingContentAdaptsInputTextareaAndSelectControls() throws {
         let document = HTMLParser.parse(
             """
