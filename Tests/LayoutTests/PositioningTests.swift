@@ -715,6 +715,8 @@ struct PositioningTests {
             <section id="ltr" style="position:relative;width:400px;height:300px">
               <div id="a" style="anchor-name:--a;margin-left:100px;margin-top:80px;width:80px;height:40px"></div>
               <div id="top" style="position:absolute;position-anchor:--a;position-area:top;width:60px;height:20px"></div>
+              <div id="right-span-all" style="position:absolute;position-anchor:--a;position-area:right span-all;width:30px;height:16px"></div>
+              <div id="inset-left" style="position:absolute;position-anchor:--a;position-area:bottom;left:5px;width:50px;height:20px"></div>
               <div id="bottom-span-right" style="position:absolute;position-anchor:--a;position-area:bottom span-right;width:60px;height:20px"></div>
               <div id="left-center" style="position:absolute;position-anchor:--a;position-area:left center;width:50px;height:20px"></div>
               <div id="logical-ltr" style="position:absolute;position-anchor:--a;position-area:block-end inline-start;width:40px;height:20px"></div>
@@ -735,10 +737,14 @@ struct PositioningTests {
 
         let ltr = try rect("ltr")
         let a = try rect("a")
-        // top: Y cell [cb.minY, a.minY] aligned to bottom; X cell span-all [cb.minX, cb.maxX] centered.
+        // Spanning all three tracks centers on the anchor, even when span-all is implicit.
         let topBox = try rect("top")
         #expect(topBox.maxY == a.minY)
-        #expect(topBox.midX == ltr.midX)
+        #expect(topBox.midX == a.midX)
+        let rightBox = try rect("right-span-all")
+        #expect(rightBox.minX == a.maxX)
+        #expect(rightBox.midY == a.midY)
+        #expect(try rect("inset-left").minX == ltr.minX + 5)
 
         // bottom span-right: Y cell [a.maxY, cb.maxY] aligned to top; X cell [a.minX, cb.maxX] aligned to left.
         let bsr = try rect("bottom-span-right")

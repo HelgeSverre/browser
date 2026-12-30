@@ -528,6 +528,7 @@ final class AnchorRegistry {
         var alignSelf = specified("align-self")
 
         var effectiveArea: CGRect?
+        var areaRanges: (row: ClosedRange<Int>, column: ClosedRange<Int>)?
         let rawArea = specified("position-area") ?? ""
         if let positionArea = option.positionArea
             ?? (!rawArea.isEmpty && rawArea != "none" ? CSSPositionArea(rawArea) : nil),
@@ -545,22 +546,7 @@ final class AnchorRegistry {
                 in: containingBlock,
                 anchor: anchor
             )
-            let justifyAlignment = BoxAlignment(justifySelf ?? "")
-            if justifyAlignment.position.isEmpty
-                || (!justifyAlignment.isSafe && !justifyAlignment.isUnsafe
-                    && (justifyAlignment.kind == .auto || justifyAlignment.kind == .normal))
-            {
-                override("justify-self", with: Self.defaultAlignment(for: colRange, horizontal: true))
-                justifySelf = nil
-            }
-            let alignAlignment = BoxAlignment(alignSelf ?? "")
-            if alignAlignment.position.isEmpty
-                || (!alignAlignment.isSafe && !alignAlignment.isUnsafe
-                    && (alignAlignment.kind == .auto || alignAlignment.kind == .normal))
-            {
-                override("align-self", with: Self.defaultAlignment(for: rowRange, horizontal: false))
-                alignSelf = nil
-            }
+            areaRanges = (rowRange, colRange)
         }
 
         // Capture specified inset, margin, and size expressions so flip tactics rewrite
@@ -661,12 +647,31 @@ final class AnchorRegistry {
             }
         }
 
-        if effectiveArea != nil {
-            for property in Self.insetProperties {
-                let value = current(property)
-                if value.isEmpty || value == "auto" {
-                    override(property, with: "0px")
+        if let areaRanges {
+            // CSS Anchor Positioning §4.1. Apply defaults after flipping the area and
+            // insets, while we can still distinguish an auto inset from an explicit zero.
+            func align(_ property: String, in range: ClosedRange<Int>, horizontal: Bool) {
+                let alignment = BoxAlignment(current(property))
+                guard alignment.position.isEmpty || alignment.kind == .auto || alignment.kind == .normal
+                else { return }
+                let start = horizontal ? "left" : "top"
+                let end = horizontal ? "right" : "bottom"
+                let startAuto = isAuto(start)
+                let endAuto = isAuto(end)
+                if startAuto != endAuto {
+                    override(property, with: startAuto ? end : start)
+                } else {
+                    override(property, with: Self.defaultAlignment(for: range, horizontal: horizontal))
                 }
+            }
+            func isAuto(_ property: String) -> Bool {
+                let value = current(property)
+                return value.isEmpty || value == "auto"
+            }
+            align("justify-self", in: areaRanges.column, horizontal: true)
+            align("align-self", in: areaRanges.row, horizontal: false)
+            for property in Self.insetProperties where isAuto(property) {
+                override(property, with: "0px")
             }
         }
 
@@ -686,6 +691,7 @@ final class AnchorRegistry {
         switch (range.lowerBound, range.upperBound) {
         case (0, 1), (0, 2): horizontal ? "right" : "bottom"
         case (2, 3), (1, 3): horizontal ? "left" : "top"
+        case (0, 3): "anchor-center"
         default: "center"
         }
     }
