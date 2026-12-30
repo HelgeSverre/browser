@@ -17,6 +17,7 @@ struct TextIndent {
 
     /// Returns nil without an indent. Percentages count as zero in intrinsic sizes, whose basis is zero.
     init?(_ box: Box, basis: Double) {
+        guard box.style.hasTextIndentProperty else { return nil }
         let value = box["text-indent"]
         guard !value.isEmpty, value != "0px" else { return nil }
         let tokens = splitWhitespace(value)

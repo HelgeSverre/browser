@@ -11,6 +11,7 @@ extension Box {
         if isInlineContainer { return false }
         if transformEffect != nil { return true }
         if preserves3D || hidesBackface { return true }
+        guard style.hasTransformProperties else { return false }
         let translate = self["translate"]
         if !translate.isEmpty, translate != "none",
             hasDepthTranslation(translate)

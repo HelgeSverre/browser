@@ -11,12 +11,19 @@ struct CounterChanges {
     let countsItem: Bool
 
     init?(style: ComputedStyle, isListItem: Bool) {
+        guard style.hasCounterProperties || isListItem else { return nil }
         func changes(_ property: String) -> [CounterChange] {
             style[property].flatMap { CounterChange.list($0, for: property) } ?? []
         }
-        resets = changes("counter-reset")
-        increments = changes("counter-increment")
-        sets = changes("counter-set")
+        if style.hasCounterProperties {
+            resets = changes("counter-reset")
+            increments = changes("counter-increment")
+            sets = changes("counter-set")
+        } else {
+            resets = []
+            increments = []
+            sets = []
+        }
         countsItem = isListItem && !increments.contains { $0.name == "list-item" }
         if resets.isEmpty, increments.isEmpty, sets.isEmpty, !countsItem { return nil }
     }

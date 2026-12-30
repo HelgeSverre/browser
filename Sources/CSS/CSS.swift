@@ -97,12 +97,17 @@ public struct StyleSheet: Sendable {
             && !pseudoElementContentRules.values.contains(where: affected)
     }
 
+    /// Whether the sheet (or any attached shadow sheet) declares rules for `pseudoElement`.
+    package func hasPseudoElementRules(_ pseudoElement: String) -> Bool {
+        pseudoElementRules[pseudoElement] != nil
+            || slottedPseudoElementRules[pseudoElement] != nil
+            || partPseudoElementRules[pseudoElement] != nil
+            || shadowSheets.values.contains { $0.hasPseudoElementRules(pseudoElement) }
+    }
+
     /// Highlight styles are resolved during paint, outside the box cascade.
     package var hasSelectionRules: Bool {
-        pseudoElementRules["selection"] != nil
-            || slottedPseudoElementRules["selection"] != nil
-            || partPseudoElementRules["selection"] != nil
-            || shadowSheets.values.contains(where: \.hasSelectionRules)
+        hasPseudoElementRules("selection")
     }
 
     private func rankedLayer(_ layer: Layer, origin: Origin) -> Layer {

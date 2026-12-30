@@ -16,7 +16,12 @@ struct TextSource {
     enum Separator { case none, space, block }
     let node: ObjectIdentifier
     let owner: Node?
-    private(set) var command: DrawCommand
+    let text: String
+    let font: CTFont
+    let color: Color
+    private(set) var origin: CGPoint
+    let spacing: TextSpacing
+    let stroke: TextStroke?
     private(set) var bounds: CGRect
     let separator: Separator
     let selectable: Bool
@@ -33,7 +38,7 @@ struct TextSource {
     var pointerEventsKind: PointerEvents { styleSource?.pointerEventsKind ?? .auto }
 
     mutating func offset(_ point: CGPoint) {
-        command = command.offset(point)
+        origin = CGPoint(x: origin.x + point.x, y: origin.y + point.y)
         bounds = bounds.offsetBy(dx: point.x, dy: point.y)
     }
 }
@@ -78,20 +83,10 @@ final class RenderedText {
             scrollingClip: CGRect?,
             fixed: Bool
         ) {
-            let value: String
-            let font: CTFont
-            let point: CGPoint
-            let spacing: TextSpacing
-            switch source.command {
-            case .text(let text, let textFont, _, let origin, let textSpacing),
-                .strokedText(let text, let textFont, _, let origin, let textSpacing, _):
-                value = text
-                font = textFont
-                point = origin
-                spacing = textSpacing
-            default:
-                return nil
-            }
+            let value = source.text
+            let font = source.font
+            let point = source.origin
+            let spacing = source.spacing
             self.source = source
             self.container = container
             self.index = index

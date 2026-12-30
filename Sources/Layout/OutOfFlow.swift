@@ -483,17 +483,23 @@ extension Box {
     private func computeEstablishesFixedContainingBlock(isInline: Bool, hasTransformEffect: Bool) -> Bool {
         if !isInline {
             if hasTransformEffect { return true }
-            if let value = style["translate"], value != "none" { return true }
-            if let value = style["transform"], value != "none" { return true }
-            if let value = style["rotate"], value != "none" { return true }
-            if let value = style["scale"], value != "none" { return true }
-            if let value = style["perspective"], value != "none" { return true }
+            if style.hasTransformProperties {
+                if let value = style["translate"], value != "none" { return true }
+                if let value = style["transform"], value != "none" { return true }
+                if let value = style["rotate"], value != "none" { return true }
+                if let value = style["scale"], value != "none" { return true }
+                if let value = style["perspective"], value != "none" { return true }
+            }
         }
         if isInline ? fixedContainingBlockHint.inline : fixedContainingBlockHint.block {
             return true
         }
-        if let value = style["filter"], value != "none" { return node.parent?.tag != "#document" }
-        if let value = style["backdrop-filter"], value != "none" { return node.parent?.tag != "#document" }
+        if style.hasFilterProperty, let value = style["filter"], value != "none" {
+            return node.parent?.tag != "#document"
+        }
+        if style.hasBackdropFilterProperty, let value = style["backdrop-filter"], value != "none" {
+            return node.parent?.tag != "#document"
+        }
         return false
     }
 

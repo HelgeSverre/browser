@@ -596,6 +596,7 @@ extension Box {
         while let box = current {
             // A box without a principal box of its own draws nothing.
             if box.node.tag != "#text", !box.displayKind.isContents,
+                box.style.hasTextDecorationLine,
                 let line = box.style["text-decoration-line"], line != "none"
             {
                 result.append(box)

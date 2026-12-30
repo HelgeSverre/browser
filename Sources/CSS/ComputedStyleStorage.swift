@@ -127,6 +127,16 @@ enum StylePropertySlot: UInt8, Sendable {
             || self == .otherInherited || self == .custom
     }
 
+    var inheritedFallbackBit: UInt64 {
+        guard rawValue >= Self.color.rawValue, rawValue <= Self.fillRule.rawValue else { return 0 }
+        return UInt64(1) << UInt64(rawValue - Self.color.rawValue)
+    }
+
+    var nonInheritedFallbackBit: UInt64 {
+        guard rawValue >= Self.display.rawValue, rawValue <= Self.backgroundColor.rawValue else { return 0 }
+        return UInt64(1) << UInt64(rawValue - Self.display.rawValue)
+    }
+
     /// O(1) lookup table for all typed slots plus all untyped inherited properties.
     /// Any property absent from this table (and not starting with `--`) is `.otherNonInherited`.
     private static let knownSlots: [String: StylePropertySlot] = {
@@ -481,9 +491,38 @@ final class InheritedStorage: @unchecked Sendable, Equatable, Hashable {
     var blockExtrasCount: UInt8 = 0
     var nonTextExtrasCount: UInt16 = 0
     var containerRelativeCount: UInt16 = 0
+    /// Bitmask of typed inherited core slots currently backed by a raw string in `extras`.
+    var fallbackMask: UInt64 = 0
+    /// Presence bitmask for hot untyped inherited properties in `extras`.
+    var extraFlags: UInt16 = 0
+
+    static let flagCursor: UInt16 = 1 << 0
+    static let flagTextFill: UInt16 = 1 << 1
+    static let flagTextStroke: UInt16 = 1 << 2
+    static let flagTextIndent: UInt16 = 1 << 3
+
+    private static func extraFlag(for name: String) -> UInt16 {
+        switch name {
+        case "cursor": return flagCursor
+        case "-webkit-text-fill-color": return flagTextFill
+        case "-webkit-text-stroke-width": return flagTextStroke
+        case "text-indent": return flagTextIndent
+        default: return 0
+        }
+    }
 
     /// Rare inherited properties and non-canonical raw fallbacks for typed inherited slots.
     var extras: [String: String] = [:]
+
+    @inline(__always)
+    func hasFallback(_ slot: StylePropertySlot) -> Bool {
+        (fallbackMask & slot.inheritedFallbackBit) != 0
+    }
+
+    @inline(__always)
+    func hasExtraFlag(_ flag: UInt16) -> Bool {
+        (extraFlags & flag) != 0
+    }
 
     var isEmpty: Bool { typedCount == 0 && extras.isEmpty }
 
@@ -536,6 +575,8 @@ final class InheritedStorage: @unchecked Sendable, Equatable, Hashable {
         clone.blockExtrasCount = blockExtrasCount
         clone.nonTextExtrasCount = nonTextExtrasCount
         clone.containerRelativeCount = containerRelativeCount
+        clone.fallbackMask = fallbackMask
+        clone.extraFlags = extraFlags
         clone.extras = extras
         return clone
     }
@@ -636,6 +677,22 @@ final class InheritedStorage: @unchecked Sendable, Equatable, Hashable {
             if isContainerRelative(newValue) { containerRelativeCount &+= 1 }
         }
         extras[name] = newValue
+        let bit = StylePropertySlot.classify(name).inheritedFallbackBit
+        if bit != 0 {
+            if newValue != nil {
+                fallbackMask |= bit
+            } else {
+                fallbackMask &= ~bit
+            }
+        }
+        let flag = Self.extraFlag(for: name)
+        if flag != 0 {
+            if newValue != nil {
+                extraFlags |= flag
+            } else {
+                extraFlags &= ~flag
+            }
+        }
     }
 
     static func == (lhs: InheritedStorage, rhs: InheritedStorage) -> Bool {
@@ -1040,8 +1097,53 @@ final class NonInheritedStorage: @unchecked Sendable, Equatable, Hashable {
     var stackingExtrasCount: UInt8 = 0
     var borderRadiusCount: UInt8 = 0
     var containerRelativeCount: UInt16 = 0
+    /// Bitmask of typed non-inherited core slots currently backed by a raw string in `extras`.
+    var fallbackMask: UInt64 = 0
+    /// Presence bitmask for hot untyped non-inherited property groups in `extras`.
+    var extraFlags: UInt16 = 0
+
+    static let flagCounter: UInt16 = 1 << 0
+    static let flagTransform: UInt16 = 1 << 1
+    static let flagFilter: UInt16 = 1 << 2
+    static let flagBackdropFilter: UInt16 = 1 << 3
+    static let flagTextDecoration: UInt16 = 1 << 4
+    static let flagContainIntrinsic: UInt16 = 1 << 5
+
+    private static func extraFlag(for name: String) -> UInt16 {
+        switch name {
+        case "counter-reset", "counter-increment", "counter-set": return flagCounter
+        case "transform", "translate", "rotate", "scale", "perspective", "offset-path":
+            return flagTransform
+        case "filter": return flagFilter
+        case "backdrop-filter": return flagBackdropFilter
+        case "text-decoration-line": return flagTextDecoration
+        case "contain-intrinsic-width", "contain-intrinsic-inline-size",
+            "contain-intrinsic-height", "contain-intrinsic-block-size",
+            "contain-intrinsic-size":
+            return flagContainIntrinsic
+        default: return 0
+        }
+    }
 
     var extras: [String: String] = [:]
+
+    @inline(__always)
+    func hasFallback(_ slot: StylePropertySlot) -> Bool {
+        (fallbackMask & slot.nonInheritedFallbackBit) != 0
+    }
+
+    @inline(__always)
+    func hasExtraFlag(_ flag: UInt16) -> Bool {
+        (extraFlags & flag) != 0
+    }
+
+    private func recomputeExtraFlags() {
+        var flags: UInt16 = 0
+        for key in extras.keys {
+            flags |= Self.extraFlag(for: key)
+        }
+        extraFlags = flags
+    }
 
     var isEmpty: Bool {
         typedCount == 0 && spacing == nil && sizing == nil && border == nil && extras.isEmpty
@@ -1104,6 +1206,8 @@ final class NonInheritedStorage: @unchecked Sendable, Equatable, Hashable {
         clone.stackingExtrasCount = stackingExtrasCount
         clone.borderRadiusCount = borderRadiusCount
         clone.containerRelativeCount = containerRelativeCount
+        clone.fallbackMask = fallbackMask
+        clone.extraFlags = extraFlags
         clone.extras = extras
         return clone
     }
@@ -1174,6 +1278,22 @@ final class NonInheritedStorage: @unchecked Sendable, Equatable, Hashable {
             if isContainerRelative(newValue) { containerRelativeCount &+= 1 }
         }
         extras[name] = newValue
+        let bit = StylePropertySlot.classify(name).nonInheritedFallbackBit
+        if bit != 0 {
+            if newValue != nil {
+                fallbackMask |= bit
+            } else {
+                fallbackMask &= ~bit
+            }
+        }
+        let flag = Self.extraFlag(for: name)
+        if flag != 0 {
+            if newValue != nil {
+                extraFlags |= flag
+            } else {
+                recomputeExtraFlags()
+            }
+        }
     }
 
     static func == (lhs: NonInheritedStorage, rhs: NonInheritedStorage) -> Bool {

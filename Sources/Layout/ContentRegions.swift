@@ -46,15 +46,12 @@ extension LayoutEngine {
             let text = box.textSources.reduce(CGRect.null) { bounds, source in
                 guard source.isVisible else { return bounds }
                 let hasInk: Bool
-                switch source.command {
-                case .text(let text, _, let color, _, _):
-                    hasInk = color.w > 0 && text.contains(where: { !$0.isWhitespace })
-                case .strokedText(let text, _, let color, _, _, let stroke):
+                if let stroke = source.stroke {
                     hasInk =
-                        (color.w > 0 || (stroke.width > 0 && stroke.color.w > 0))
-                        && text.contains(where: { !$0.isWhitespace })
-                default:
-                    hasInk = false
+                        (source.color.w > 0 || (stroke.width > 0 && stroke.color.w > 0))
+                        && source.text.contains(where: { !$0.isWhitespace })
+                } else {
+                    hasInk = source.color.w > 0 && source.text.contains(where: { !$0.isWhitespace })
                 }
                 guard hasInk else { return bounds }
                 return bounds.union(source.bounds.offsetBy(dx: content.minX, dy: content.minY))

@@ -136,7 +136,9 @@ struct FirstLetterStyle {
     }
 
     static func resolve(for container: Box, sheet: StyleSheet) -> FirstLetterStyle? {
-        guard isEligibleContainer(container) else { return nil }
+        guard sheet.hasPseudoElementRules("first-letter"), isEligibleContainer(container) else {
+            return nil
+        }
 
         // Fast path: check this container and its first-in-flow block ancestors.
         // Outer block ::first-letter rules apply first; inner rules override them.

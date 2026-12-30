@@ -666,6 +666,7 @@ extension Box {
     /// visible descendants.
     var textFill: Color {
         let ink = visitedInk ?? color
+        guard style.hasTextFillColor else { return ink }
         let value = self["-webkit-text-fill-color"]
         return value.isEmpty ? ink : parseColor(value, currentColor: ink) ?? ink
     }
@@ -673,7 +674,7 @@ extension Box {
     /// Stroke parameters for `-webkit-text-stroke` and `paint-order` on HTML text.
     /// Returns `nil` when stroke width or alpha is zero so text uses the fill-only glyph atlas.
     var textStroke: TextStroke? {
-        guard !isHidden else { return nil }
+        guard !isHidden, style.hasTextStrokeWidth else { return nil }
         let widthText = self["-webkit-text-stroke-width"].lowercased()
         let width: Double
         switch widthText {

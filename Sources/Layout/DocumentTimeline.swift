@@ -1570,7 +1570,7 @@ package final class DocumentTimeline {
             box.frame.size == .zero ? (previous?.context.referenceBox ?? .zero) : box.frame.size
         let currentColor: Color?
         if box.animatedBaseStyle["color"] == nil && box.inheritedAnimatedBaseStyle["color"] == nil
-            && box.style["color"] == box.cascadedStyle["color"]
+            && box.style.hasSameColor(as: box.cascadedStyle)
         {
             currentColor = box.color
         } else {

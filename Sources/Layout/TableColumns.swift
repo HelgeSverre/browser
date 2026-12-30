@@ -92,7 +92,7 @@ struct TableColumn {
 extension Box {
     /// CSS Sizing 3 §5.2.1. Padding that depends on the width of the table adds nothing to it.
     fileprivate var hasPercentagePadding: Bool {
-        self["padding-left"].contains("%") || self["padding-right"].contains("%")
+        style.hasPercentagePadding
     }
 
     var isPercentageColumnBarrier: Bool { isTableCell || isFlex || isGrid }
