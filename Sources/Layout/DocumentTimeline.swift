@@ -1002,6 +1002,7 @@ package final class DocumentTimeline {
     let origin: Instant
     var states = [Target: State]()
     var animatedTargets: Set<Target> = []
+    private var variableTargets: Set<Target> = []
     var handleIndex: [AnimationHandle: Target] = [:]
     private var nextHandleID: UInt64 = 1
     private var nextCreationOrder: UInt64 = 1
@@ -1052,11 +1053,28 @@ package final class DocumentTimeline {
         return node.root(composed: true) === document
     }
 
+    func removeAnimatedTarget(_ key: Target) {
+        animatedTargets.remove(key)
+        variableTargets.remove(key)
+    }
+
     func updateAnimatedIndex(for key: Target, state: State) {
-        if state.hasAnyEffects {
-            animatedTargets.insert(key)
+        guard state.hasAnyEffects else {
+            removeAnimatedTarget(key)
+            return
+        }
+        animatedTargets.insert(key)
+        if state.transitions.keys.contains(where: { $0.hasPrefix("--") })
+            || state.cssAnimations.contains(where: {
+                $0.rule.animatedProperties.contains { $0.hasPrefix("--") }
+            })
+            || state.webAnimations.contains(where: {
+                $0.rule.animatedProperties.contains { $0.hasPrefix("--") }
+            })
+        {
+            variableTargets.insert(key)
         } else {
-            animatedTargets.remove(key)
+            variableTargets.remove(key)
         }
     }
 
@@ -1082,6 +1100,7 @@ package final class DocumentTimeline {
     package func close() {
         states.removeAll()
         animatedTargets.removeAll()
+        variableTargets.removeAll()
         handleIndex.removeAll()
         pendingEvents.removeAll()
         terminatedHandles.removeAll()
@@ -1501,7 +1520,7 @@ package final class DocumentTimeline {
             handleIndex.removeValue(forKey: anim.handle)
         }
         state.webAnimations.removeAll()
-        animatedTargets.remove(key)
+        removeAnimatedTarget(key)
         return false
     }
 
@@ -1808,6 +1827,22 @@ package final class DocumentTimeline {
         sheet: StyleSheet?
     ) -> [String: String] {
         var overrides = state.sampleMainThreadOverrides(at: time).overrides
+        if let sheet, let node = state.node, let parent, !parent.animatedBaseStyle.isEmpty {
+            var samples: [String: String] = [:]
+            for name in parent.animatedBaseStyle.keys where name.hasPrefix("--") && overrides[name] == nil {
+                samples[name] = parent.style[name]
+            }
+            if !samples.isEmpty {
+                let inherited = sheet.inheritedAnimatedVariables(
+                    samples,
+                    for: node,
+                    pseudoElement: state.pseudo,
+                    containers: box.ancestorContainers,
+                    rootFontSize: box.rootFontSize
+                )
+                overrides.merge(inherited) { direct, _ in direct }
+            }
+        }
         if let sheet, let node = state.node, overrides.keys.contains(where: { $0.hasPrefix("--") }) {
             var sampled = box.cascadedStyle
             for (name, value) in overrides { sampled[name] = value }
@@ -2149,6 +2184,48 @@ package final class DocumentTimeline {
         recomputeLifecycleEventDeadline(at: time)
     }
 
+    /// No layout is required for a computed style read. Walk down the same
+    /// inheritance path as the box tree only when a variable can be animated.
+    private func inheritedSamples(
+        for node: Node,
+        pseudo: String?,
+        sheet: StyleSheet,
+        at time: Instant,
+        containers: [ContainerSnapshot]
+    ) -> [String: String] {
+        var samples: [String: String] = [:]
+        for element in node.flatTreeElementAncestors.reversed() {
+            let key = Target(element, pseudo: nil)
+            if !samples.isEmpty {
+                samples = sheet.inheritedAnimatedVariables(
+                    samples,
+                    for: element,
+                    pseudoElement: nil,
+                    containers: containers,
+                    rootFontSize: states[key]?.context.rootFontSize ?? 16
+                )
+            }
+            if element === node && pseudo == nil { break }
+            guard variableTargets.contains(key), let state = states[key], state.node === element else {
+                continue
+            }
+            for (name, value) in state.sampleMainThreadOverrides(at: time).overrides
+            where name.hasPrefix("--") {
+                samples[name] = value
+            }
+        }
+        if let pseudo, !samples.isEmpty {
+            samples = sheet.inheritedAnimatedVariables(
+                samples,
+                for: node,
+                pseudoElement: pseudo,
+                containers: containers,
+                rootFontSize: states[Target(node, pseudo: pseudo)]?.context.rootFontSize ?? 16
+            )
+        }
+        return samples
+    }
+
     package func computedStyle(
         for node: Node,
         pseudo: String?,
@@ -2158,9 +2235,22 @@ package final class DocumentTimeline {
         containers: @autoclosure () -> [ContainerSnapshot] = []
     ) -> ComputedStyle {
         let key = Target(node, pseudo: pseudo)
-        guard let state = states[key], state.node === node, state.hasAnyEffects else { return base }
+        guard let state = states[key], state.node === node, state.hasAnyEffects || !variableTargets.isEmpty
+        else { return base }
         let time = now()
         var result = base
+        var inherited: [String: String] = [:]
+        if !variableTargets.isEmpty, let sheet {
+            inherited = inheritedSamples(
+                for: node,
+                pseudo: pseudo,
+                sheet: sheet,
+                at: time,
+                containers: containers()
+            )
+            for (name, value) in inherited { result[name] = value }
+        }
+        guard state.hasAnyEffects || !inherited.isEmpty else { return base }
         var ctx = state.context
 
         // 1. Sample `color` first so `currentcolor` resolves against live animated `color`.
@@ -2224,12 +2314,13 @@ package final class DocumentTimeline {
                 result[name] = value
             }
         }
-        if let sheet, props.contains(where: { $0.hasPrefix("--") && result[$0] != base[$0] }) {
+        let changed = inherited.isEmpty ? props : props.union(inherited.keys)
+        if let sheet, changed.contains(where: { $0.hasPrefix("--") && result[$0] != base[$0] }) {
             let dependent = sheet.animatedVariableOverrides(
                 for: node,
                 pseudoElement: pseudo,
                 sampled: result,
-                animated: props,
+                animated: changed,
                 inheriting: parent() ?? [:],
                 containers: containers(),
                 rootFontSize: ctx.rootFontSize
@@ -2254,7 +2345,7 @@ package final class DocumentTimeline {
         let context = sheet.interpolationContext(context)
         if let stale = states[key], stale.node !== node {
             unregisterHandles(of: stale)
-            animatedTargets.remove(key)
+            removeAnimatedTarget(key)
         }
         let previous = states[key].flatMap { $0.node === node ? $0 : nil }
         let hasAnimationName =

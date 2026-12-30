@@ -667,6 +667,53 @@ import Testing
         #expect(page.title == expected.joined(separator: "|"))
     }
 
+    @Test func inheritedAnimatedVariablesReachDescendantsUntilOverridden() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  div { margin-left: var(--step); padding-left: var(--own); height: 4px }
+                </style>
+                <section><div></div><div style="--step:6px"></div><article><div></div></article></section>
+                <div></div>
+                <script>
+                  CSS.registerProperty({name:'--step', syntax:'<length>', inherits:true, initialValue:'6px'});
+                  CSS.registerProperty({name:'--own', syntax:'<length>', inherits:false, initialValue:'3px'});
+                  const host = document.querySelector('section'), samples = [];
+                  function read() {
+                    for (const child of document.querySelectorAll('div')) {
+                      const s = getComputedStyle(child);
+                      samples.push([s.getPropertyValue('--step'), s.marginLeft, s.paddingLeft,
+                                    child.getBoundingClientRect().x].join());
+                    }
+                  }
+                  read();
+                  const effect = host.animate({'--step':['10px','90px'], '--own':['10px','90px']}, 1000);
+                  effect.pause();
+                  for (const ms of [250, 750]) {
+                    effect.currentTime = ms;
+                    read();
+                  }
+                  effect.cancel();
+                  read();
+                  host.style.transition = '--step 1s -500ms linear';
+                  host.style.setProperty('--step', '106px');
+                  read();
+                  document.title = samples.join('|');
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        let expected = [6, 30, 70, 6, 56].flatMap { [$0, 6, $0, 6] }.map { "\($0)px,\($0)px,3px,\($0)" }
+        #expect(page.title == expected.joined(separator: "|"))
+    }
+
     @Test func animatedVariablesRespectWinningLonghandsAndOtherEffects() async throws {
         let page = Page(
             html: """
