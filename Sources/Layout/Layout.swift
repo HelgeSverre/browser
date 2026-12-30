@@ -826,7 +826,12 @@ final class Box {
             // The line box consumes the font size as a layout distance, independent of
             // CoreText's fractional point size used for shaping.
             let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
-            specifiedLineHeight = (factor * layoutFontSize).layoutUnit(scale: engine.scale)
+            // Resolve the multiplier as a single-precision percentage before
+            // truncating to layout units. A repeating ratio can otherwise lose
+            // one unit and move the baseline by a whole device pixel.
+            let scaled = Float(factor * 100) * Float(layoutFontSize)
+            let height = scaled.isFinite ? Double(scaled) / 100 : factor * layoutFontSize
+            specifiedLineHeight = height.layoutUnit(scale: engine.scale)
         case .length(let pixels) where pixels >= 0:
             let height = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
             specifiedLineHeight = height

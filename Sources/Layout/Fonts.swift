@@ -360,7 +360,9 @@ struct FontMetrics {
     }
 
     func baseline(lineHeight: Double) -> Double {
-        // Put any remaining fraction of the leading below the baseline.
-        ascent + floor((lineHeight - ascent - descent) * scale / 2) / scale
+        // Split the leading in layout units before snapping the baseline. An
+        // odd negative unit belongs below the baseline, just like a positive one.
+        let halfLeading = ((lineHeight - ascent - descent) * scale / 2).layoutUnit()
+        return ascent + floor(halfLeading) / scale
     }
 }
