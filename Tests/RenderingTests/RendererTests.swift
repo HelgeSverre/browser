@@ -2635,6 +2635,34 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 4, y: 4), [0, 0, 0, 0])
     }
 
+    func testShadowSpreadPreservesFullCurvesAndScalesPartialCorners() {
+        let box = CGRect(x: 0, y: 0, width: 16, height: 8)
+        let ink = color(0, 0, 0)
+        let corners = CornerRadii(
+            topLeft: CGSize(width: 4, height: 4),
+            topRight: CGSize(width: 8, height: 4),
+            bottomRight: .zero,
+            bottomLeft: .zero
+        )
+        let shadow = BoxShadow(box, color: ink, radii: corners, spread: 8)
+        // At half coverage, a radius of 4 grows by 8 × (1 − 0.5³ × (1 − 0.5³)).
+        // The fully elliptical corner grows by the entire spread on both axes.
+        XCTAssertEqual(
+            shadow.silhouetteRadii,
+            CornerRadii(
+                topLeft: CGSize(width: 11.125, height: 11.125),
+                topRight: CGSize(width: 16, height: 12),
+                bottomRight: .zero,
+                bottomLeft: .zero
+            )
+        )
+        let square = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let circle = BoxShadow(square, color: ink, radii: CornerRadii(5), spread: 15)
+        XCTAssertEqual(circle.silhouetteRadii, CornerRadii(20))
+        let smaller = BoxShadow(square, color: ink, radii: CornerRadii(5), spread: -2)
+        XCTAssertEqual(smaller.silhouetteRadii, CornerRadii(3))
+    }
+
     func testOpaqueRoundedBackgroundMeetsItsSpreadShadowWithoutAGap() throws {
         let document = HTMLParser.parse(
             """
