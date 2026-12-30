@@ -92,8 +92,8 @@ struct WebPlatformTests {
         }
     }
 
-    @Test("Driver clicks require a live, unobstructed target and grant trusted input")
-    func driverClick() async throws {
+    @Test("Driver input requires a live target and dispatches trusted events")
+    func driverInput() async throws {
         let script = sourceFileURL().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "agent/qa/wpt/driver.js")
         let driver = try String(contentsOf: script, encoding: .utf8)
@@ -131,7 +131,42 @@ struct WebPlatformTests {
                   cover.remove();
                   await click();
                   assert_array_equals(events, ["mousedown", "mouseup", "click"]);
-                });
+                }, "click");
+                promise_test(async t => {
+                  const field = document.body.appendChild(document.createElement("input"));
+                  const type = keys => test_driver_internal.send_keys(field, keys);
+                  const events = [];
+                  for (const name of ["keydown", "input", "keyup"]) {
+                    field.addEventListener(name, t.step_func(e => {
+                      assert_true(e.isTrusted);
+                      assert_equals(document.activeElement, field);
+                      events.push(e.type);
+                    }));
+                  }
+                  const stale = type("x");
+                  field.remove();
+                  await promise_rejects_js(t, Error, stale);
+                  document.body.appendChild(field);
+                  field.readOnly = true;
+                  await promise_rejects_js(t, Error, type("x"));
+                  field.readOnly = false;
+                  await promise_rejects_js(t, Error, type("x\\uE015"));
+                  assert_array_equals(events, []);
+                  await Promise.all([type("a"), type("b")]);
+                  assert_equals(field.value, "ab");
+                  assert_array_equals(events, ["keydown","input","keyup","keydown","input","keyup"]);
+                  field.onkeydown = e => e.preventDefault();
+                  await type("c");
+                  assert_equals(field.value, "ab");
+                  field.onkeydown = null;
+                  const other = document.body.appendChild(document.createElement("textarea"));
+                  field.oninput = () => other.focus();
+                  await promise_rejects_js(t, Error, type("de"));
+                  assert_equals(field.value, "abd");
+                  assert_equals(other.value, "");
+                  await test_driver_internal.send_keys(other, "fg");
+                  assert_equals(other.value, "fg");
+                }, "keys");
                 </script>
                 """,
             url: OfflineTransport.origin
@@ -140,8 +175,8 @@ struct WebPlatformTests {
         let report = try await completion(of: page, testDriver: true)
         #expect(report.status == 0)
         #expect(
-            report.tests.map(\.status) == [0],
-            Comment(rawValue: report.tests.first?.message ?? "No result")
+            report.tests.map(\.status) == [0, 0],
+            Comment(rawValue: report.tests.compactMap(\.message).joined(separator: "\n"))
         )
     }
 

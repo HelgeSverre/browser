@@ -129,7 +129,7 @@ package final class OfflineWindows {
             try receive()
             if let result = report(main.page) { return result }
             if testDriver, main.pending == nil, !main.context.isClosed,
-                case .performed(let navigation) = try await driveClick(main.page)
+                case .performed(let navigation) = try await driveInput(main.page)
             {
                 if let navigation { navigate(main, to: navigation) }
                 continue
@@ -168,12 +168,14 @@ package final class OfflineWindows {
         case performed(DocumentNavigation?)
     }
 
-    private struct Click: Decodable {
-        let x, y, scroll: Double
+    private enum DriverAction: Decodable {
+        case rejected
+        case click(x: Double, y: Double, scroll: Double)
+        case keys(text: String)
     }
 
     /// Run one queued action between document tasks, through the same input path as automation.
-    private func driveClick(_ page: Page) async throws -> DriverStep {
+    private func driveInput(_ page: Page) async throws -> DriverStep {
         func evaluate(_ expression: String) async throws -> WebJSONValue? {
             let result = try await page.automationEvaluate(
                 expression: expression,
@@ -184,33 +186,93 @@ package final class OfflineWindows {
             return result.result.value
         }
 
+        func pending() async throws -> DriverAction? {
+            let value = try await evaluate("window.test_driver_internal?.pendingAction?.()")
+            if value == .bool(false) { return .rejected }
+            guard case .string(let payload) = value else { return nil }
+            return try JSONDecoder().decode(DriverAction.self, from: Data(payload.utf8))
+        }
+        guard let action = try await pending() else { return .idle }
         var navigation: DocumentNavigation?
-        var click: Click?
-        for phase in [AutomationPointerPhase.move, .down, .up] {
-            // Recheck after mouse movement, but always release a pressed button.
-            if phase != .up {
-                let value = try await evaluate("window.test_driver_internal?.pendingClick?.()")
-                if value == .bool(false) { return .performed(nil) }
-                guard case .string(let coordinates) = value else { return .idle }
-                click = try JSONDecoder().decode(Click.self, from: Data(coordinates.utf8))
+        switch action {
+        case .rejected: return .performed(nil)
+        case .click(let x, let y, let initialScroll):
+            var scroll = initialScroll
+            for phase in [AutomationPointerPhase.move, .down, .up] {
+                if phase == .down {
+                    guard case .click(_, _, let updated) = try await pending() else { return .performed(nil) }
+                    scroll = updated
+                }
+                let update = try await page.automationDispatchPointer(
+                    phase: phase,
+                    x: x,
+                    y: y,
+                    button: phase == .move ? "none" : "left",
+                    viewport: viewport,
+                    scroll: scroll,
+                    session: session
+                )
+                if let request = update?.navigation {
+                    navigation = request
+                    if phase == .move { break }
+                }
             }
-            guard let click else { return .idle }
-            let update = try await page.automationDispatchPointer(
-                phase: phase,
-                x: click.x,
-                y: click.y,
-                button: phase == .move ? "none" : "left",
-                viewport: viewport,
-                scroll: click.scroll,
-                session: session
-            )
-            if let request = update?.navigation {
-                navigation = request
-                if phase == .move { break }
+        case .keys(let text):
+            do {
+                navigation = try await sendKeys(text, on: page)
+            } catch is NotEditable {
+                _ = try await evaluate("window.test_driver_internal.rejectInput()")
+                return .performed(nil)
             }
         }
-        _ = try await evaluate("window.test_driver_internal.finishClick()")
+        _ = try await evaluate("window.test_driver_internal.finishAction()")
         return .performed(navigation)
+    }
+
+    private struct NotEditable: Error {}
+
+    private func sendKeys(_ text: String, on page: Page) async throws -> DocumentNavigation? {
+        var navigation: DocumentNavigation?
+        let target = try await page.automationEvaluate(
+            expression: "window.test_driver_internal.inputTarget()",
+            session: session
+        )
+        guard let id = target.result.objectId else {
+            throw WebAutomationError.evaluationFailed("Missing input target")
+        }
+        defer { page.automationReleaseObject(id) }
+        guard let field = page.automationNode(forObjectId: id) else {
+            throw WebAutomationError.evaluationFailed("Expected an element for keyboard input")
+        }
+        func editable() -> Bool {
+            field.isConnected && !field.isDisabledFormControl && field["readonly"] == nil
+                && (field.isTextEntryControl || (field.tag == "input" && field.inputType == "number"))
+        }
+        guard editable() else {
+            throw NotEditable()
+        }
+        if page.automationFocusedNode !== field {
+            navigation = try await page.automationFocus(node: field, session: session)?.navigation
+        }
+        for character in text {
+            if navigation != nil { break }
+            try Task.checkCancellation()
+            guard editable(), page.automationFocusedNode === field else {
+                throw NotEditable()
+            }
+            let key = String(character)
+            for kind in [AutomationKeyKind.keyDown, .keyUp] {
+                let update = try await page.automationDispatchKey(
+                    kind: kind,
+                    key: key,
+                    code: "",
+                    text: kind == .keyDown ? key : "",
+                    session: session
+                )
+                if let request = update?.navigation { navigation = request }
+            }
+        }
+        return navigation
     }
 
     private struct NoCompletion: Error {
