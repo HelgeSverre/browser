@@ -1222,24 +1222,7 @@ extension JSInterpreter {
         try executionState.pointee.frameStack.grow(to: first + max(count, 1))
         // Take ownership of the spread source while copying its elements into registers.
         var held = first.take()
-        if count > 0, case .object(let source) = held {
-            let elements = source.elements.buffer
-            if let base = elements.baseAddress {
-                if !source.holdsObjects {
-                    for index in 0..<count {
-                        let destination = first + index
-                        let element = base + index
-                        if element.holdsPlainData, destination.isPlain {
-                            destination.words.pointee = element.words.pointee
-                        } else {
-                            destination.store(element.pointee)
-                        }
-                    }
-                } else {
-                    for index in 0..<count { (first + index).store(base[index]) }
-                }
-            }
-        }
+        if count > 0, case .object(let source) = held { copyElements(of: source, count, to: first) }
         // Recycle temporary spread literal arrays directly instead of dropping them to malloc/free.
         if !isRawSingleSpread, case .object(var source) = held {
             held = .undefined
@@ -1272,6 +1255,26 @@ extension JSInterpreter {
         try executionState.pointee.frameStack.grow(to: elements + 1)
         elements.store(.object(list))
         return try callOther(window, leading + 1, frame, pc, steps: 2)
+    }
+
+    /// Copies the first `count` elements of an array without holes to the registers from `first` on, which
+    /// are in use.
+    @inline(__always)
+    func copyElements(of source: JSObject, _ count: Int, to first: UnsafeMutablePointer<JSValue>) {
+        guard let base = source.elements.buffer.baseAddress else { return }
+        if !source.holdsObjects {
+            for index in 0..<count {
+                let destination = first + index
+                let element = base + index
+                if element.holdsPlainData, destination.isPlain {
+                    destination.words.pointee = element.words.pointee
+                } else {
+                    destination.store(element.pointee)
+                }
+            }
+        } else {
+            for index in 0..<count { (first + index).store(base[index]) }
+        }
     }
 
     /// The elements of the array in the first argument of a window.

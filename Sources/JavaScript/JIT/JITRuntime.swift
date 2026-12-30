@@ -2533,12 +2533,21 @@ private func jsJITCallSlow(
                             Unmanaged.passUnretained(vm).toOpaque()
                         )
                     } else {
+                        // The body reads the receiver in front of its arguments, so the elements go
+                        // behind it in the registers. The array stays alive until the body is done,
+                        // and it may be the receiver that the body changes.
+                        try vm.executionState.pointee.frameStack.grow(to: first + count)
+                        let source = first.take()
+                        vm.copyElements(of: array, count, to: first)
                         ok = direct(
-                            UnsafeRawPointer(array.elements.storage(at: 0)),
+                            UnsafeRawPointer(first),
                             count,
                             UnsafeMutableRawPointer(result),
                             Unmanaged.passUnretained(vm).toOpaque()
                         )
+                        for index in 0..<count { (first + index).end() }
+                        // The general call spreads the array again.
+                        if !ok { first.store(source) }
                     }
                     if ok { first.end() }
                     return ok
