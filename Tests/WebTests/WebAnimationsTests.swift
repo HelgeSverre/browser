@@ -820,6 +820,50 @@ import Testing
         #expect(page.title == "matrix(1, 0, 0, 1, 25, 12.5)")
     }
 
+    @Test func headlessStyleChangeResumesAnimationWithoutAnotherLayoutRead() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                  div { animation: fade 100ms linear paused both }
+                </style>
+                <title>events</title><div id="resumed"></div><div id="still"></div>
+                <script>
+                  const resumed = document.getElementById('resumed');
+                  document.documentElement.offsetHeight;
+                  document.addEventListener('animationend', e => document.title += '|' + e.target.id);
+                  resumed.style.animationPlayState = 'running';
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 200, height: 100)),
+            now: { clock.withLock { $0 } }
+        )
+        let (_, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        func drain() async throws {
+            while let deadline = page.observeTasks(wake).deadline, deadline <= clock.withLock({ $0 }) {
+                guard try await page.runDueTask(session: session) != nil else { break }
+            }
+        }
+        try await drain()
+        #expect(page.title == "events")
+        clock.withLock { $0 = start + .milliseconds(150) }
+        try await drain()
+        #expect(page.title == "events|resumed")
+        clock.withLock { $0 = start + .seconds(1) }
+        try await drain()
+        #expect(page.title == "events|resumed")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func settleFlushesTimerDrivenStyleMutationsToStartTransitions() async throws {
         let session = BrowserSession()
         let page = Page(

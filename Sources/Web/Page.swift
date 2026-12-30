@@ -174,9 +174,12 @@ public final class Page {
     var endsAutomationWaits = false
     let navigatorOverrides = NavigatorOverrides()
     var selectedFiles: [ObjectIdentifier: [SelectedFile]] = [:]
-    private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double, height: Double?) = (
-        0, 0, 0, nil
-    )
+    private typealias StyleInputs = (selectors: UInt64, sheets: UInt64, width: Double, height: Double?)
+    private var styleInputs: StyleInputs {
+        (document.selectorRevision, authorSheets.revision, viewportWidth, viewportHeight)
+    }
+    private var computedStyleInputs: StyleInputs = (0, 0, 0, nil)
+    private var headlessAnimationInputs: StyleInputs?
     private var computedStyles: [DocumentTimeline.Target: ComputedStyle] = [:]
     private var hiddenStyleRoots = Set<ObjectIdentifier>()
     private let scrollOffsets = ElementScrollOffsets()
@@ -354,7 +357,7 @@ public final class Page {
             viewportWidth = box.width
             viewportHeight = box.height
         }
-        let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth, viewportHeight)
+        let inputs = styleInputs
         if computedStyleInputs != inputs {
             computedStyles.removeAll(keepingCapacity: true)
             hiddenStyleRoots.removeAll(keepingCapacity: true)
@@ -526,6 +529,23 @@ public final class Page {
             viewport: clientGeometry?.viewport?.size ?? .zero
         )
         return sampled(inherited)
+    }
+
+    /// Without a paint pass a paused animation has no deadline to pick up a
+    /// changed play state. Refresh only existing CSS targets before sleeping.
+    /// An unrelated style read can already have refreshed the cascade cache.
+    private func syncHeadlessAnimations(_ scripts: ScriptBridge) {
+        let inputs = styleInputs
+        if let previous = headlessAnimationInputs, previous == inputs { return }
+        guard scripts.observesAnimationLifecycleEvents else { return }
+        headlessAnimationInputs = inputs
+        var refreshed = Set<DocumentTimeline.Target>()
+        for animation in timeline.activeAnimations() {
+            guard case .cssAnimation = animation.kind else { continue }
+            let pseudo = ElementSelector.pseudoElementName(animation.pseudoElement)
+            guard refreshed.insert(.init(animation.target, pseudo: pseudo)).inserted else { continue }
+            _ = computedStyle(for: animation.target, pseudoElement: pseudo)
+        }
     }
 
     /// Flush pending style updates into `DocumentTimeline` before `getAnimations()`.
@@ -2785,6 +2805,8 @@ public final class Page {
                     || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
                     || scripts.eventListeners.observes("scrollend")
                     || windowDocument.window.hasPeers
+            } else {
+                syncHeadlessAnimations(scripts)
             }
         }
         for child in inlineFrames.values {
