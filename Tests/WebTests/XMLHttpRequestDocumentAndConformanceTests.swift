@@ -7,6 +7,77 @@ import Testing
 
 @Suite("XMLHttpRequest document bodies and MIME overrides", .serialized)
 struct XMLHttpRequestDocumentAndConformanceTests {
+    @Test func decodesDataURLsWithoutMakingANetworkRequest() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>pending</title>
+                <script>
+                function read(url, charset, binary = false) {
+                  return new Promise(resolve => {
+                    const x = new XMLHttpRequest();
+                    x.open("GET", url);
+                    if (charset) x.overrideMimeType("text/plain; charset=" + charset);
+                    if (binary) x.responseType = "arraybuffer";
+                    x.onload = () => resolve(binary ? new Uint8Array(x.response).join(",") : x.responseText);
+                    x.onerror = () => resolve("error");
+                    x.send();
+                  });
+                }
+                Promise.all([
+                  read("data:text/plain,%80#ignored", "windows-1252"),
+                  read("data:text/plain,%C3%B1", "UTF-7"),
+                  read("data:text/plain,%FF%FE%41%00", "iso-2022-cn"),
+                  read("data:text/plain,xyz", "HZ-gb-2312"),
+                  read("data:text/plain;charset=replacement,"),
+                  read("data:application/octet-stream;base64,AP8=", null, true)
+                ]).then(values => document.title = values.join("|"), e => document.title = e.name);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: ["connect-src data:"])
+        try await waitForResult(on: page, session: session)
+        #expect(page.title == "€|ñ|A|\u{FFFD}||0,255")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: ["connect-src data:", "connect-src 'none'"])
+    func localRequestsRespectPolicyAndCanBeAborted(_ policy: String) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>pending</title>
+                <script>
+                function read(url, abortAt) {
+                  return new Promise(resolve => {
+                    const x = new XMLHttpRequest(), log = [];
+                    x.open("GET", url);
+                    x.onreadystatechange = () => { if (x.readyState === abortAt) x.abort(); };
+                    for (const type of ["error", "abort", "load"]) {
+                      x.addEventListener(type, () => log.push(type + x.status));
+                    }
+                    x.onloadend = () => resolve(log.join(" "));
+                    x.send();
+                    log.push("sent");
+                    if (abortAt === 1) x.abort();
+                  });
+                }
+                Promise.all([read("data:,x", 1), read("data:,y", 2), read("data:;base64,?")])
+                  .then(values => document.title = values.join("|"), e => document.title = e.name);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: [policy])
+        try await waitForResult(on: page, session: session)
+        let second = policy == "connect-src data:" ? "abort0" : "error0"
+        #expect(page.title == "sent abort0|sent \(second)|sent error0")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func serializesHTMLAndXMLDocumentBodiesWithUTF8ContentTypes() async throws {
         try await withLoopbackServer { line, headers, body in
             let type = headers["content-type"] ?? ""

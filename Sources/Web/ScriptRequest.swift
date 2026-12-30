@@ -329,19 +329,14 @@ final class ScriptRequest: JSReferenceHolder {
             guard !isBlob || (options.method == "GET" && blob != nil),
                 let target = URL(string: String(url.prefix { $0 != "#" }))
             else { throw JSError.type("Failed to fetch") }
-            try validateLocalConnection(
+            let response = Self.localResponse(
                 target,
-                resolvedBlob: isBlob,
+                blob: isBlob ? blob : nil,
+                range: headers.get("range"),
                 fetches: fetches,
                 in: context,
                 settings: settings
             )
-            let response: Response?
-            if isBlob {
-                response = blob?.response(url: target, range: headers.get("range"))
-            } else {
-                response = try? dataURLResponse(target)
-            }
             guard let response else { throw JSError.type("Failed to fetch") }
             if !options.integrity.isEmpty {
                 let targetForIntegrity =
@@ -421,13 +416,15 @@ final class ScriptRequest: JSReferenceHolder {
         try fetches.observeAbort(self.signal, for: id, in: context)
     }
 
-    private func validateLocalConnection(
+    static func localResponse(
         _ target: URL,
-        resolvedBlob: Bool,
+        blob: BlobURLStore.Blob? = nil,
+        range: String? = nil,
         fetches: ScriptFetches,
         in context: JSContext,
         settings: Settings
-    ) throws {
+    ) -> Response? {
+        let resolvedBlob = blob != nil
         let allowed =
             resolvedBlob
             ? settings.policy.allowsResolvedBlobConnection(target)
@@ -451,8 +448,10 @@ final class ScriptRequest: JSReferenceHolder {
                     columnNumber: position?.column
                 )
             }
-            throw JSError.type("Failed to fetch")
+            return nil
         }
+        if let blob { return blob.response(url: target, range: range) }
+        return try? dataURLResponse(target)
     }
 
 }

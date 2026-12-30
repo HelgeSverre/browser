@@ -39,6 +39,16 @@ package enum WebTextEncoding: Sendable, Hashable {
         }
     }
 
+    /// These legacy labels select the replacement decoder for response text.
+    /// The TextDecoder and TextDecoderStream constructors must still reject them.
+    static func isReplacementLabel(_ label: String) -> Bool {
+        switch normalizeLabel(label) {
+        case "csiso2022kr", "hz-gb-2312", "iso-2022-cn", "iso-2022-cn-ext", "iso-2022-kr", "replacement":
+            true
+        default: false
+        }
+    }
+
     /// Trims leading and trailing ASCII whitespace and ASCII-lowercases `label`
     /// per WHATWG Encoding §4.2.
     private static func normalizeLabel(_ label: String) -> String {

@@ -64,7 +64,11 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
     }
     private var generation = 0
     private var head: Response?
-    private var decoder: TextEncodingInstaller.DecoderState?
+    private enum TextDecoder {
+        case streaming(TextEncodingInstaller.DecoderState)
+        case replacement
+    }
+    private var decoder: TextDecoder?
     private var overrideCharset: String?
     private var text = ""
     private var bytes = Data()
@@ -343,19 +347,21 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
             throw JSHostException("SecurityError", "Forbidden method")
         }
         guard let parsed = try? ScriptRequest.parse(address, base: settings().base()),
-            let url = URL(string: parsed.href)
+            let url = URL(string: String(parsed.href.prefix { $0 != "#" }))
         else { throw JSHostException("SyntaxError", "Invalid request URL") }
         guard arguments.count < 3 || arguments[2].isTruthy else {
             throw JSHostException("InvalidAccessError", "Synchronous requests are unavailable")
         }
-        guard url.isWebAddress, url.user == nil, url.password == nil,
+        guard url.isWebAddress || url.scheme == "data", url.user == nil, url.password == nil,
             arguments.dropFirst(3).prefix(2).allSatisfy({ value in
                 switch value {
                 case .null, .undefined: true
                 default: false
                 }
             })
-        else { throw JSHostException("NotSupportedError", "Expected HTTP(S) without URL credentials") }
+        else {
+            throw JSHostException("NotSupportedError", "Expected HTTP(S) or data URL without credentials")
+        }
 
         cancelTransfer()
         clearResponse()
@@ -409,7 +415,9 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
             fields.prepareBody(contentType: type, isText: isText)
             outgoing = FetchMethod(method.name, body: data)!
             // XHR §3.5.6 decides here whether the upload is observed. Later listeners do not change that.
-            if (uploadObject?.hostState as? ScriptXMLHttpRequestEventTarget)?.listeners.hasAny == true {
+            if url.isWebAddress,
+                (uploadObject?.hostState as? ScriptXMLHttpRequestEventTarget)?.listeners.hasAny == true
+            {
                 upload = Upload(length: data.count)
             }
         }
@@ -424,21 +432,38 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
             guard generation == current, sending else { return }
         }
         let environment = settings()
-        let id = fetches.enqueue(
-            .stream { [object] update in
-                try withExtendedLifetime(object) { try self.receive(update, generation: current) }
-            },
-            url: url,
-            client: environment.client,
-            referrer: RequestReferrer(environment.client, policy: environment.policy.referrerPolicy),
-            method: outgoing,
-            headers: fields,
-            credentials: withCredentials ? .include : .sameOrigin,
-            policy: environment.policy,
-            initiatorType: "xmlhttprequest",
-            observesUpload: upload != nil,
-            context: context
-        )
+        let consumer = ScriptFetches.Consumer.stream { [object] update in
+            try withExtendedLifetime(object) { try self.receive(update, generation: current) }
+        }
+        let id: Int
+        if url.scheme == "data" {
+            let response = ScriptRequest.localResponse(
+                url,
+                fetches: fetches,
+                in: context,
+                settings: environment
+            )
+            id = fetches.enqueueLocal(
+                response,
+                for: consumer,
+                client: environment.client,
+                initiatorType: "xmlhttprequest"
+            )
+        } else {
+            id = fetches.enqueue(
+                consumer,
+                url: url,
+                client: environment.client,
+                referrer: RequestReferrer(environment.client, policy: environment.policy.referrerPolicy),
+                method: outgoing,
+                headers: fields,
+                credentials: withCredentials ? .include : .sameOrigin,
+                policy: environment.policy,
+                initiatorType: "xmlhttprequest",
+                observesUpload: upload != nil,
+                context: context
+            )
+        }
         transfer = (id, fetches.now())
         updateDeadline()
     }
@@ -533,9 +558,12 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
     }
 
     private func decodeText(_ chunk: Data, stream: Bool) throws {
-        if let decoder {
-            text += try TextEncodingInstaller.decode(Array(chunk), state: decoder, stream: stream)
+        switch decoder {
+        case .streaming(let state):
+            text += try TextEncodingInstaller.decode(Array(chunk), state: state, stream: stream)
             return
+        case .replacement: return
+        case nil: break
         }
         bytes.append(chunk)
         // A split BOM takes priority over both the override and the HTTP charset.
@@ -545,12 +573,19 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
         {
             return
         }
-        let encoding =
-            WebTextEncoding.bom(bytes) ?? (overrideCharset ?? head?.charset).flatMap(
-                WebTextEncoding.init(label:)
-            ) ?? .utf8
+        let bom = WebTextEncoding.bom(bytes)
+        let label = overrideCharset ?? head?.charset
+        if bom == nil, let label, WebTextEncoding.isReplacementLabel(label) {
+            // One decoding error for the entire nonempty stream (Encoding §14.1).
+            guard !bytes.isEmpty else { return }
+            decoder = .replacement
+            text = "\u{FFFD}"
+            bytes = Data()
+            return
+        }
+        let encoding = bom ?? label.flatMap(WebTextEncoding.init(label:)) ?? .utf8
         let state = TextEncodingInstaller.DecoderState(encoding: encoding, fatal: false, ignoreBOM: false)
-        decoder = state
+        decoder = .streaming(state)
         let input = Array(bytes)
         bytes = Data()
         text += try TextEncodingInstaller.decode(input, state: state, stream: stream)
@@ -587,7 +622,8 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
             if responseType.isText {
                 try decodeText(Data(), stream: false)
             }
-            try fire("progress")
+            // A buffered data response already reported its complete body in one turn.
+            if url?.scheme != "data" { try fire("progress") }
             if generation == current, sending { try finish("load") }
         case .failure, .policyFailure:
             try finish("error")
