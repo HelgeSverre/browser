@@ -275,6 +275,26 @@ enum CSSPropertyValue {
         }
 
         switch name {
+        case "initial-letter":
+            // CSS Inline 3 allows the drop/raise keyword on either side of the size.
+            var parts = splitWhitespace(input.asciiLowercased)
+            if parts == ["normal"] { return "normal" }
+            guard (1...2).contains(parts.count) else { return nil }
+            if parts.count == 2, parts[0] == "raise" || parts[0] == "drop" { parts.swapAt(0, 1) }
+            guard let size = cssNumber(parts[0]), size >= 1 else { return nil }
+            let number = serialize(size)
+            guard parts.count == 2 else { return number }
+            if parts[1] == "raise" || parts[1] == "drop" { return number + " " + parts[1] }
+            guard let sink = normalizedPositiveInteger(parts[1]) else { return nil }
+            return number + " " + sink
+        case "initial-letter-align":
+            let parts = splitWhitespace(input.asciiLowercased)
+            if parts == ["border-box"] { return "border-box" }
+            // Preserve the leading-prefixed baseline forms supported by first-letter layout.
+            guard parts.count == 1 || (parts.count == 2 && parts[0] == "leading"),
+                let last = parts.last, ["alphabetic", "ideographic", "hanging"].contains(last)
+            else { return nil }
+            return parts.joined(separator: " ")
         case "color-scheme": return normalizedColorScheme(input)
         case "animation-duration", "animation-delay", "animation-iteration-count", "animation-name",
             "animation-direction", "animation-fill-mode", "animation-play-state", "animation-timing-function",
@@ -491,7 +511,7 @@ enum CSSPropertyValue {
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
             "border-inline-start-width", "border-inline-end-width",
             "border-block-start-width", "border-block-end-width",
-            "outline-width", "column-rule-width":
+            "outline-width", "column-rule-width", "-webkit-text-stroke-width":
             let lower = input.asciiLowercased
             if ["thin", "medium", "thick"].contains(lower) { return lower }
             if input.utf8.contains(0x28) { return mathFunction(input) }
@@ -743,7 +763,7 @@ enum CSSPropertyValue {
     /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
     static let lineProperties: Set<String> = [
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
-        "hyphenate-limit-chars",
+        "hyphenate-limit-chars", "initial-letter", "initial-letter-align",
         "text-decoration-line", "text-decoration-style", "text-decoration-thickness",
         "text-emphasis-style", "text-emphasis-position", "text-emphasis-skip",
         "text-align",

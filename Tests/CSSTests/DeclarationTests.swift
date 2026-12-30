@@ -1899,6 +1899,56 @@ struct DeclarationTests {
         #expect(resolved.value(for: "field-sizing") == "fixed")
     }
 
+    @Test func initialLetterRejectsInvalidSizeSinkAndAlignment() {
+        for value in ["normal", "1", "2.5 +2", "3 drop", "2 RAISE", "drop 3", "calc(2 + 1)"] {
+            #expect(StyleSheet.supports("initial-letter: \(value)"))
+        }
+        for value in ["0", ".9", "3px", "normal 1", "2 0", "2 -1", "2 1.0", "3 1e1", "2 2 drop"] {
+            #expect(!StyleSheet.supports("initial-letter: \(value)"))
+        }
+        for value in ["alphabetic", "ideographic", "hanging", "border-box"] {
+            #expect(StyleSheet.supports("initial-letter-align: \(value)"))
+        }
+        #expect(!StyleSheet.supports("initial-letter-align: hanging alphabetic"))
+        #expect(StyleSheet.supports("initial-letter-align: leading hanging"))
+        #expect(!StyleSheet.supports("initial-letter-align: leading border-box"))
+        #expect(!StyleSheet.supports("initial-letter-align: bogus"))
+
+        let style = StyleSheet(
+            """
+            p { --cap: RAISE 3; initial-letter: var(--cap); initial-letter: 2 0;
+                initial-letter-align: hanging; initial-letter-align: bogus }
+            """,
+            viewportWidth: 320
+        ).style(for: Node(tag: "p"))
+        #expect(style["initial-letter"] == "3 raise")
+        #expect(style["initial-letter-align"] == "hanging")
+    }
+
+    @Test func textStrokeRequiresOneNonnegativeLineWidthAtMost() {
+        for width in ["0", "2px", ".5em", "thin", "medium", "thick", "calc(-1px)"] {
+            #expect(StyleSheet.supports("-webkit-text-stroke-width: \(width)"))
+            #expect(StyleSheet.supports("-webkit-text-stroke: currentColor \(width)"))
+        }
+        for width in ["-1px", "3", "2%", "1s", "1bad", "1px thin"] {
+            #expect(!StyleSheet.supports("-webkit-text-stroke-width: \(width)"))
+            #expect(!StyleSheet.supports("-webkit-text-stroke: \(width) green"))
+        }
+        #expect(StyleSheet.supports("-webkit-text-stroke: red"))
+        #expect(!StyleSheet.supports("-webkit-text-stroke: red blue"))
+        #expect(!StyleSheet.supports("-webkit-text-stroke: thin 2px"))
+
+        let style = StyleSheet(
+            """
+            p { -webkit-text-stroke: 2px red; -webkit-text-stroke: -1px green;
+                -webkit-text-stroke-width: 5% }
+            """,
+            viewportWidth: 320
+        ).style(for: Node(tag: "p"))
+        #expect(style["-webkit-text-stroke-width"] == "2px")
+        #expect(style["-webkit-text-stroke-color"].flatMap(serializedCSSColor) == "rgb(255, 0, 0)")
+    }
+
     @Test func textEmphasisValidatesExpandsAndInherits() {
         #expect(StyleSheet.propertyValue("none", for: "text-emphasis-style") == "none")
         #expect(StyleSheet.propertyValue("filled", for: "text-emphasis-style") == "filled circle")

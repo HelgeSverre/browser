@@ -1098,7 +1098,7 @@ final class CSSParser {
 /// The shorthands whose expansion rejects every invalid value.
 private let validatedShorthands: Set<String> = [
     "white-space", "animation", "transition", "grid", "grid-template", "place-content", "place-items",
-    "place-self", "list-style",
+    "place-self", "list-style", "-webkit-text-stroke",
 ]
 
 private let supportedPropertyNames = Set(CSSProperty.allCases.map(\.rawValue))
