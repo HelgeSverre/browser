@@ -50,13 +50,19 @@ one row per top-level WPT directory. Keep the suites separate.
   harness errors. A page with no report contributes no assertions.
 - Reference tests compare initial 800 × 600 software renders against direct
   references. A MATCH needs every `!=` reference to differ and, when `==`
-  references exist, at least one to be identical. Identical solid renders are
-  inconclusive (SOLID). There is no wait for async changes, chained references
-  or font stabilization.
+  references exist, at least one to match. Comparisons are exact unless the
+  manifest declares [fuzzy ranges](https://web-platform-tests.org/writing-tests/reftests.html#fuzzy-matching).
+  A rule for the specific test, reference and relation takes precedence over the
+  page default. For differences, both the maximum channel difference and the
+  differing pixel count must lie inside their inclusive ranges. The pinned
+  wptrunner accepts identical images when either range starts at zero.
+  A matching solid test image is inconclusive (SOLID). There is no wait for
+  async changes, chained references or font stabilization.
 - Crash tests report LOADED for a clean initial load. Later crashes can be
   missed. CRASH indicates loss of the worker or its reporting channel.
 - SKIP covers manual, visual, accessibility, print and WebDriver tests,
-  JS shell variants and unsupported reference metadata. PENDING counts
+  JS shell variants and unsupported reference metadata such as malformed
+  fuzzy ranges, viewport sizes and DPI overrides. PENDING counts
   entries with no record yet, including paths outside a prefix.
 
 The controller starts upstream wptserve on one ephemeral HTTP loopback port

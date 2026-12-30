@@ -1,3 +1,22 @@
+struct ReftestReference: Decodable {
+    struct Fuzzy: Decodable {
+        let channel: ClosedRange<Int>
+        let pixels: ClosedRange<Int>
+    }
+
+    let url: String
+    let relation: String
+    let fuzzy: Fuzzy?
+
+    func matches(maximum: Int, count: Int) -> Bool {
+        guard let fuzzy else { return count == 0 }
+        // wptrunner's check_pass accepts identical images if either lower bound
+        // is zero. Non-identical images must satisfy both inclusive ranges.
+        if count == 0 { return fuzzy.channel.lowerBound == 0 || fuzzy.pixels.lowerBound == 0 }
+        return fuzzy.channel.contains(maximum) && fuzzy.pixels.contains(count)
+    }
+}
+
 enum ReftestOutcome: String {
     case match = "MATCH"
     case mismatch = "MISMATCH"
@@ -6,7 +25,7 @@ enum ReftestOutcome: String {
 
     struct Comparison {
         let relation: String
-        let identical: Bool
+        let matches: Bool
         let solid: Bool
     }
 
@@ -19,7 +38,7 @@ enum ReftestOutcome: String {
             switch comparison.relation {
             case "==":
                 hasMatchReference = true
-                guard comparison.identical else { continue }
+                guard comparison.matches else { continue }
                 if comparison.solid {
                     matchedSolidReference = true
                 } else {
@@ -28,7 +47,7 @@ enum ReftestOutcome: String {
             case "!=":
                 // A negative reference must differ even when another
                 // positive reference already matches.
-                if comparison.identical { return .mismatch }
+                if comparison.matches { return .mismatch }
             default:
                 return .error
             }
