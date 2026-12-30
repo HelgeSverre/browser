@@ -65,6 +65,21 @@ The initial implementation should support streaming calls even if its first
 network loader buffers content. This preserves correct `script` and encoding
 restart architecture.
 
+### HTML without an encoding declaration
+
+Browser uses UTF-8 for both HTTP and local HTML when the BOM, transport
+charset, byte prescan and eligible same-origin parent supply no encoding.
+[HTML’s encoding sniffing algorithm](https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding)
+leaves this last choice to the implementation. A fixed default keeps modern
+UTF-8 documents readable across locales and avoids guessing from the bytes.
+Malformed sequences produce U+FFFD. Legacy pages can declare their
+encoding to avoid data loss.
+
+This differs from Chrome 159 in our macOS comparison. Chrome decodes
+unlabelled bytes `C3 A9` as `Ã©` in windows-1252 while Browser reads `é`.
+The WPT `/encoding/sniffing.html` expects windows-1252, so it remains a
+known failure under this policy.
+
 ### Character reference lookup
 
 The canonical [entities JSON resource](https://html.spec.whatwg.org/entities.json)

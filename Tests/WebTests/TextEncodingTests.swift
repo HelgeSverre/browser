@@ -66,6 +66,15 @@ struct TextEncodingTests {
                 )
             )
         }
+        let unlabelled = decode(Data("café".utf8))
+        #expect(unlabelled.encoding == .utf8)
+        #expect(unlabelled.text == "café")
+        let legacy = Data([0x63, 0x61, 0x66, 0xE9])
+        let malformed = decode(legacy)
+        #expect(malformed.encoding == .utf8)
+        #expect(malformed.text == "caf\u{FFFD}")
+        #expect(decode(legacy, "windows-1252").text == "café")
+
         let declared = decode(prefix + [0x82, 0xA0])
         #expect(declared.text.hasSuffix("あ"))
         #expect(decode(prefix + [0xB0, 0xA1], "euc-kr").text.hasSuffix("가"))
