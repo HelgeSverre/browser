@@ -332,10 +332,24 @@ public final class JSContext {
         }
     }
 
-    /// Creates a reusable linked-module graph. The host owns both identities and request resolution.
+    package func parseJSONModule(_ source: String) throws -> JSModuleRecord {
+        JSModuleRecord(defaultExport: try parseJSON(source), context: self)
+    }
+
+    /// Convenience for hosts that load only JavaScript.
     package func makeModuleGraph(
         records: [String: JSModuleRecord],
         resolve: @escaping (String, String) throws -> String
+    ) throws -> JSModuleGraph {
+        let keyed = Dictionary(uniqueKeysWithValues: records.map { (JSModuleKey($0.key), $0.value) })
+        return try makeModuleGraph(records: keyed) { importer, request in
+            try JSModuleKey(resolve(importer, request.javaScriptSpecifier()))
+        }
+    }
+
+    package func makeModuleGraph(
+        records: [JSModuleKey: JSModuleRecord],
+        resolve: @escaping (String, JSModuleRequest) throws -> JSModuleKey
     ) throws -> JSModuleGraph {
         try requireLive()
         return JSModuleGraph(context: self, records: records, resolve: resolve)

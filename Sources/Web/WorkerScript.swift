@@ -281,8 +281,8 @@ struct WorkerScript: Sendable {
             policy: policy.referrerPolicy,
             options: .default
         )
-        try map.loadDependencies(of: identity) { url, parent in
-            try imports.load { try await fetchModule(url, from: parent) }
+        try map.loadDependencies(of: identity) { request in
+            try imports.load { try await fetchModule(request) }
         }
         let graph = try map.moduleGraph()
         try graph.link(identity)
@@ -317,11 +317,14 @@ struct WorkerScript: Sendable {
         )
     }
 
-    func fetchModule(_ url: URL, from referrer: ModuleMap.Referrer) async throws -> Response {
-        try await fetch(
+    func fetchModule(_ request: ModuleMap.Request) async throws -> Response {
+        let url = request.url
+        let referrer = request.referrer
+        return try await fetch(
             url,
             blob: url.scheme == "blob" ? policy.blobURLs.resolve(url.absoluteString) : nil,
             kind: .module(referrer.credentials),
+            moduleType: request.type,
             from: referrer.base,
             referrerPolicy: referrer.policy
         )
@@ -331,6 +334,7 @@ struct WorkerScript: Sendable {
         _ url: URL,
         blob: BlobURLStore.Blob?,
         kind: ScriptKind,
+        moduleType: JSModuleType = .javaScript,
         from parent: URL,
         referrerPolicy: ReferrerPolicy
     )
@@ -340,7 +344,7 @@ struct WorkerScript: Sendable {
         let response = try await imports.fetch {
             if url.scheme == "blob" {
                 guard let response = blob?.response(url: url, range: nil),
-                    policy.allowsResolvedBlobScript(response, options: .default)
+                    policy.allowsResolvedBlobScript(response, options: .default, moduleType: moduleType)
                 else { throw BrowserSessionError.policyRejected }
                 return response
             }
@@ -349,7 +353,11 @@ struct WorkerScript: Sendable {
                 from: client,
                 credentials: credentials ?? .sameOrigin,
                 referrer: RequestReferrer(parent, policy: referrerPolicy),
-                requestPolicy: policy.externalScriptRequestPolicy(for: kind, options: .default),
+                requestPolicy: policy.externalScriptRequestPolicy(
+                    for: kind,
+                    options: .default,
+                    moduleType: moduleType
+                ),
                 opaqueImport: credentials == nil,
                 destination: .script,
                 inspector: policy.network?.source(.script, from: parent, policy: "Script policy"),
@@ -357,7 +365,7 @@ struct WorkerScript: Sendable {
             )
         }
         guard (200..<300).contains(response.status),
-            ScriptPolicy.javaScriptTypes.contains(response.mimeType ?? "")
+            moduleType.accepts(response)
         else {
             throw URLError(.badServerResponse)
         }

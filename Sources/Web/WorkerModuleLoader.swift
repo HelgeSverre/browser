@@ -69,7 +69,7 @@ final class WorkerModuleLoader {
         active = Task { [script, schedule] in
             let response: Result<Response, Error>
             do {
-                response = .success(try await script.fetchModule(request.url, from: request.referrer))
+                response = .success(try await script.fetchModule(request))
             } catch {
                 response = .failure(error)
             }

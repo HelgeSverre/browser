@@ -2,7 +2,7 @@ import Foundation
 import JavaScript
 import Networking
 
-/// Per-realm module identities are request URLs. Resolve each module's
+/// Per-realm module identities pair the requested URL and module type. Resolve each module's
 /// dependencies and import metadata against its final response URL.
 final class ModuleMap {
     struct Referrer: Sendable {
@@ -15,7 +15,9 @@ final class ModuleMap {
     struct Request: Sendable {
         let url: URL
         let referrer: Referrer
+        var type: JSModuleType = .javaScript
         var integrity = ""
+        var key: JSModuleKey { JSModuleKey(url.absoluteString, type: type) }
     }
 
     struct Reply: Sendable {
@@ -32,13 +34,13 @@ final class ModuleMap {
 
     /// Keep traversal state across suspensions without sharing realm objects with the transport.
     final class Graph {
-        let entry: String
-        fileprivate var pending: [(identity: String, parent: Referrer)]
-        fileprivate var visited: Set<String> = []
+        let entry: JSModuleKey
+        fileprivate var pending: [(identity: JSModuleKey, parent: Referrer)]
+        fileprivate var visited: Set<JSModuleKey> = []
 
-        init(_ entry: String, from parent: Referrer) {
-            self.entry = entry
-            pending = [(entry, parent)]
+        init(_ entry: String, type: JSModuleType = .javaScript, from parent: Referrer) {
+            self.entry = JSModuleKey(entry, type: type)
+            pending = [(self.entry, parent)]
         }
     }
 
@@ -46,10 +48,10 @@ final class ModuleMap {
     let resolver: ModuleResolver
     /// Receives each request that a policy stopped, with the address it stopped at.
     var didReject: ((Request, URL) -> Void)?
-    private var failures: [String: Error] = [:]
-    private var records: [String: JSModuleRecord] = [:]
+    private var failures: [JSModuleKey: Error] = [:]
+    private var records: [JSModuleKey: JSModuleRecord] = [:]
     private var referrers: [String: Referrer] = [:]
-    private var dependencies: [String: [JSString: String]] = [:]
+    private var dependencies: [String: [JSModuleRequest: JSModuleKey]] = [:]
     /// The distinct fetch options of classic scripts, indexed by [[HostDefined]].
     private var classicOptions: [ScriptFetchOptions] = []
 
@@ -77,13 +79,14 @@ final class ModuleMap {
         )
         // Static imports resolve when the script is prepared. Linking and
         // graph traversal must use those same identities after later maps.
-        var resolved: [JSString: String] = [:]
+        var resolved: [JSModuleRequest: JSModuleKey] = [:]
         for request in record.requestedModules {
-            let name = try request.javaScriptSpecifier()
-            resolved[request.specifier] = try resolver.resolve(name, relativeTo: base).absoluteString
+            let type = try request.moduleType()
+            let url = try resolver.resolve(request.specifier.text, relativeTo: base)
+            resolved[request] = JSModuleKey(url.absoluteString, type: type)
         }
         dependencies[identity] = resolved
-        records[identity] = record
+        records[JSModuleKey(identity)] = record
         referrers[identity] = Referrer(
             base: base,
             credentials: credentials,
@@ -101,14 +104,21 @@ final class ModuleMap {
     }
 
     func register(_ result: Result<Response, Error>, for request: Request) throws {
-        let key = request.url.absoluteString
+        let key = request.key
         // The parser and an inserted script can fetch one module at the same time. The first reply counts.
         guard records[key] == nil else { return }
+        if let failure = failures[key] { throw failure }
         do {
             let response = try result.get()
+            guard key.type.accepts(response) else { throw JSError.type("module MIME type mismatch") }
+            let source = ScriptBodyInit.decodeText(response.data)
+            if key.type == .json {
+                records[key] = try context.parseJSONModule(source)
+                return
+            }
             try register(
-                String(decoding: response.data, as: UTF8.self),
-                identity: key,
+                source,
+                identity: key.identity,
                 base: response.url,
                 credentials: request.referrer.credentials,
                 policy: response.referrerPolicy ?? request.referrer.policy,
@@ -149,7 +159,7 @@ final class ModuleMap {
         }
         let url = try resolver.resolve(request.specifier, relativeTo: parent.base)
         return DynamicImport(
-            graph: Graph(url.absoluteString, from: parent),
+            graph: Graph(url.absoluteString, type: try request.request.moduleType(), from: parent),
             promise: try context.makePromise()
         )
     }
@@ -180,9 +190,9 @@ final class ModuleMap {
 
     func pendingFetch(in graph: Graph) -> Request? {
         guard let (key, parent) = graph.pending.last, records[key] == nil,
-            failures[key] == nil, let url = URL(string: key)
+            failures[key] == nil, let url = URL(string: key.identity)
         else { return nil }
-        return Request(url: url, referrer: parent)
+        return Request(url: url, referrer: parent, type: key.type)
     }
 
     /// Serial loaders leave an unresolved identity on the stack until the reply arrives.
@@ -209,37 +219,37 @@ final class ModuleMap {
 
     func register(_ reply: Reply, in graph: Graph) throws {
         try register(reply.response, for: reply.request)
-        try appendDependencies(of: reply.request.url.absoluteString, to: graph)
+        try appendDependencies(of: reply.request.key, to: graph)
     }
 
-    private func appendDependencies(of identity: String, to graph: Graph) throws {
-        guard let record = records[identity], let parent = referrers[identity] else {
+    private func appendDependencies(of key: JSModuleKey, to graph: Graph) throws {
+        // JSON modules have neither imports nor referring script metadata.
+        guard key.type == .javaScript else { return }
+        let identity = key.identity
+        guard let record = records[key], let parent = referrers[identity] else {
             throw JSError.reference("Module record is unavailable")
         }
         for request in record.requestedModules.reversed() {
-            guard let key = dependencies[identity]?[request.specifier] else {
+            guard let key = dependencies[identity]?[request] else {
                 throw JSError.reference("Module dependency is unavailable")
             }
             graph.pending.append((key, parent))
         }
     }
 
-    func loadDependencies(of identity: String, fetch: (URL, Referrer) throws -> Response) throws {
+    func loadDependencies(of identity: String, fetch: (Request) throws -> Response) throws {
         guard let source = referrers[identity] else {
             throw JSError.reference("Module record is unavailable")
         }
-        try load(Graph(identity, from: source), fetch: fetch)
-    }
-
-    func load(_ graph: Graph, fetch: (URL, Referrer) throws -> Response) throws {
+        let graph = Graph(identity, from: source)
         while let request = try nextRequest(in: graph) {
-            try register(Result { try fetch(request.url, request.referrer) }, for: request)
+            try register(Result { try fetch(request) }, for: request)
         }
     }
 
     func moduleGraph() throws -> JSModuleGraph {
-        try context.makeModuleGraph(records: records) { [dependencies] identity, specifier in
-            guard let key = dependencies[identity]?[JSString(specifier)] else {
+        try context.makeModuleGraph(records: records) { [dependencies] identity, request in
+            guard let key = dependencies[identity]?[request] else {
                 throw JSError.reference("Module dependency is unavailable")
             }
             return key

@@ -66,6 +66,16 @@ struct WorkerLoadingTests {
         try await drain(page, until: "Script error.,,0,0,true/Script error.,,0,0,true")
     }
 
+    @Test func workerJSONImports() async throws {
+        let page = try await load(
+            """
+            const worker = new Worker('values.js', {type: 'module'});
+            worker.onmessage = e => document.title = e.data;
+            """
+        )
+        try await drain(page, until: "7/true")
+    }
+
     @Test func moduleMapIsSharedOnlyInsideOneWorker() async throws {
         await session.setDocumentCookie("color=red; Path=/", for: document)
         let page = try await load(
@@ -1891,6 +1901,16 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             body = "fetch('pending.js'); onmessage = () => setTimeout(() => postMessage('responsive'), 0)"
         case "/dir/reject-entry.js":
             body = "await Promise.reject(new Error('failure'))"
+        case "/dir/values.js":
+            body = """
+                import first from './value' with { type: 'json' };
+                const options = { with: { type: 'json' } };
+                Promise.all([import('./value', options), import('./second', options)])
+                  .then(([a, b]) => postMessage((first.n + b.default) + '/' + (a.default === first)));
+                """
+        case "/dir/value", "/dir/second":
+            headers["Content-Type"] = "application/json"
+            body = url.path == "/dir/value" ? #"{"n":3}"# : "4"
         case "/dir/dynamic.js":
             body = "import './redirect-importer.js'"
         case "/dir/redirect-importer.js":
