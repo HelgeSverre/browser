@@ -46,7 +46,32 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
         } else if request.url?.path == "/schedule" {
             let method = request.url?.query == "frame" ? "requestAnimationFrame" : "setTimeout"
             let destination = request.url?.query == "slow" ? "/waiting" : "/result"
-            body = "<script>\(method)(() => location.href = '\(destination)')</script>"
+            body = """
+                <script>
+                  localStorage.log = "";
+                  onpageswap = () => { localStorage.log += "swap "; };
+                  onpagehide = () => { localStorage.log += "hide "; };
+                  \(method)(() => location.href = '\(destination)');
+                </script>
+                """
+        } else if request.url?.path == "/on-load" {
+            body = """
+                <script>
+                  onload = () => {
+                    document.cookie = "visit=1;path=/";
+                    location.replace("/cookies");
+                  };
+                </script>
+                """
+        } else if request.url?.path == "/result" {
+            body = """
+                <script>
+                  onload = () => { localStorage.log += "load "; };
+                  onpageshow = () => { localStorage.log += "show "; };
+                  onpagereveal = () => { localStorage.log += "reveal"; };
+                  requestAnimationFrame(() => setTimeout(() => { document.title = "settled"; }, 0));
+                </script>
+                """
         } else if request.url?.path == "/observers" {
             body = """
                 <!doctype html><div style="width:40px;height:20px"></div>
@@ -481,6 +506,14 @@ struct HeadlessBrowserHostTests {
             )
         }
         let page = try await open("/file-link")
+        _ = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "window.hiddenCount = 0; onpagehide = () => { hiddenCount++; }",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
         try await host.setDownloadBehavior(.allow(folder: chosen.path, namedByID: true), userContextId: nil)
         for kind in [AutomationMouseEvent.Kind.pressed, .released] {
             try await host.dispatchMouseEvent(
@@ -527,6 +560,15 @@ struct HeadlessBrowserHostTests {
         let frame = try await host.frameTree(targetId: target.id)
         #expect(frame.url == "https://parent.example.test/file-link")
         #expect(frame.loaderId == page.loaderId)
+        let hidden = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "String(hiddenCount)",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(hidden.result.value == .string("0"))
         await host.closeBrowser()
         #expect(try files(chosen) == [clicked.id])
         #expect(try files(standard).count == 1)
@@ -773,6 +815,39 @@ struct HeadlessBrowserHostTests {
         }
         let history = try await host.navigationHistory(targetId: target.id)
         #expect(history.entries.map(\.url) == [origin + "/schedule?" + source, origin + "/result"])
+        let order = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "localStorage.log",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+        #expect(order.result.value == .string("swap hide load show reveal"))
+    }
+
+    @Test func aReplacementLoadHandlerCanWriteCookiesAndNavigateAgain() async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        let origin = "https://parent.example.test"
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: origin + "/on-load",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await host.listTargets().first?.url != origin + "/cookies" {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await host.listTargets().first?.title == "visit=1")
     }
 
     @Test func explicitNavigationSupersedesASlowScriptNavigation() async throws {

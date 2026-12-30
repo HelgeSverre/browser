@@ -1568,7 +1568,7 @@ extension Content {
             ),
             isolation: self
         )
-        _ = installAutomationPage(loaded)
+        _ = await installAutomationPage(loaded)
         guard let installed = page else {
             throw AutomationError.targetNotFound(snapshot.targetId)
         }
@@ -1671,7 +1671,7 @@ extension Content {
             )
         }
 
-        let navigation = installAutomationPage(loadedPage)
+        let navigation = await installAutomationPage(loadedPage)
 
         let contextId = state.nextContextID
         state.nextContextID += 1
