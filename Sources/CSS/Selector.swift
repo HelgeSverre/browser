@@ -1420,7 +1420,15 @@ private struct SelectorParser {
             }
             let hasType = index != start
             while let char = next, ".#[:&".contains(char) {
-                guard pseudoElement == nil else { return [] }
+                if let origin = pseudoElement {
+                    // CSS Pseudo §4.2. A generated list item may have its own marker.
+                    guard origin == "before" || origin == "after",
+                        take(":"), take(":"), identifier()?.lowercased() == "marker", next != "("
+                    else { return [] }
+                    pseudoElement = origin + "::marker"
+                    part.addSpecificity(1)
+                    continue
+                }
                 if slottedCompound != nil && char != ":" { return [] }
                 if partSelector != nil && char != ":" { return [] }
                 index += 1

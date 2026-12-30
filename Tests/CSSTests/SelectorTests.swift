@@ -705,6 +705,15 @@ import Testing
         )
         #expect(!ElementSelector("a::before").matches(node))
         #expect(ElementSelector(validating: "a::before.extra") == nil)
+        for pseudo in ["::before::marker", "::after::marker"] {
+            #expect(StyleSheet.supports("selector(li\(pseudo))"))
+            #expect(StyleSheet.supportsCondition("selector(li\(pseudo))") == true)
+            #expect(!ElementSelector("li\(pseudo)").matches(Node(tag: "li")))
+        }
+        for pseudo in ["::before::after", "::marker::marker", "::after::marker:hover", "::before:marker"] {
+            #expect(!StyleSheet.supports("selector(li\(pseudo))"))
+            #expect(StyleSheet.supportsCondition("selector(li\(pseudo))") == false)
+        }
     }
 
     @Test func webkitDetailsMarkerPseudoElementMatches() {
