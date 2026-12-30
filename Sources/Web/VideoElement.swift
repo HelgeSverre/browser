@@ -25,8 +25,8 @@ final class VideoElement {
     var errorCode: Int?
     var errorMessage = ""
     var totalVideoFrames: UInt64 = 0
-    /// `totalVideoFrames` includes native drops; frame callbacks report this
-    /// separate count because their `presentedFrames` excludes dropped frames.
+    /// Frame callbacks count actual presentations. Quality totals also include
+    /// pictures replaced within a display interval and missed deadlines.
     var presentedVideoFrames: UInt64 = 0
     var droppedVideoFrames: UInt64 = 0
     var corruptedVideoFrames: UInt64 = 0
@@ -54,13 +54,12 @@ final class VideoElement {
         node.mediaPlaybackState = state
     }
 
-    func recordPresentedFrame(droppedVideoFrames: UInt64? = nil) {
+    func recordPresentedFrame(counts: VideoFrameCounts? = nil) {
         presentedVideoFrames &+= 1
-        if let droppedVideoFrames {
-            self.droppedVideoFrames = max(self.droppedVideoFrames, droppedVideoFrames)
-        }
-        let (total, overflow) = presentedVideoFrames.addingReportingOverflow(self.droppedVideoFrames)
-        totalVideoFrames = overflow ? .max : total
+        droppedVideoFrames = max(droppedVideoFrames, counts?.dropped ?? 0)
+        let (subtotal, overflow) = presentedVideoFrames.addingReportingOverflow(droppedVideoFrames)
+        let (total, exceedsLimit) = subtotal.addingReportingOverflow(counts?.coalesced ?? 0)
+        totalVideoFrames = overflow || exceedsLimit ? .max : total
     }
 
     struct SourceKey: Equatable {

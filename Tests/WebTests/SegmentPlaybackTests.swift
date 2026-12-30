@@ -97,11 +97,39 @@ import VideoToolbox
         #expect(frame != nil)
     }
 
-    @Test func countsDecodedPicturesSupersededBeforePresentation() throws {
+    @Test func decodedPicturesOnlyMissFullPresentationIntervals() throws {
+        var pixel: CVPixelBuffer?
+        try #require(
+            CVPixelBufferCreate(nil, 1, 1, kCVPixelFormatType_32BGRA, nil, &pixel) == kCVReturnSuccess
+        )
+        let buffer = try #require(pixel)
+        var frames = SegmentPlayback.DecodedFrames()
+        let tick = 1.0 / 120
+        for i in 0...7 {
+            frames.pending.append(.init(time: Double(i) * tick, buffer: buffer, countsAsDrop: true))
+        }
+
+        // A 60 Hz poll consumes every other picture. Feed callbacks can prune
+        // the queue between polls without creating presentation opportunities.
+        #expect(frames.latestDue(at: tick, consume: true)?.time == tick)
+        _ = frames.latestDue(at: tick * 3, consume: false)
+        #expect(frames.latestDue(at: tick * 3, consume: true)?.time == tick * 3)
+        #expect(frames.counts.dropped == 0)
+        #expect(frames.counts.coalesced == 2)
+
+        // No poll at tick 5. Only one of the three replaced pictures could have appeared.
+        _ = frames.latestDue(at: tick * 5, consume: false)
+        #expect(frames.latestDue(at: tick * 7, consume: true)?.time == tick * 7)
+        #expect(frames.counts.dropped == 1)
+        #expect(frames.counts.coalesced == 4)
+    }
+
+    @Test(arguments: [1.0, 2.0, 30.0])
+    func countsMissedDeadlinesAtTheCurrentPlaybackRate(rate: Double) throws {
         let samples = try compressedVideoSamples()
         let playback = SegmentPlayback { _ in }
         defer { playback.stop() }
-        playback.playbackRate = 30
+        playback.playbackRate = rate
         try playback.append([
             retimed(samples[0], start: 0, duration: 1),
             retimed(samples[1], start: 1, duration: 1),
@@ -111,10 +139,14 @@ import VideoToolbox
         #expect(playback.play())
 
         let deadline = Date().addingTimeInterval(1)
-        while playback.droppedFrameSource() != 2, Date() < deadline {
+        while Date() < deadline, let counts = playback.frameCountsSource(),
+            counts.coalesced + counts.dropped < 2
+        {
             Thread.sleep(forTimeInterval: 0.01)
         }
-        #expect(playback.droppedFrameSource() == 2)
+        let counts = try #require(playback.frameCountsSource())
+        #expect(counts.dropped == UInt64(2 / rate))
+        #expect(counts.dropped + counts.coalesced == 2)
     }
 
     @Test func seekingDoesNotCountDecoderPrerollAsDropped() throws {
@@ -134,7 +166,7 @@ import VideoToolbox
             Thread.sleep(forTimeInterval: 0.01)
         }
         #expect(abs((frame?.presentationTime ?? 0) - 1.0 / 60) < 0.000_001)
-        #expect(playback.droppedFrameSource() == 0)
+        #expect(playback.frameCountsSource()?.dropped == 0)
     }
 
     @Test(arguments: [1, 2])

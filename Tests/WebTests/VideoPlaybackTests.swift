@@ -279,7 +279,8 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func aNativeFrameDrivesQualityAndVideoFrameCallbacksWithoutAPaint() async throws {
+    @Test(arguments: [UInt64(0), 3])
+    func aNativeFrameDrivesQualityAndVideoFrameCallbacksWithoutAPaint(coalesced: UInt64) async throws {
         let page = Page(
             html: """
                 <video muted autoplay src="clip.mp4" style="width: 32px"></video>
@@ -304,13 +305,13 @@ import Testing
         }
 
         try await drain(page, session)
-        output.droppedVideoFrames = 2
+        output.counts = VideoFrameCounts(dropped: 2, coalesced: coalesced)
         output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 16), hasAudio: false))
         while !output.playing { _ = try #require(try await page.runDueTask(session: session)) }
         output.notify?(.playing)
         try await drain(page, session)
 
-        #expect(page.title == "0/1/3/2")
+        #expect(page.title == "0/1/\(3 + coalesced)/2")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -414,7 +415,7 @@ private final class RecordingVideo: VideoPlayback {
     private final class FrameState: Sendable {
         let clock = Mutex(0.0)
         let lastFrameTime = Mutex<Double?>(nil)
-        let reportedDrops = Mutex<UInt64?>(nil)
+        let counts = Mutex<VideoFrameCounts?>(nil)
     }
     private let frames = FrameState()
     var currentTime: Double {
@@ -430,9 +431,9 @@ private final class RecordingVideo: VideoPlayback {
     private let nativePlaying = Flag()
     var playing: Bool { nativePlaying.value.withLock { $0 } }
     var stopped = false
-    var droppedVideoFrames: UInt64? {
-        get { frames.reportedDrops.withLock { $0 } }
-        set { frames.reportedDrops.withLock { $0 = newValue } }
+    var counts: VideoFrameCounts? {
+        get { frames.counts.withLock { $0 } }
+        set { frames.counts.withLock { $0 = newValue } }
     }
     var playbackStateSource: @Sendable () -> Bool {
         let flag = nativePlaying
@@ -449,9 +450,9 @@ private final class RecordingVideo: VideoPlayback {
             }
         }
     }
-    var droppedFrameSource: @Sendable () -> UInt64? {
+    var frameCountsSource: @Sendable () -> VideoFrameCounts? {
         let frames = frames
-        return { frames.reportedDrops.withLock { $0 } }
+        return { frames.counts.withLock { $0 } }
     }
     func copyFrame() -> VideoPlaybackFrame? { frameSource() }
     func setOutputDevice(_ routingID: String?) throws { outputDeviceID = routingID }

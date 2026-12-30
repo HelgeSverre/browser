@@ -22,12 +22,12 @@ private final class VideoSurface: Sendable {
 
     init(
         _ player: any VideoPlayback,
-        didPresent: @escaping @Sendable (Double, UInt64?) -> Void
+        didPresent: @escaping @Sendable (Double, VideoFrameCounts?) -> Void
     ) {
         copyFrame = player.frameSource
         playbackState = player.playbackStateSource
-        let droppedFrameCount = player.droppedFrameSource
-        self.didPresent = { presentationTime in didPresent(presentationTime, droppedFrameCount()) }
+        let counts = player.frameCountsSource
+        self.didPresent = { presentationTime in didPresent(presentationTime, counts()) }
     }
 
     /// A seek establishes a new paused picture. Before that first seek or
@@ -124,7 +124,7 @@ final class DocumentVideo {
         case select
         case dispatch(String)
         case output(VideoOutputEvent)
-        case presented(mediaTime: Double, droppedVideoFrames: UInt64?)
+        case presented(mediaTime: Double, counts: VideoFrameCounts?)
     }
 
     private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
@@ -433,11 +433,8 @@ final class DocumentVideo {
             let notify: @Sendable (VideoOutputEvent) -> Void = { [inbox] event in
                 inbox.post((id, load, .output(event)), at: now())
             }
-            let didPresent: @Sendable (Double, UInt64?) -> Void = { [inbox] mediaTime, droppedVideoFrames in
-                inbox.post(
-                    (id, load, .presented(mediaTime: mediaTime, droppedVideoFrames: droppedVideoFrames)),
-                    at: now()
-                )
+            let didPresent: @Sendable (Double, VideoFrameCounts?) -> Void = { [inbox] mediaTime, counts in
+                inbox.post((id, load, .presented(mediaTime: mediaTime, counts: counts)), at: now())
             }
             do {
                 let player: any VideoPlayback
@@ -511,9 +508,9 @@ final class DocumentVideo {
                 try track.element.node.dispatchEvent(DOMEvent(type: name))
             case .output(let event):
                 try handle(event, for: track, in: bridge, session: session)
-            case .presented(let mediaTime, let droppedVideoFrames):
+            case .presented(let mediaTime, let counts):
                 guard track.element.readyState >= 2 else { return }
-                track.element.recordPresentedFrame(droppedVideoFrames: droppedVideoFrames)
+                track.element.recordPresentedFrame(counts: counts)
                 bridge.needsPaint = true
                 bridge.videoFrames.notifyFrame(
                     for: track.element.node,
@@ -546,7 +543,11 @@ final class DocumentVideo {
             // no visible paint pulls this retained surface. The native output
             // supplies the actual media timestamp and returns nil unless a
             // newer decoded picture is available.
-            track.framePoll = track.started ? now + .nanoseconds(16_666_667) : nil
+            // Keep the original phase across late wakes, without scheduling
+            // catch-up polls for opportunities that have already passed.
+            let interval = Duration.seconds(1.0 / Double(VideoPlaybackFrame.pollRate))
+            let elapsed = Int(due.duration(to: now) / interval)
+            track.framePoll = track.started ? due + interval * (elapsed + 1) : nil
             track.surface?.poll()
             return
         }
