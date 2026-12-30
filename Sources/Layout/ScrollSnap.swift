@@ -376,7 +376,7 @@ enum ScrollSnap {
             }
             let content = box.formattingContent(in: frame)
             for child in box.children {
-                let childFrame = child.positionedFrame(at: content.origin, parentSize: frame.size)
+                let childFrame = child.positionedFrame(at: content.origin, containingBlockSize: content.size)
                 visit(child, frame: childFrame, isRootContainer: false)
             }
         }

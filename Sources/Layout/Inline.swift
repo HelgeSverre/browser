@@ -2265,7 +2265,10 @@ private struct InlineLineAccumulator {
                     var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
                     while let inline = ancestor {
                         if let id = textFragments[ObjectIdentifier(inline.box)] {
-                            let local = box.positionedFrame(at: offset, parentSize: container.frame.size)
+                            let local = box.positionedFrame(
+                                at: offset,
+                                containingBlockSize: container.contentBox(in: container.frame).size
+                            )
                             fragmentText[id] += box.textSilhouettes(at: box.scrolledContent(in: local).origin)
                         }
                         ancestor = inline.parent

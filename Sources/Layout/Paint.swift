@@ -308,6 +308,7 @@ final class PaintPass {
 
     private final class VisitContext {
         var checkableSurface: Color?
+        var relativeContainer: Box?
         let clips: ClipState
         let transform3D: Transform3DState
         let observationParent: ObjectIdentifier?
@@ -645,8 +646,8 @@ final class PaintPass {
         let space = parent.translated(by: box)
         let local = box.positionedFrame(
             at: point,
-            parentSize:
-                box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? engine.viewport
+            containingBlockSize: context.relativeContainer.map { $0.contentBox(in: $0.frame).size }
+                ?? engine.viewport
         )
         let rect = space.map(local)
         if let recording, !recording.accepts(box, rect: rect) { return nil }
@@ -920,6 +921,12 @@ final class PaintPass {
             flow: delayed ? nil : flow,
             fixedBackgroundArea: frame.fixedBackgroundArea
         )
+        // Relative offsets use the containing block’s content area, even when a
+        // positioned descendant paints after its parent has left the walk.
+        if child.positioning == .relative || child.isInlineContainer {
+            childContext.relativeContainer =
+                frame.box.isInlineContainer ? frame.context.relativeContainer : frame.box
+        }
         if scale == 1, child.nativeCheckable != nil, !frame.box.hasBackgroundImage {
             childContext.checkableSurface = frame.box.backgroundColor
         }

@@ -228,6 +228,48 @@ import Web
         )
     }
 
+    @Test func computedRelativeInsetsResolveAgainstTheOppositeSideBeforeTransforms() async throws {
+        let page = Page(
+            html: """
+                <style>body { margin: 0 } section { width: 200px; height: 100px }</style>
+                <section><div>Text</div></section>
+                <script>
+                  const target = document.querySelector('div'), rows = [];
+                  function measure(css) {
+                    target.style.cssText = 'position:relative;' + css;
+                    const s = getComputedStyle(target), r = target.getBoundingClientRect();
+                    rows.push([s.top, s.right, s.bottom, s.left, r.x, r.y].join());
+                  }
+                  measure('');
+                  measure('right:12px; top:20%');
+                  measure('left:12%; bottom:7px');
+                  measure('left:8px; right:6px; top:10%; bottom:20%');
+                  measure('display:none; right:12px');
+                  measure('position:static; right:12px');
+                  measure('display:inline; vertical-align:top; left:5px; padding-left:3%');
+                  rows.push(getComputedStyle(target).paddingLeft);
+                  measure('left:25%; transform:translate(10px, 10px)');
+                  document.title = rows.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 400, height: 300))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == [
+                    "0px,0px,0px,0px,0,0", "20px,12px,-20px,-12px,-12,20", "-7px,-24px,7px,24px,24,-7",
+                    "10px,6px,20px,8px,8,10", "auto,12px,auto,auto,0,0", "auto,12px,auto,auto,0,0",
+                    "0px,-5px,0px,5px,5,0", "3%", "0px,-50px,0px,50px,60,10",
+                ].joined(separator: "|")
+        )
+    }
+
     @Test func computedLengthsAreTheUsedValuesOfTheBox() async throws {
         let page = Page(
             html: """

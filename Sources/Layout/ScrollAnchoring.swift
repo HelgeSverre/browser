@@ -92,7 +92,7 @@ extension LayoutEngine {
 
         let content = box.formattingContent(in: frame)
         for child in box.children {
-            let childFrame = child.positionedFrame(at: content.origin, parentSize: frame.size)
+            let childFrame = child.positionedFrame(at: content.origin, containingBlockSize: content.size)
             if let found = selectScrollAnchor(
                 in: child,
                 frame: childFrame,
@@ -117,7 +117,7 @@ extension LayoutEngine {
         }
         let content = box.formattingContent(in: frame)
         for child in box.children {
-            let childFrame = child.positionedFrame(at: content.origin, parentSize: frame.size)
+            let childFrame = child.positionedFrame(at: content.origin, containingBlockSize: content.size)
             if let offset = anchorOffsetY(of: target, in: child, frame: childFrame) {
                 return offset
             }

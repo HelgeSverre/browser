@@ -175,10 +175,10 @@ extension ClientBox {
 }
 
 extension Box {
-    func positionedFrame(at point: CGPoint, parentSize: @autoclosure () -> CGSize) -> CGRect {
+    func positionedFrame(at point: CGPoint, containingBlockSize: @autoclosure () -> CGSize) -> CGRect {
         var local = frame.offsetBy(dx: point.x, dy: point.y)
         if positioning == .relative {
-            let size = parentSize()
+            let size = containingBlockSize()
             let offset =
                 isInlineContainer ? inlineOffset : relativeOffset(width: size.width, height: size.height)
             local.origin.x += offset.x
@@ -229,7 +229,7 @@ extension Box {
         ) {
             guard !box.isGenerated, box.node.tag != "#text" else { return }
             let space = parent.translated(by: box)
-            let local = box.positionedFrame(at: point, parentSize: parentSize)
+            let local = box.positionedFrame(at: point, containingBlockSize: parentSize)
             // An inline containing block without a line box still has a place.
             let place =
                 box.isInlineContainer
@@ -276,6 +276,20 @@ extension Box {
                             height: padding.height + box.scrollableExtent.height
                         )
                     }
+                }
+                if box.positioning == .relative {
+                    // CSS Position 3 §3.4. The translation already includes resolution
+                    // of auto against the opposite side. Keep both specified values
+                    // when the pair is over-constrained. Transforms follow this step.
+                    let x = local.origin.x - (point.x + box.frame.origin.x)
+                    let y = local.origin.y - (point.y + box.frame.origin.y)
+                    if box.isInlineContainer { boxes[id]?.used = CSSUsedBox() }
+                    boxes[id]?.used?.inset = (
+                        top: y,
+                        right: box.value(.right, parentSize.width) ?? -x,
+                        bottom: box.value(.bottom, parentSize.height) ?? -y,
+                        left: x
+                    )
                 }
                 // In quirks mode the body exposes the viewport's scroll position
                 // unless both it and its parent have scrollable overflow.
@@ -332,7 +346,7 @@ extension Box {
                     in: fixed ? viewportSpace : space,
                     transform: fixed ? .identity : contentTransform,
                     parentPerspective: fixed ? nil : childPerspective,
-                    parentSize: local.size,
+                    parentSize: box.isInlineContainer ? parentSize : content.size,
                     offsets: offsets
                 )
             }

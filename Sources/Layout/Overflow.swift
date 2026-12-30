@@ -222,7 +222,7 @@ extension Box {
         }
         /// Pass on what bypasses a child, in the coordinates of this box.
         func include(_ inner: [EscapedOverflow], from child: Box) {
-            let local = child.positionedFrame(at: .zero, parentSize: frame.size)
+            let local = child.positionedFrame(at: .zero, containingBlockSize: used)
             let origin = child.formattingContent(in: local).origin
             for var overflow in inner {
                 overflow.corner.x += origin.x

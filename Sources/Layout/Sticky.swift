@@ -75,7 +75,8 @@ final class StickyLayout {
                 var place = child.isTopLayer || child.isViewportFixed ? fixed : inner
                 let local =
                     child.isTopLayer || child.isViewportFixed
-                    ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
+                    ? child.frame
+                    : child.positionedFrame(at: content.origin, containingBlockSize: content.size)
                 if child.outOfFlow, !child.bypassedScrollers.isEmpty {
                     place.levels.removeAll { ports[$0.port].scroller.map(child.bypasses) == true }
                 }

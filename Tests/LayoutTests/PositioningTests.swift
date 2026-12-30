@@ -125,6 +125,29 @@ struct PositioningTests {
         #expect(try page.rect("i").maxY == last.maxY)
     }
 
+    @Test("Relative percentages use the content area through resize", arguments: [0.0, 8.0])
+    func relativePercentagesUseContentArea(padding: Double) throws {
+        let page = Page(
+            "<section><div></div></section>",
+            css: """
+                body { margin: 0 }
+                section { width: 50vw; height: 50vh; padding: \(padding)px; border: \(padding / 2)px solid }
+                div { position: relative; top: 50%; left: calc(25% - 2px); width: 10px; height: 10px; background: red }
+                """
+        )
+        let id = try page.id("div")
+        for size in [CGSize(width: 300, height: 200), CGSize(width: 240, height: 160)] {
+            page.engine.resize(to: size)
+            let edge = 1.5 * padding
+            let expected = CGPoint(x: edge + size.width / 8 - 2, y: edge + size.height / 4)
+            #expect(try page.rect("div").origin == expected)
+            let result = page.engine.paint(scroll: 0)
+            #expect(result.frames[id]?.origin == expected)
+            let point = CGPoint(x: expected.x + 1, y: expected.y + 1)
+            #expect(result.hitRegions.last { $0.contains(point) }?.nodeID == id)
+        }
+    }
+
     @Test("Relative offsets move an inline box with its text, atomic boxes and hit area")
     func relativeInlineOffset() throws {
         func page(_ offset: String) -> Page {

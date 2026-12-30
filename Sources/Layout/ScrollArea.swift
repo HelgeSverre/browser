@@ -371,7 +371,7 @@ extension LayoutEngine {
             }
             let effectiveFixed = isFixed || box.isViewportFixed || box.isTopLayer
             let frameOrigin = box.isViewportFixed || box.isTopLayer ? CGPoint.zero : origin
-            let frame = box.positionedFrame(at: frameOrigin, parentSize: parentSize)
+            let frame = box.positionedFrame(at: frameOrigin, containingBlockSize: parentSize)
             if !box.isGenerated, !ownVisibility.isHidden, !ownPointerEvents.isNone,
                 box.allowsResize,
                 let rawGrip = box.resizeHandleRect(in: frame)

@@ -254,10 +254,10 @@ extension Engine {
                 if child.isTopLayer || child.isViewportFixed {
                     visit(child, frame: child.frame, clip: viewportRect)
                 } else if box.isScrollContainer && child.bypasses(box) {
-                    let local = child.positionedFrame(at: content.origin, parentSize: frame.size)
+                    let local = child.positionedFrame(at: content.origin, containingBlockSize: content.size)
                     visit(child, frame: local, clip: clip)
                 } else {
-                    let local = child.positionedFrame(at: scrolledOrigin, parentSize: frame.size)
+                    let local = child.positionedFrame(at: scrolledOrigin, containingBlockSize: content.size)
                     visit(child, frame: local, clip: scrolledClip)
                 }
             }
