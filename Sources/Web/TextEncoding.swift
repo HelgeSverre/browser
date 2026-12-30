@@ -256,10 +256,13 @@ final class TextEncodingInstaller {
             let input =
                 hasInput
                 ? try context.bufferSourceBytes(source, operation: operation, detachedAsEmpty: true) : []
-            defer {
-                if !stream { state.reset() }
-            }
-            return .string(try Self.decode(input, state: state, stream: stream))
+            // Only a successful streaming decode carries state into the next call.
+            // Argument conversion above can throw without consuming any input.
+            var continuing = false
+            defer { if !continuing { state.reset() } }
+            let output = try Self.decode(input, state: state, stream: stream)
+            continuing = stream
+            return .string(output)
         }
     }
 
@@ -332,7 +335,6 @@ final class TextEncodingInstaller {
 
         func failure() throws {
             if state.fatal {
-                state.sawBOM = false
                 throw JSError.type("The encoded data was not valid \(state.encoding.name)")
             }
             append("\u{FFFD}", to: &scalars, state: state)
@@ -397,7 +399,6 @@ final class TextEncodingInstaller {
 
         func failure() throws {
             if state.fatal {
-                state.sawBOM = false
                 throw JSError.type("The encoded data was not valid UTF-8")
             }
             append("\u{FFFD}", to: &scalars, state: state)
