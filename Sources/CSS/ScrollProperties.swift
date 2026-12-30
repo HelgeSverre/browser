@@ -50,6 +50,26 @@ enum ScrollProperty {
         if name == "scroll-timeline-name" || name == "scroll-timeline-axis" {
             return ScrollTimeline.normalizedList(input, for: name)
         }
+        if name == "scroll-snap-stop" {
+            return CSSPropertyValue.keyword(input, in: ["normal", "always"])
+        }
+        if name == "scroll-snap-type" || name == "scroll-snap-align" {
+            let tokens = splitWhitespace(input.asciiLowercased)
+            guard (1...2).contains(tokens.count) else { return nil }
+            if name == "scroll-snap-type" {
+                if tokens == ["none"] { return "none" }
+                guard ["x", "y", "block", "inline", "both", "pair"].contains(tokens[0]),
+                    tokens.count == 1 || ["mandatory", "proximity"].contains(tokens[1])
+                else { return nil }
+                if tokens.last == "proximity" { return tokens[0] }
+            } else {
+                guard tokens.allSatisfy({ ["none", "start", "end", "center"].contains($0) }) else {
+                    return nil
+                }
+                if tokens.first == tokens.last { return tokens[0] }
+            }
+            return tokens.joined(separator: " ")
+        }
         guard longhands[name] != nil else { return input }
         return values(input, for: name).map { $0.joined(separator: " ") }
     }

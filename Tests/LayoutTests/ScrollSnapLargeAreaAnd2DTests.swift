@@ -246,6 +246,45 @@ struct ScrollSnapLargeAreaAnd2DTests {
         )
     }
 
+    @Test("Pair snapping uses one area aligned on both axes")
+    func pairSnappingUsesOneArea() throws {
+        func snap(_ type: String, to point: CGPoint, withTiles: Bool = true) throws -> CGPoint {
+            let (document, layout) = makeLayout(
+                """
+                <section><div>
+                  \(withTiles ? "<i class=a></i><i class=b></i>" : "")
+                  <i class=c></i>
+                </div></section>
+                """,
+                css: """
+                    body { margin: 0 }
+                    section { height: 100px; width: 100px; overflow: auto; scroll-snap-type: \(type) }
+                    div { position: relative; width: 420px; height: 420px }
+                    i { position: absolute; width: 70px; height: 70px; scroll-snap-align: start }
+                    .a { top: 90px; left: 130px }
+                    .b { top: 140px; left: 80px }
+                    .c { top: 95px; left: 85px; scroll-snap-align: none start; scroll-snap-stop: always }
+                    """
+            )
+            let section = try #require(document.descendants.first { $0.tag == "section" })
+            return layout.snappedScrollOffset(
+                for: section,
+                from: .zero,
+                proposed: point,
+                maxOffset: CGPoint(x: 320, y: 320),
+                portSize: CGSize(width: 100, height: 100)
+            )
+        }
+
+        let between = CGPoint(x: 93, y: 99)
+        #expect(try snap("pair mandatory", to: between) == CGPoint(x: 130, y: 90))
+        #expect(try snap("both mandatory", to: between) == CGPoint(x: 85, y: 90))
+        #expect(try snap("pair mandatory", to: between, withTiles: false) == between)
+        #expect(try snap("pair", to: between) == CGPoint(x: 130, y: 90))
+        let far = CGPoint(x: 280, y: 280)
+        #expect(try snap("pair proximity", to: far) == far)
+    }
+
     @Test("2D scroll-snap-type: both correlates X and Y and filters orthogonally invisible snap areas")
     func correlated2DSnappingFiltersOffscreenOrthogonalCandidates() throws {
         // Staggered 2D canvas (port 100x100):

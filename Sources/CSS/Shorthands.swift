@@ -122,8 +122,8 @@ extension CSSParser {
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "display", "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering",
-            "image-orientation",
-            "object-position",
+            "image-orientation", "object-position", "overflow-anchor", "outline-style",
+            "scroll-snap-align", "scroll-snap-type", "scroll-snap-stop",
             "object-fit", "box-decoration-break", "-webkit-font-smoothing", "position", "list-style-type",
             "list-style-position",
             "list-style-image", "counter-reset", "counter-increment", "counter-set", "quotes",
@@ -164,7 +164,6 @@ extension CSSParser {
                 contentsOf: lineShorthand(
                     prefix: "column-rule",
                     values: splitWhitespace(value),
-                    allowAutoStyle: false,
                     preserveEmpty: false,
                     make: declaration
                 )
@@ -449,7 +448,6 @@ extension CSSParser {
                 contentsOf: lineShorthand(
                     prefix: prefix,
                     values: splitWhitespace(value),
-                    allowAutoStyle: false,
                     preserveEmpty: false,
                     make: declaration
                 )
@@ -880,15 +878,15 @@ private func twoAxis(
         : [make("\(before)top", first), make("\(before)bottom", second)]
 }
 
-private let lineStyles: Set<String> = [
+let lineStyles: Set<String> = [
     "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
 ]
+let outlineStyles = lineStyles.subtracting(["hidden"]).union(["auto"])
 private let lineWidthKeywords: Set<String> = ["thin", "medium", "thick"]
 
 private func lineShorthand(
     prefix: String,
     values: [String],
-    allowAutoStyle: Bool,
     preserveEmpty: Bool,
     make: (String, String) -> Declaration
 ) -> [Declaration] {
@@ -898,7 +896,7 @@ private func lineShorthand(
     var hasColor = false
     for value in values {
         let lower = value.asciiLowercased
-        if lineStyles.contains(lower) || (allowAutoStyle && lower == "auto") {
+        if (prefix == "outline" ? outlineStyles : lineStyles).contains(lower) {
             guard !hasStyle else { return [] }
             output.append(make("\(prefix)-style", value))
             hasStyle = true
@@ -931,11 +929,11 @@ private func isLineWidth(_ value: String) -> Bool {
 private func border(prefix: String, values: [String], make: (String, String) -> Declaration)
     -> [Declaration]
 {
-    lineShorthand(prefix: prefix, values: values, allowAutoStyle: false, preserveEmpty: true, make: make)
+    lineShorthand(prefix: prefix, values: values, preserveEmpty: true, make: make)
 }
 
 private func outline(values: [String], make: (String, String) -> Declaration) -> [Declaration] {
-    lineShorthand(prefix: "outline", values: values, allowAutoStyle: true, preserveEmpty: false, make: make)
+    lineShorthand(prefix: "outline", values: values, preserveEmpty: false, make: make)
 }
 
 /// CSS Multicol 1 §3.3: `columns` accepts `<column-width>`, `<column-count>`, or both.
@@ -975,7 +973,6 @@ private func logicalBorder(sides: [String], values: [String], make: (String, Str
         lineShorthand(
             prefix: "border-\($0)",
             values: values,
-            allowAutoStyle: false,
             preserveEmpty: false,
             make: make
         )

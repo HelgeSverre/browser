@@ -261,14 +261,14 @@ extension LayoutEngine {
             limit.y < 0
             ? (maxOffset.y < 0 ? Double(maxOffset.y) : Double(limit.y))
             : Double(maxOffset.y)
-        if snapType.axis == .both {
+        if snapType.axis == .both || snapType.axis == .pair {
             return ScrollSnap.snap2D(
                 candidates: collected.candidates,
                 from: from,
                 proposed: proposed,
                 maxOffset: CGPoint(x: xLimit, y: yLimit),
                 portSize: portSize,
-                strictness: snapType.strictness
+                snapType: snapType
             )
         }
         let x =

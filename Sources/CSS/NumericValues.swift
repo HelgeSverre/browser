@@ -191,7 +191,7 @@ enum CSSPropertyValue {
 
     /// Properties whose grammar gives calculations their specified form.
     private static let serializesOwnMath: Set = [
-        "font-width", "font-feature-settings", "font-variation-settings",
+        "font-width", "font-feature-settings", "font-variation-settings", "box-shadow",
     ]
 
     /// Returns a canonical spelling for a recognized primitive value.
@@ -501,13 +501,17 @@ enum CSSPropertyValue {
         case "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
             "border-inline-start-style", "border-inline-end-style",
             "border-block-start-style", "border-block-end-style",
-            "outline-style", "column-rule-style":
-            let lower = input.asciiLowercased
-            let valid: Set<String> = [
-                "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
-            ]
-            if valid.contains(lower) || (name == "outline-style" && lower == "auto") { return lower }
-            return nil
+            "column-rule-style":
+            return keyword(input, in: lineStyles)
+        case "outline-style":
+            return keyword(input, in: outlineStyles)
+        case "overflow-anchor":
+            return keyword(input, in: ["auto", "none"])
+        case "box-shadow":
+            if input.asciiLowercased == "none" { return "none" }
+            let layers = CSSComponentScanner.splitTopLevel(input, separator: ",", keepEmptyLast: true)
+            guard layers.allSatisfy(validBoxShadow) else { return nil }
+            return CSSMathReduction.simplifySpecified(input)
         case "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius",
             "border-bottom-left-radius",
             "border-start-start-radius", "border-start-end-radius",
@@ -536,10 +540,10 @@ enum CSSPropertyValue {
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
             "border-bottom-color", "border-inline-start-color", "border-inline-end-color",
             "border-block-start-color", "border-block-end-color",
-            "outline-color", "column-rule-color", "caret-color", "text-emphasis-color",
+            "outline-color", "column-rule-color", "caret-color", "accent-color", "text-emphasis-color",
             "-webkit-tap-highlight-color":
             let lower = input.asciiLowercased
-            if name == "caret-color", lower == "auto" { return lower }
+            if name == "caret-color" || name == "accent-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)
         case "object-view-box":
             if cssUnescapeIdentifier(input)?.asciiLowercased == "none" { return "none" }
@@ -743,6 +747,36 @@ enum CSSPropertyValue {
         "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
         "-webkit-box-flex", "-webkit-box-ordinal-group",
     ]
+
+    /// CSS Backgrounds 3 §6.1. Color and inset can surround a single run of lengths.
+    private static func validBoxShadow(_ layer: String) -> Bool {
+        var hasColor = false
+        var hasInset = false
+        var lengths = 0
+        var ended = false
+        for token in splitWhitespace(layer) {
+            if token.asciiLowercased == "inset" {
+                guard !hasInset else { return false }
+                hasInset = true
+            } else if let parsed = lengthComponent(token) {
+                guard !ended, parsed.unit != "%", lengths != 2 || parsed.number >= 0 else { return false }
+                lengths += 1
+                continue
+            } else if mathFunction(token) != nil {
+                // Calculated blur radii are clamped at computed-value time.
+                guard !ended, CSSMathContext().evaluate(token)?.value(as: .length) != nil else {
+                    return false
+                }
+                lengths += 1
+                continue
+            } else {
+                guard !hasColor, isCSSColor(token) else { return false }
+                hasColor = true
+            }
+            ended = lengths > 0
+        }
+        return (2...4).contains(lengths)
+    }
 
     static func keyword(_ input: String, in values: Set<String>) -> String? {
         let keyword = input.asciiLowercased
