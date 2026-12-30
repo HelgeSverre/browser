@@ -17,6 +17,8 @@ final class JSObjectExtra {
     /// The value of a lazy `stack` property.
     var errorStack: JSErrorStack?
     var nativeError: JSObject.NativeError?
+    /// The [[IsRawJSON]] slot belongs only to objects created by JSON.rawJSON.
+    var isRawJSON = false
 
     /// Whether releasing the record can release no script value.
     var holdsNoReferences: Bool {

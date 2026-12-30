@@ -34,9 +34,9 @@ extension JSValue {
 
 extension JSInterpreter {
     /// Runs the same parser used by the JSON intrinsic without evaluating source text.
-    func parseJSON(_ text: JSString) throws -> JSValue {
+    func parseJSON(_ text: JSString, records: JSONParseRecords? = nil) throws -> JSValue {
         try text.withView { view in
-            var parser = JSONParser(view, interpreter: self)
+            var parser = JSONParser(view, interpreter: self, records: records)
             return try parser.parse()
         }
     }
@@ -46,12 +46,37 @@ extension JSInterpreter {
         globalObject.defineOwn("JSON", .hidden(.object(json)))
         defineTag(json, "JSON")
 
+        method(json, "isRawJSON", 1) { _, _, arguments, _ in
+            guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
+            return .boolean(object.extra?.isRawJSON == true)
+        }
+        method(json, "rawJSON", 1) { interpreter, _, arguments, _ in
+            let text = try interpreter.toJSString(arguments.at(0))
+            try text.withView { view in
+                var parser = JSONParser(view, interpreter: interpreter)
+                try parser.validateRawJSON()
+            }
+            let object = interpreter.makeObject(prototype: nil)
+            object.ensureExtra().isRawJSON = true
+            object.defineOwn("rawJSON", JSProperty(slot: .data(.string(text))))
+            try interpreter.setIntegrity(of: object, frozen: true)
+            return .object(object)
+        }
         method(json, "parse", 2) { interpreter, _, arguments, _ in
-            let value = try interpreter.parseJSON(try interpreter.toJSString(arguments.at(0)))
-            guard JSInterpreter.isCallable(arguments.at(1)) else { return value }
+            let text = try interpreter.toJSString(arguments.at(0))
+            let reviver = arguments.at(1)
+            guard JSInterpreter.isCallable(reviver) else { return try interpreter.parseJSON(text) }
+            let records = JSONParseRecords(text: text, reviver: reviver)
+            let value = try interpreter.parseJSON(text, records: records)
             let root = interpreter.makeObject()
             root.defineOwn("", JSProperty(slot: .data(value)))
-            return try interpreter.internalize(root, "", reviver: arguments.at(1))
+            return try interpreter.internalize(
+                value,
+                of: root,
+                { "" },
+                records: records,
+                original: records[0]
+            )
         }
         method(json, "stringify", 3) { interpreter, _, arguments, _ in
             var writer = JSONWriter(interpreter)
@@ -92,27 +117,33 @@ extension JSInterpreter {
     }
 
     /// `InternalizeJSONProperty`.
-    fileprivate func internalize(_ holder: JSObject, _ name: JSString, reviver: JSValue) throws -> JSValue {
-        let value = try get(holder, .string(name))
-        return try internalize(value, of: holder, { name }, reviver: reviver)
-    }
-
-    /// The same for a value that has been read. The name of an element of an array is only made for the
-    /// function.
     private func internalize(
         _ value: JSValue,
         of holder: JSObject,
         _ name: () -> JSString,
-        reviver: JSValue
+        records: JSONParseRecords,
+        original: JSONParseRecords.Record?
     ) throws -> JSValue {
         try step()
+        // An earlier call can replace a whole subtree, even with a copy
+        // whose primitive children compare equal to the original ones.
+        let record = original.flatMap { Self.sameValue($0.value, value) ? $0 : nil }
         if case .object(let object) = value {
             try checkStack()
             if try isArray(value) {
                 for index in 0..<Int(try lengthOfArrayLike(object)) {
                     let element = try element(of: object, at: Double(index))
                     let name = { JSNumber.text(from: Double(index)) }
-                    let revived = try internalize(element, of: object, name, reviver: reviver)
+                    let child = record.flatMap {
+                        $0.elements.indices.contains(index) ? records[$0.elements[index]] : nil
+                    }
+                    let revived = try internalize(
+                        element,
+                        of: object,
+                        name,
+                        records: records,
+                        original: child
+                    )
                     if case .undefined = revived {
                         _ = try deleteProperty(object, .string(name()))
                     } else if object.isPlainArray, object.replaceElement(at: index, with: revived) {
@@ -122,7 +153,15 @@ extension JSInterpreter {
                 }
             } else {
                 for key in try enumerableKeys(of: object) {
-                    let revived = try internalize(object, key, reviver: reviver)
+                    let member = try get(object, .string(key))
+                    let child = record?.entries[key].map { records[$0] }
+                    let revived = try internalize(
+                        member,
+                        of: object,
+                        { key },
+                        records: records,
+                        original: child
+                    )
                     if case .undefined = revived {
                         _ = try deleteProperty(object, .string(key))
                     } else if !object.replaceOrdinaryData(key, revived) {
@@ -131,7 +170,19 @@ extension JSInterpreter {
                 }
             }
         }
-        return try callBack(reviver, this: .object(holder), count: 2) { $0 == 0 ? .string(name()) : value }
+        return try callBack(records.reviver, this: .object(holder), count: 3) { index in
+            if index == 0 { return .string(name()) }
+            if index == 1 { return value }
+            let context = makeObject()
+            if case .object = value {
+                return .object(context)
+            }
+            if let record {
+                let source = records.text.substring(record.start, record.end)
+                context.defineOwn("source", JSProperty(slot: .data(.string(source))))
+            }
+            return .object(context)
+        }
     }
 }
 

@@ -218,9 +218,9 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/GeneratorPrototype/throw` | 22 | 0 | 44 | 0 |
 | `built-ins/Infinity` | 6 | 10 | 0 | 0 |
 | `built-ins/JSON` | 6 | 12 | 0 | 0 |
-| `built-ins/JSON/isRawJSON` | 6 | 0 | 12 | 0 |
-| `built-ins/JSON/parse` | 77 | 144 | 10 | 0 |
-| `built-ins/JSON/rawJSON` | 10 | 0 | 20 | 0 |
+| `built-ins/JSON/isRawJSON` | 6 | 12 | 0 | 0 |
+| `built-ins/JSON/parse` | 77 | 154 | 0 | 0 |
+| `built-ins/JSON/rawJSON` | 10 | 20 | 0 | 0 |
 | `built-ins/JSON/stringify` | 67 | 132 | 0 | 2 |
 | `built-ins/Map` | 30 | 58 | 0 | 2 |
 | `built-ins/Map/Symbol.species` | 4 | 8 | 0 | 0 |
@@ -1260,7 +1260,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 71886 | 8111 | 1201 |
+| **Total** | 41997 | 71928 | 8069 | 1201 |
 
 ## Skipped
 
@@ -1277,7 +1277,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: error-stack-accessor | 70 |
 | feature: Promise.prototype.finally | 58 |
 | feature: decorators | 42 |
-| feature: json-parse-with-source | 42 |
 | feature: tail-call-optimization | 34 |
 | feature: TypedArray.prototype.at | 26 |
 | feature: caller | 23 |

@@ -30,6 +30,7 @@ final class Test262Runner {
         "coalesce-expression",
         "logical-assignment-operators", "exponentiation", "numeric-separator-literal", "BigInt",
         "optional-catch-binding", "globalThis", "computed-property-names", "json-superset",
+        "json-parse-with-source",
         "string-trimming", "Object.is", "Array.prototype.includes", "String.prototype.includes",
         "String.prototype.endsWith", "String.prototype.trimStart", "String.prototype.trimEnd",
         "String.prototype.at", "String.fromCodePoint", "Symbol", "Symbol.toPrimitive", "Symbol.hasInstance",
