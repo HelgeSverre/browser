@@ -291,8 +291,8 @@ enum InventoryHTML {
               link(article, item.spec, item.href);
               add(article, 'p', item.behavior);
               if (item.gap !== '-') add(article, 'p', 'Gap • ' + item.gap);
-              for (const path of [item.source, item.test]) {
-                if (path !== '-') link(add(article, 'small'), path, data.repository + '/blob/' + data.revision + '/' + path);
+              for (const path of item.paths) {
+                link(add(article, 'small'), path, data.repository + '/blob/' + data.revision + '/' + path);
               }
             }
             for (const probe of data.probes) {
