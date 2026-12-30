@@ -182,6 +182,11 @@ private struct BinaryCase {
             return result == .framing(bytes.count < 8 ? .truncatedPreamble : .invalidMagic)
         case "unknown binary version":
             return result == .framing(.unsupportedVersion(Array(bytes.dropFirst(4).prefix(4))))
+        case "malformed limits flags"
+        where bytes.dropFirst(8).elementsEqual([WebAssemblySectionID.memory.rawValue, 2, 1, 0x08]):
+            // The pin predates custom page sizes. Its sole memory entry ends
+            // immediately after a now-valid flag, before the required minimum.
+            return result == .payload(.truncatedSectionContents)
         case "malformed section id":
             return bytes.count > 8 && result == .framing(.unknownSectionID(bytes[8]))
         case "integer representation too long", "integer too large":

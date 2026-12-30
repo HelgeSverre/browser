@@ -183,7 +183,7 @@ struct SegmentDecoder: Sendable {
         {
             throw WebAssemblyBinaryError.invalidLimitRange
         }
-        try Self.validateMemoryLimits(importedMemories.map(\.limits) + memories.map(\.limits))
+        try Self.validateMemoryLimits(importedMemories + memories)
 
         let tableCount = allTables.count
         let memoryCount = importedMemories.count + memories.count
@@ -274,13 +274,17 @@ struct SegmentDecoder: Sendable {
         }
     }
 
-    private static func validateMemoryLimits(_ limits: [WebAssemblyLimits]) throws {
-        try validateLimits(limits)
-        for limit in limits {
+    private static func validateMemoryLimits(_ memories: [WebAssemblyMemoryType]) throws {
+        try validateLimits(memories.map(\.limits))
+        for memory in memories {
+            let limit = memory.limits
             if limit.isShared && limit.maximum == nil {
                 throw WebAssemblyBinaryError.invalidLimitRange
             }
-            let maxPages = WebAssemblyMemoryInstance.maximumPages(wide: limit.uses64BitAddresses)
+            let maxPages = WebAssemblyMemoryInstance.maximumPages(
+                wide: limit.uses64BitAddresses,
+                pageSize: memory.pageSize
+            )
             for n in [limit.minimum, limit.maximum].compactMap({ $0 }) where n > maxPages {
                 throw WebAssemblyBinaryError.memoryLimitExceedsMaximum(n)
             }
