@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import DOM
 import Foundation
 import Graphics
@@ -49,6 +50,9 @@ struct RubyPairLayout {
     let height: Double
     /// Distance from the top edge of the pair box to the base text baseline.
     let baseline: Double
+
+    /// Space required above the base line box before allowing overlap with leading.
+    let extraAscent: Double
 
     /// All annotation tracks (over tracks top-to-bottom, then under tracks top-to-bottom).
     var annotationTracks: [RubyAnnotationTrack] { overTracks + underTracks }
@@ -620,6 +624,37 @@ enum RubyLayout {
         let slots: [RubySlot]
     }
 
+    // CSS Ruby line spacing places annotations against the base text, inside any
+    // spare line leading. Use the font's typographic proportions to find
+    // the em box and trim only whole device pixels from the text metrics.
+    private struct EmBox {
+        let above: Double
+        let below: Double
+
+        init(_ box: Box) {
+            let metrics = box.fontMetrics
+            var ascent = metrics.ascent
+            var descent = metrics.descent
+            // OpenType OS/2 sTypoAscender and sTypoDescender are signed font units.
+            if let data = CTFontCopyTable(box.font, CTFontTableTag(kCTFontTableOS2), []) as Data?,
+                data.count >= 72
+            {
+                func units(_ index: Int) -> Double {
+                    Double(Int16(bitPattern: UInt16(data[index]) << 8 | UInt16(data[index + 1])))
+                }
+                let top = units(68)
+                let bottom = -units(70)
+                if top > 0, bottom >= 0 {
+                    ascent = top
+                    descent = bottom
+                }
+            }
+            let unit = ascent + descent > 0 ? box.fontSize / (ascent + descent) : 0
+            above = min(metrics.ascent, ceil(ascent * unit * box.scale) / box.scale)
+            below = min(metrics.descent, ceil(descent * unit * box.scale) / box.scale)
+        }
+    }
+
     private static func assembleLayout(
         ruby: Box,
         width totalWidth: Double,
@@ -635,53 +670,49 @@ enum RubyLayout {
             ? allBaseRuns.reduce(0.0) { max($0, $1.box.fontMetrics.baseline(lineHeight: baseHeight)) }
             : ruby.fontMetrics.baseline(lineHeight: baseHeight)
 
-        func trackMetrics(_ slots: [RubySlot]) -> (height: Double, baseline: Double) {
-            let runs = slots.flatMap(\.runs)
-            let h = runs.reduce(0.0) { max($0, $1.box.lineHeight) }
-            let b = runs.reduce(0.0) { max($0, $1.box.fontMetrics.baseline(lineHeight: h)) }
-            return (h, b)
+        func bounds(_ runs: [RubyRun]) -> (above: Double, below: Double) {
+            var above = 0.0
+            var below = 0.0
+            for run in runs where !run.text.isEmpty {
+                let em = EmBox(run.box)
+                above = max(above, em.above)
+                below = max(below, em.below)
+            }
+            return (above, below)
         }
 
-        // CSS Ruby 1 §4.1: over tracks stack outward from the base (first declared is closest to base,
-        // so visual top-to-bottom order reverses them); under tracks stack downward from the base.
-        let overInputs = trackInputs.filter { $0.side == .over }.reversed()
-        let underInputs = trackInputs.filter { $0.side == .under }
-
-        var cursorY = 0.0
+        let base: (above: Double, below: Double)
+        if hasBase {
+            base = bounds(allBaseRuns)
+        } else {
+            let em = EmBox(ruby)
+            base = (em.above, em.below)
+        }
+        // Tracks stack outward from the base in source order. An over
+        // track can extend above the line without moving its baseline.
+        var upper = baseLocalBaseline - base.above
+        var lower = baseLocalBaseline + base.below
         var overTracks: [RubyAnnotationTrack] = []
-        overTracks.reserveCapacity(overInputs.count)
-        for input in overInputs {
-            let m = trackMetrics(input.slots)
-            overTracks.append(
-                RubyAnnotationTrack(
-                    side: .over,
-                    slots: input.slots,
-                    height: m.height,
-                    baseline: cursorY + m.baseline
-                )
-            )
-            cursorY += m.height
-        }
-
-        let resolvedBaseBaseline = cursorY + baseLocalBaseline
-        cursorY += baseHeight
-
         var underTracks: [RubyAnnotationTrack] = []
-        underTracks.reserveCapacity(underInputs.count)
-        for input in underInputs {
-            let m = trackMetrics(input.slots)
-            underTracks.append(
-                RubyAnnotationTrack(
-                    side: .under,
-                    slots: input.slots,
-                    height: m.height,
-                    baseline: cursorY + m.baseline
-                )
+        for input in trackInputs {
+            let (ascent, descent) = bounds(input.slots.flatMap(\.runs))
+            let height = ascent + descent
+            let track = RubyAnnotationTrack(
+                side: input.side,
+                slots: input.slots,
+                height: height,
+                baseline: input.side == .over ? upper - descent : lower + ascent
             )
-            cursorY += m.height
+            if input.side == .over {
+                overTracks.append(track)
+                upper -= height
+            } else {
+                underTracks.append(track)
+                lower += height
+            }
         }
-
-        let totalHeight = cursorY
+        overTracks.reverse()
+        let totalHeight = underTracks.isEmpty ? baseHeight : max(baseHeight, lower)
         let pairBox = Box(node: ruby.node, style: [:], parent: nil, engine: engine)
         let verticalAlign = ruby["vertical-align"]
         if !verticalAlign.isEmpty { pairBox.style["vertical-align"] = verticalAlign }
@@ -695,7 +726,8 @@ enum RubyLayout {
             underTracks: underTracks,
             width: totalWidth,
             height: totalHeight,
-            baseline: resolvedBaseBaseline
+            baseline: baseLocalBaseline,
+            extraAscent: overTracks.isEmpty ? 0 : max(0, -upper)
         )
     }
 

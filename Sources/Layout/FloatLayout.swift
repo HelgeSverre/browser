@@ -233,6 +233,9 @@ extension Engine {
             let firstSource = box.textSources.count
             let firstFloat = context.count
             let floats = hasInlineFloat || context.bottom > top ? context : nil
+            // The first line's annotations can use the padding and any adjoining
+            // margin before this block, but cannot cross a border.
+            let marginAbove = (parent?.joined ?? parent)?.start.value ?? 0
             let lineHeight =
                 hasInlineContent
                 ? inline(
@@ -242,6 +245,7 @@ extension Engine {
                     width: width,
                     floats: floats,
                     startsBlock: isFirstLine,
+                    spaceAbove: box.padding.top + (box.border.top == 0 ? max(0, marginAbove) : 0),
                     clamp: clamp,
                     firstLine: isFirstLine ? activeFirstLine : nil,
                     lines: &lines
