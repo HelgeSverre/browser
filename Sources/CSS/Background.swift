@@ -101,13 +101,8 @@ private struct BackgroundLayer {
                     attachment = lower
                     sawAttachment = true
                 case "repeat", "no-repeat", "space", "round", "repeat-x", "repeat-y":
-                    let directional = ["repeat-x", "repeat-y"]
-                    guard
-                        repeatParts.isEmpty
-                            || (repeatParts.count == 1
-                                && !directional.contains(lower) && !directional.contains(repeatParts[0]))
-                    else { return nil }
                     repeatParts.append(lower)
+                    guard isBackgroundRepeat(repeatParts) else { return nil }
                 case "border-box", "padding-box", "content-box":
                     guard boxes.count < 2 else { return nil }
                     boxes.append(lower)
@@ -142,15 +137,13 @@ private struct BackgroundLayer {
                     else { return nil }
                     positionParts.append(lower)
                 default:
-                    guard sizeParts.count < 2, isBackgroundSizeToken(lower) else { return nil }
+                    guard sizeParts.count < 2 else { return nil }
                     sizeParts.append(lower)
                 }
             }
         }
         if sections.count == 2 {
-            guard !positionParts.isEmpty, !sizeParts.isEmpty,
-                sizeParts.count == 1 || !sizeParts.contains(where: { $0 == "cover" || $0 == "contain" })
-            else { return nil }
+            guard !positionParts.isEmpty, isBackgroundSize(sizeParts) else { return nil }
         }
         if !positionParts.isEmpty {
             guard let parsed = CSSPosition(positionParts, background: true) else { return nil }
@@ -209,15 +202,17 @@ func normalizedBackgroundImage(_ token: String) -> String? {
         return cssSerializedURL(token)
     case "image-set", "-webkit-image-set":
         return CSSImageSet.parse(token) != nil ? token : nil
-    case "linear-gradient", "repeating-linear-gradient",
-        "radial-gradient", "repeating-radial-gradient":
+    case "linear-gradient", "repeating-linear-gradient", "radial-gradient", "repeating-radial-gradient",
+        "-webkit-linear-gradient", "-webkit-repeating-linear-gradient",
+        "-webkit-radial-gradient", "-webkit-repeating-radial-gradient":
         guard token.last == ")" else { return nil }
+        let name = token[..<start].lowercased()
         let body = String(token[token.index(after: start)..<token.index(before: token.endIndex)])
-        if let first = splitTopLevel(body, separator: ",").first {
-            let words = splitWhitespace(first.lowercased())
-            if !ColorMixSpace.extractFromGradientHeader(words).valid { return nil }
-        }
-        return token
+        return isValidGradient(
+            body,
+            radial: name.hasSuffix("radial-gradient"),
+            legacy: name.hasPrefix("-webkit-")
+        ) ? token : nil
     case "conic-gradient", "repeating-conic-gradient":
         guard token.last == ")" else { return nil }
         let body = String(token[token.index(after: start)..<token.index(before: token.endIndex)])
@@ -226,10 +221,7 @@ func normalizedBackgroundImage(_ token: String) -> String? {
         return CSSImageFunction.parse(token) != nil ? token : nil
     case "cross-fade":
         return CSSCrossFade.parse(token) != nil ? token : nil
-    case "element", "paint",
-        "-webkit-linear-gradient", "-webkit-repeating-linear-gradient",
-        "-webkit-radial-gradient", "-webkit-repeating-radial-gradient",
-        "-webkit-gradient":
+    case "element", "paint", "-webkit-gradient":
         return token.last == ")" ? token : nil
     default:
         return nil
@@ -502,6 +494,63 @@ package func conicStopOffset(_ token: String) -> Double? {
     return turns.isFinite ? turns : nil
 }
 
+private func isValidGradient(_ body: String, radial: Bool, legacy: Bool) -> Bool {
+    var parts = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)[...]
+    guard let first = parts.first, !first.isEmpty else { return false }
+    let words = splitWhitespace(first.asciiLowercased)
+    if legacy && radial {
+        // Prefixed radial syntax separates the center and the size with a comma.
+        if CSSPosition(words, background: true) != nil { parts.removeFirst() }
+        if let size = parts.first, isRadialGradientHeader(splitWhitespace(size.asciiLowercased), legacy: true)
+        {
+            parts.removeFirst()
+        }
+    } else {
+        let header = ColorMixSpace.extractFromGradientHeader(words)
+        guard header.valid else { return false }
+        let rest = header.remaining
+        if let start = rest.first {
+            if radial {
+                if isRadialGradientHeader(rest, legacy: false) { parts.removeFirst() }
+            } else if rest.count == 1 && cssAngle(start) != nil {
+                parts.removeFirst()
+            } else if legacy || start == "to" {
+                let sides = rest.dropFirst(legacy ? 0 : 1)
+                let x = sides.filter { $0 == "left" || $0 == "right" }.count
+                let y = sides.filter { $0 == "top" || $0 == "bottom" }.count
+                if !sides.isEmpty, x <= 1, y <= 1, x + y == sides.count { parts.removeFirst() }
+            }
+        } else if header.space != nil {
+            parts.removeFirst()
+        }
+    }
+    return validGradientStops(parts, minimum: 1) { isLengthOrPercentage($0) }
+}
+
+private func isRadialGradientHeader(_ words: [String], legacy: Bool) -> Bool {
+    guard !words.isEmpty else { return false }
+    var sizes = words[...]
+    if !legacy, let at = words.firstIndex(of: "at") {
+        guard at + 1 < words.count, CSSPosition(Array(words[(at + 1)...]), background: true) != nil
+        else { return false }
+        sizes = words[..<at]
+    }
+    let shape = sizes.first { $0 == "circle" || $0 == "ellipse" }
+    var dimensions = Array(sizes)
+    if let shape, let index = dimensions.firstIndex(of: shape) { dimensions.remove(at: index) }
+    if dimensions.isEmpty { return true }
+    if dimensions.count == 1 {
+        let size = dimensions[0]
+        if ["closest-side", "farthest-side", "closest-corner", "farthest-corner"].contains(size) {
+            return true
+        }
+        if legacy && (size == "contain" || size == "cover") { return true }
+        return shape != "ellipse" && !size.hasSuffix("%") && isLengthOrPercentage(size, allowNegative: false)
+    }
+    return dimensions.count == 2 && shape != "circle"
+        && dimensions.allSatisfy { isLengthOrPercentage($0, allowNegative: false) }
+}
+
 private func isValidConicGradient(_ body: String) -> Bool {
     guard !body.trimmingASCIIWhitespace().hasSuffix(",") else { return false }
     var parts = splitTopLevel(body, separator: ",")
@@ -511,6 +560,11 @@ private func isValidConicGradient(_ body: String) -> Bool {
     if parsedHeader.isHeader {
         parts.removeFirst()
     }
+    return validGradientStops(parts[...], minimum: 2) { conicStopOffset($0) != nil }
+}
+
+private func validGradientStops(_ parts: ArraySlice<String>, minimum: Int, isOffset: (String) -> Bool) -> Bool
+{
     var stopCount = 0
     var previousWasHint = false
     for part in parts {
@@ -518,19 +572,51 @@ private func isValidConicGradient(_ body: String) -> Bool {
         guard let first = tokens.first else { return false }
         if isCSSColor(first) {
             guard tokens.count <= 3,
-                tokens.dropFirst().allSatisfy({ conicStopOffset($0) != nil })
+                tokens.dropFirst().allSatisfy(isOffset)
             else { return false }
             stopCount += 1
             previousWasHint = false
-        } else if tokens.count == 1, stopCount > 0, !previousWasHint, conicStopOffset(first) != nil {
+        } else if tokens.count == 1, stopCount > 0, !previousWasHint, isOffset(first) {
             previousWasHint = true
         } else {
             return false
         }
     }
-    return stopCount >= 2 && !previousWasHint
+    return stopCount >= minimum && !previousWasHint
 }
 
-private func isBackgroundSizeToken(_ token: String) -> Bool {
-    ["auto", "cover", "contain"].contains(token) || (!token.hasPrefix("-") && isLengthOrPercentage(token))
+func normalizedMaskLayers(_ input: String, for property: String) -> String? {
+    let layers = CSSComponentScanner.splitTopLevel(input, separator: ",", keepEmptyLast: true)
+    var values: [String] = []
+    for layer in layers {
+        let words = splitWhitespace(layer.asciiLowercased)
+        guard let first = words.first else { return nil }
+        switch property {
+        case "mask-composite":
+            guard words.count == 1, ["add", "subtract", "intersect", "exclude"].contains(first) else {
+                return nil
+            }
+        case "mask-mode":
+            guard words.count == 1, ["alpha", "luminance", "match-source"].contains(first) else { return nil }
+        case "mask-repeat", "-webkit-mask-repeat":
+            guard isBackgroundRepeat(words) else { return nil }
+        case "mask-size", "-webkit-mask-size":
+            guard isBackgroundSize(words) else { return nil }
+        default: return nil
+        }
+        values.append(words.joined(separator: " "))
+    }
+    return values.joined(separator: ", ")
+}
+
+private func isBackgroundRepeat(_ words: [String]) -> Bool {
+    if words.count == 1 && (words[0] == "repeat-x" || words[0] == "repeat-y") { return true }
+    return (1...2).contains(words.count)
+        && words.allSatisfy { ["repeat", "no-repeat", "space", "round"].contains($0) }
+}
+
+private func isBackgroundSize(_ words: [String]) -> Bool {
+    if words.count == 1 && (words[0] == "contain" || words[0] == "cover") { return true }
+    return (1...2).contains(words.count)
+        && words.allSatisfy { $0 == "auto" || isLengthOrPercentage($0, allowNegative: false) }
 }

@@ -444,6 +444,33 @@ struct StyleSheetTests {
     )
     func invalidCompositingValues(declaration: String) { #expect(!StyleSheet.supports(declaration)) }
 
+    @Test func maskLonghandLayers() {
+        for (name, first, second, invalid) in [
+            ("mask-composite", "add", "exclude", "add subtract"),
+            ("mask-mode", "match-source", "alpha", "alpha luminance"),
+            ("mask-repeat", "repeat-x", "space round", "repeat-y repeat"),
+            ("mask-size", "contain", "10px auto", "cover 10px"),
+        ] {
+            let pair = first + ", " + second
+            for value in [first, pair, "inherit", "revert-layer"] {
+                #expect(StyleSheet.supports("\(name): \(value)"))
+            }
+            for value in [
+                "bogus", "inherit, inherit", invalid, "\(first),", ",\(first)", "\(first),, \(second)",
+                "\(first), bogus",
+            ] {
+                #expect(!StyleSheet.supports("\(name): \(value)"))
+                let sheet = StyleSheet("p { \(name): \(pair); \(name): \(value) }", viewportWidth: 80)
+                #expect(sheet.style(for: Node(tag: "p"))[name] == pair, "\(name): \(value)")
+            }
+        }
+        #expect(!StyleSheet.supports("mask-size: 20px -1px"))
+        #expect(!StyleSheet.supports("-webkit-mask-size: 20px -1px"))
+        #expect(!StyleSheet.supports("-webkit-mask-repeat: round, bogus"))
+        #expect(!StyleSheet.supports("-webkit-mask-image: linear-gradient()"))
+        #expect(StyleSheet.supports("mask-size: calc(100% - 5px) auto, cover"))
+    }
+
     @Test("The mask shorthand sets each layer")
     func maskLayers() {
         let style = StyleSheet(

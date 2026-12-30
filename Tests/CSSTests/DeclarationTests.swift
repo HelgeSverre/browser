@@ -1110,6 +1110,29 @@ struct DeclarationTests {
         #expect(abs(transparentMid.w - 0.5) < 0.01)
     }
 
+    @Test func gradientStopLists() {
+        for name in ["background-image", "mask-image"] {
+            let fallback = "linear-gradient(red)"
+            for value in [
+                fallback, "radial-gradient(circle at center, red)", "linear-gradient(to top, red, 20%, blue)",
+                "radial-gradient(12px 8px, red 0 1px, blue 2px), none", "linear-gradient(red, blue 10% 20%)",
+            ] {
+                #expect(StyleSheet.supports("\(name): \(value)"))
+            }
+            for value in [
+                "linear-gradient()", "radial-gradient()", "-webkit-linear-gradient()",
+                "linear-gradient(, red)", "radial-gradient(red, )", "repeating-linear-gradient(red,,blue)",
+                "linear-gradient(to left)", "radial-gradient(circle)", "linear-gradient(in oklab)",
+                "linear-gradient(red, blue), linear-gradient()", "linear-gradient(red, 10%)",
+                "linear-gradient(red, 10%, 20%, blue)", "radial-gradient(red 45deg, blue)",
+            ] {
+                #expect(!StyleSheet.supports("\(name): \(value)"))
+                let sheet = StyleSheet("p { \(name): \(fallback); \(name): \(value) }", viewportWidth: 80)
+                #expect(sheet.style(for: Node(tag: "p"))[name] == fallback, "\(name): \(value)")
+            }
+        }
+    }
+
     @Test("Legacy -webkit- prefixed gradient functions validate in background-image")
     func legacyWebKitGradientSyntax() {
         for valid in [
