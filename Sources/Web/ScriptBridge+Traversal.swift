@@ -186,14 +186,42 @@ extension ScriptBridge {
         if node.tag == "style" {
             resetStyleElementRules(for: node)
         }
+        let isRendered = isInRenderedDocument(node)
         let previous = node.children
         let affectsSheets =
-            isInRenderedDocument(node)
+            isRendered
             && (node.isInsideStyleElement || previous.contains(where: \.containsStyleSheetAffectingNode))
+        let targetParent = isRendered && node.isText ? (node.parent ?? node) : node
+        let previousChildren: [Node]?
+        if isRendered && !affectsSheets {
+            if node.isText {
+                previousChildren =
+                    clientGeometry?.hasCurrentLayout == true ? targetParent.children : nil
+            } else {
+                previousChildren = previous
+            }
+        } else {
+            previousChildren = nil
+        }
         node.domTextContent = text
         if affectsSheets { authorSheets(for: node).invalidate() }
-        if isInRenderedDocument(node) { invalidateLayout(changingChildrenOf: node, previous: previous) }
-        invalidateLayout(rendering: node)
+        if isRendered {
+            if !targetParent.isOwnedBy(document), let page = frames?.owner(of: targetParent) {
+                if let realm = page.scripts, realm !== self {
+                    realm.invalidateLayout(changingChildrenOf: targetParent, previous: previousChildren)
+                } else {
+                    page.clientGeometry?.invalidate(
+                        changingChildrenOf: targetParent,
+                        previous: previousChildren
+                    )
+                }
+                frameContentChanged(page)
+            } else {
+                invalidateLayout(changingChildrenOf: targetParent, previous: previousChildren)
+            }
+        } else {
+            changedOutsideDocument()
+        }
         if node.tag == "script" { prepareInsertedScript(node) }
     }
 

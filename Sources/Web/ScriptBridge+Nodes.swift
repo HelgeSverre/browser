@@ -23,6 +23,9 @@ extension ScriptBridge {
         let affectsSheets =
             isRendered
             && (child.containsStyleSheetAffectingNode || parent.isInsideStyleElement)
+        let trackTextChange =
+            isRendered && !affectsSheets && parent.isElement && parent.isOwnedBy(document)
+        let previous = trackTextChange && clientGeometry?.hasCurrentLayout == true ? parent.children : nil
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
         if child.namespace == .html, child.tag == "track" {
             textTracks.trackDidDisconnect(child, from: parent)
@@ -32,7 +35,11 @@ extension ScriptBridge {
         }
         if affectsSheets { authorSheets(for: parent).invalidate() }
         if isRendered {
-            invalidateRenderedLayout(for: parent)
+            if trackTextChange {
+                invalidateLayout(changingChildrenOf: parent, previous: previous)
+            } else {
+                invalidateRenderedLayout(for: parent)
+            }
         } else {
             changedOutsideDocument()
         }
@@ -500,6 +507,18 @@ extension ScriptBridge {
                 })
         let sourceSheets =
             affectsSheets ? children.first(where: isInRenderedDocument).map(authorSheets(for:)) : nil
+        let previous: [Node]?
+        if changed && isRendered && detached && !affectsSheets && !removed.isEmpty && parent.isElement
+            && clientGeometry?.hasCurrentLayout == true
+        {
+            if case .replaceAll = position {
+                previous = removed
+            } else {
+                previous = parent.children
+            }
+        } else {
+            previous = nil
+        }
         let reactions =
             hasCustomElementDefinitions
             ? customElements.insertionReactions(children, into: parent, removing: removed) : nil
@@ -523,7 +542,7 @@ extension ScriptBridge {
             }
         }
         if changed, isRendered {
-            invalidateLayout(changingChildrenOf: detached ? parent : nil)
+            invalidateLayout(changingChildrenOf: detached ? parent : nil, previous: previous)
         } else if changed {
             changedOutsideDocument()
         }
@@ -542,7 +561,27 @@ extension ScriptBridge {
                 set: { [weak self] receiver, value in
                     guard let self else { return }
                     let node = try wrappedElement(from: receiver)
-                    changeAttribute(name, on: node, to: try context.domString(value))
+                    let text = try context.domString(value)
+                    if attribute == "class" {
+                        let (changed, previous) = node.updateAttributeReturningOld(name, value: text)
+                        guard changed else { return }
+                        invalidateLayout(
+                            rendering: node,
+                            reason: "style-attribute",
+                            classMutation: (
+                                node,
+                                Set(classTokens(previous?.text ?? "")).symmetricDifference(
+                                    Set(classTokens(text.text))
+                                )
+                            )
+                        )
+                        if hasCustomElementDefinitions {
+                            customElements.attributeChanged(name, on: node, from: previous, to: text)
+                            customElements.updateFormOwners(afterChanging: "class")
+                        }
+                    } else {
+                        changeAttribute(name, on: node, to: text)
+                    }
                 }
             )
         }

@@ -128,6 +128,7 @@ public final class Node: DOMEventTarget {
     package var isInsideStyleElement: Bool { flags.contains(.isInsideStyle) }
     package var isStyleSheetAffectingTag: Bool { flags.contains(.isStyleSheetAffecting) }
     package var needsConnectedPrep: Bool { flags.contains(.needsConnectedPrep) }
+    package var isWindowNamedTag: Bool { flags.contains(.isWindowNamedTag) }
 
     /// Inline primary JS wrapper cache owned by a single `ScriptBridge`.
     /// Both fields are cleared before the wrapper or bridge is released.
@@ -1769,6 +1770,36 @@ public final class Node: DOMEventTarget {
             }
         }
         return result
+    }
+
+    /// Visits every element descendant in document order without materializing
+    /// an array of all descendants. The caller must not mutate the tree.
+    package func forEachElementDescendant(_ body: (Node) -> Void) {
+        var stack: [(children: [Node], index: Int)] = []
+        var children = storedChildren
+        var index = 0
+        while true {
+            if index < children.count {
+                let child = children[index]
+                index += 1
+                if child.flags.contains(.isElement) {
+                    body(child)
+                    let grandchildren = child.storedChildren
+                    if !grandchildren.isEmpty {
+                        if index < children.count {
+                            stack.append((children, index))
+                        }
+                        children = grandchildren
+                        index = 0
+                    }
+                }
+            } else if let frame = stack.popLast() {
+                children = frame.children
+                index = frame.index
+            } else {
+                break
+            }
+        }
     }
 
     /// Returns the first element descendant in document order matching `predicate`,

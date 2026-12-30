@@ -299,20 +299,26 @@ extension ScriptBridge {
     }
 
     private var frameElements: [Node] {
-        document.descendants.filter {
-            $0.namespace == .html
-                && ($0.tag == "iframe" || $0.tag == "frame" || $0.objectRepresentation == .document)
+        var result: [Node] = []
+        document.forEachElementDescendant { node in
+            if node.namespace == .html,
+                node.tag == "iframe" || node.tag == "frame" || node.objectRepresentation == .document
+            {
+                result.append(node)
+            }
         }
+        return result
     }
 
     private var documentNames: [String: [Node]] {
         let revision = document.namedAccessRevision
         if let cachedNames, cachedNames.revision == revision { return cachedNames.names }
         var names: [String: [Node]] = [:]
-        for node in document.descendants where node.namespace == .html {
+        document.forEachElementDescendant { node in
+            guard node.namespace == .html, !node.attributeList.entries.isEmpty else { return }
             let id = node["id"]
             if let id, !id.isEmpty { names[id, default: []].append(node) }
-            if ["embed", "form", "frame", "iframe", "img", "object"].contains(node.tag),
+            if node.isWindowNamedTag,
                 let name = node["name"], !name.isEmpty, name != id
             {
                 names[name, default: []].append(node)
