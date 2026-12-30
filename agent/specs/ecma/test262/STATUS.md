@@ -98,32 +98,32 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Boolean/prototype/constructor` | 1 | 2 | 0 | 0 |
 | `built-ins/Boolean/prototype/toString` | 10 | 20 | 0 | 0 |
 | `built-ins/Boolean/prototype/valueOf` | 10 | 20 | 0 | 0 |
-| `built-ins/DataView` | 62 | 76 | 46 | 2 |
+| `built-ins/DataView` | 62 | 78 | 46 | 0 |
 | `built-ins/DataView/prototype` | 1 | 2 | 0 | 0 |
 | `built-ins/DataView/prototype/buffer` | 11 | 18 | 4 | 0 |
-| `built-ins/DataView/prototype/byteLength` | 13 | 16 | 4 | 6 |
-| `built-ins/DataView/prototype/byteOffset` | 13 | 16 | 4 | 6 |
-| `built-ins/DataView/prototype/getBigInt64` | 21 | 28 | 14 | 0 |
-| `built-ins/DataView/prototype/getBigUint64` | 21 | 28 | 14 | 0 |
-| `built-ins/DataView/prototype/getFloat16` | 21 | 30 | 12 | 0 |
-| `built-ins/DataView/prototype/getFloat32` | 21 | 28 | 14 | 0 |
-| `built-ins/DataView/prototype/getFloat64` | 21 | 28 | 14 | 0 |
-| `built-ins/DataView/prototype/getInt16` | 18 | 28 | 8 | 0 |
-| `built-ins/DataView/prototype/getInt32` | 28 | 28 | 28 | 0 |
-| `built-ins/DataView/prototype/getInt8` | 17 | 28 | 6 | 0 |
-| `built-ins/DataView/prototype/getUint16` | 18 | 28 | 8 | 0 |
-| `built-ins/DataView/prototype/getUint32` | 18 | 28 | 8 | 0 |
-| `built-ins/DataView/prototype/getUint8` | 17 | 28 | 6 | 0 |
+| `built-ins/DataView/prototype/byteLength` | 13 | 22 | 4 | 0 |
+| `built-ins/DataView/prototype/byteOffset` | 13 | 22 | 4 | 0 |
+| `built-ins/DataView/prototype/getBigInt64` | 21 | 42 | 0 | 0 |
+| `built-ins/DataView/prototype/getBigUint64` | 21 | 42 | 0 | 0 |
+| `built-ins/DataView/prototype/getFloat16` | 21 | 42 | 0 | 0 |
+| `built-ins/DataView/prototype/getFloat32` | 21 | 42 | 0 | 0 |
+| `built-ins/DataView/prototype/getFloat64` | 21 | 42 | 0 | 0 |
+| `built-ins/DataView/prototype/getInt16` | 18 | 36 | 0 | 0 |
+| `built-ins/DataView/prototype/getInt32` | 28 | 36 | 20 | 0 |
+| `built-ins/DataView/prototype/getInt8` | 17 | 34 | 0 | 0 |
+| `built-ins/DataView/prototype/getUint16` | 18 | 36 | 0 | 0 |
+| `built-ins/DataView/prototype/getUint32` | 18 | 36 | 0 | 0 |
+| `built-ins/DataView/prototype/getUint8` | 17 | 34 | 0 | 0 |
 | `built-ins/DataView/prototype/setBigInt64` | 24 | 46 | 2 | 0 |
 | `built-ins/DataView/prototype/setBigUint64` | 3 | 4 | 2 | 0 |
 | `built-ins/DataView/prototype/setFloat16` | 24 | 46 | 2 | 0 |
-| `built-ins/DataView/prototype/setFloat32` | 24 | 32 | 16 | 0 |
-| `built-ins/DataView/prototype/setFloat64` | 24 | 36 | 12 | 0 |
-| `built-ins/DataView/prototype/setInt16` | 24 | 32 | 16 | 0 |
-| `built-ins/DataView/prototype/setInt32` | 24 | 32 | 16 | 0 |
-| `built-ins/DataView/prototype/setInt8` | 22 | 32 | 12 | 0 |
-| `built-ins/DataView/prototype/setUint16` | 24 | 32 | 16 | 0 |
-| `built-ins/DataView/prototype/setUint32` | 24 | 32 | 16 | 0 |
+| `built-ins/DataView/prototype/setFloat32` | 24 | 46 | 2 | 0 |
+| `built-ins/DataView/prototype/setFloat64` | 24 | 46 | 2 | 0 |
+| `built-ins/DataView/prototype/setInt16` | 24 | 46 | 2 | 0 |
+| `built-ins/DataView/prototype/setInt32` | 24 | 46 | 2 | 0 |
+| `built-ins/DataView/prototype/setInt8` | 22 | 42 | 2 | 0 |
+| `built-ins/DataView/prototype/setUint16` | 24 | 46 | 2 | 0 |
+| `built-ins/DataView/prototype/setUint32` | 24 | 46 | 2 | 0 |
 | `built-ins/DataView/prototype/setUint8` | 22 | 42 | 2 | 0 |
 | `built-ins/Date` | 79 | 158 | 0 | 0 |
 | `built-ins/Date/UTC` | 17 | 34 | 0 | 0 |
@@ -790,8 +790,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/TypedArray/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
 | `built-ins/TypedArray/prototype/Symbol.toStringTag` | 9 | 18 | 0 | 0 |
 | `built-ins/TypedArray/prototype/Symbol.toStringTag/BigInt` | 9 | 18 | 0 | 0 |
-| `built-ins/TypedArray/prototype/at` | 14 | 4 | 24 | 0 |
-| `built-ins/TypedArray/prototype/at/BigInt` | 1 | 0 | 2 | 0 |
+| `built-ins/TypedArray/prototype/at` | 14 | 28 | 0 | 0 |
+| `built-ins/TypedArray/prototype/at/BigInt` | 1 | 2 | 0 | 0 |
 | `built-ins/TypedArray/prototype/buffer` | 10 | 20 | 0 | 0 |
 | `built-ins/TypedArray/prototype/buffer/BigInt` | 2 | 4 | 0 | 0 |
 | `built-ins/TypedArray/prototype/byteLength` | 14 | 28 | 0 | 0 |
@@ -844,7 +844,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/TypedArray/prototype/slice/BigInt` | 38 | 64 | 12 | 0 |
 | `built-ins/TypedArray/prototype/some` | 28 | 56 | 0 | 0 |
 | `built-ins/TypedArray/prototype/some/BigInt` | 16 | 32 | 0 | 0 |
-| `built-ins/TypedArray/prototype/sort` | 26 | 48 | 4 | 0 |
+| `built-ins/TypedArray/prototype/sort` | 26 | 50 | 2 | 0 |
 | `built-ins/TypedArray/prototype/sort/BigInt` | 10 | 20 | 0 | 0 |
 | `built-ins/TypedArray/prototype/subarray` | 40 | 80 | 0 | 0 |
 | `built-ins/TypedArray/prototype/subarray/BigInt` | 27 | 54 | 0 | 0 |
@@ -1260,7 +1260,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 41997 | 78895 | 1248 | 1055 |
+| **Total** | 41997 | 79139 | 1018 | 1041 |
 
 ## Skipped
 
@@ -1269,36 +1269,26 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: align-detached-buffer-semantics-with-web-reality | 290 |
 | feature: SharedArrayBuffer | 224 |
 | feature: await-dictionary | 178 |
-| feature: DataView.prototype.setUint8 | 112 |
 | feature: immutable-arraybuffer | 102 |
 | feature: error-stack-accessor | 70 |
 | feature: decorators | 42 |
 | feature: tail-call-optimization | 34 |
-| feature: TypedArray.prototype.at | 26 |
 | feature: caller | 23 |
 | feature: arbitrary-module-namespace-names | 16 |
-| feature: DataView.prototype.getFloat32 | 14 |
-| feature: DataView.prototype.getInt16 | 14 |
-| feature: DataView.prototype.getInt32 | 14 |
-| feature: DataView.prototype.getUint16 | 14 |
-| feature: DataView.prototype.getUint32 | 14 |
 | feature: export-star-as-namespace-from-module | 13 |
 | feature: import-attributes | 13 |
-| feature: DataView.prototype.getFloat64 | 10 |
-| feature: DataView.prototype.getInt8 | 10 |
 | feature: source-phase-imports | 7 |
 | feature: dynamic-import | 2 |
 | feature: import-defer | 2 |
 | feature: nonextensible-applies-to-private | 2 |
-| feature: stable-typedarray-sort | 2 |
 
 ## Expected failures
 
 | Category | Scenarios |
 | --- | ---: |
 | limit | 960 |
-| assertion | 57 |
-| exception: TypeError | 14 |
+| assertion | 55 |
 | exception: HostError | 12 |
 | exception: SyntaxError | 10 |
+| exception: TypeError | 2 |
 | wrong-error | 2 |

@@ -16,20 +16,6 @@ built-ins/BigInt/prototype/toString/length.js	sloppy	assertion
 built-ins/BigInt/prototype/toString/length.js	strict	assertion
 built-ins/BigInt/prototype/valueOf/cross-realm.js	sloppy	exception: TypeError
 built-ins/BigInt/prototype/valueOf/cross-realm.js	strict	exception: TypeError
-built-ins/DataView/length.js	sloppy	assertion
-built-ins/DataView/length.js	strict	assertion
-built-ins/DataView/prototype/byteLength/detached-buffer.js	sloppy	exception: TypeError
-built-ins/DataView/prototype/byteLength/detached-buffer.js	strict	exception: TypeError
-built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto.js	sloppy	exception: TypeError
-built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto.js	strict	exception: TypeError
-built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js	sloppy	exception: TypeError
-built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed.js	strict	exception: TypeError
-built-ins/DataView/prototype/byteOffset/detached-buffer.js	sloppy	exception: TypeError
-built-ins/DataView/prototype/byteOffset/detached-buffer.js	strict	exception: TypeError
-built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js	sloppy	exception: TypeError
-built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto.js	strict	exception: TypeError
-built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js	sloppy	exception: TypeError
-built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed.js	strict	exception: TypeError
 built-ins/Error/isError/errors-other-realm.js	sloppy	assertion
 built-ins/Error/isError/errors-other-realm.js	strict	assertion
 built-ins/Function/internals/Call/class-ctor-realm.js	sloppy	assertion
