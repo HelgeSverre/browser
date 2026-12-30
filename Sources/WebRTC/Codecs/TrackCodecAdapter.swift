@@ -237,11 +237,12 @@ public final class RTCTrackDecoder {
     private enum Decoder {
         case opus(RTCOpusDecoder)
         case g711(WebRTCCodec)
-        case h264(RTCH264Decoder)
+        case h264(RTCH264Decoder, parameterSets: [Data])
+        case closedH264
         case vp8(RTCVP8Decoder)
     }
 
-    private let decoder: Decoder
+    private var decoder: Decoder
 
     public init(audio codec: WebRTCCodec, channelCount: Int = 1) throws {
         switch codec {
@@ -260,7 +261,10 @@ public final class RTCTrackDecoder {
     }
 
     public init(h264ParameterSets: [Data]) throws {
-        decoder = .h264(try RTCH264Decoder(parameterSets: h264ParameterSets))
+        decoder = .h264(
+            try RTCH264Decoder(parameterSets: h264ParameterSets),
+            parameterSets: h264ParameterSets
+        )
     }
 
     public func decode(_ frame: RTCEncodedTrackFrame, completion: @escaping Completion) throws {
@@ -274,8 +278,20 @@ public final class RTCTrackDecoder {
             if let decoded = try decoder.decode(encoded) {
                 completion(.success(.video(decoded)))
             }
-        case (.h264(let decoder), .h264(let encoded)):
-            try decoder.decode(encoded) { result in
+        case (.closedH264, .h264):
+            throw WebRTCCodecError.unavailable(.h264)
+        case (.h264(let current, let parameterSets), .h264(let encoded)):
+            // Resolution changes can arrive on the same negotiated stream.
+            // Drain the old session before presenting the new keyframe.
+            let active: RTCH264Decoder
+            if encoded.isKeyFrame, !encoded.parameterSets.isEmpty, encoded.parameterSets != parameterSets {
+                active = try RTCH264Decoder(parameterSets: encoded.parameterSets)
+                current.close()
+                decoder = .h264(active, parameterSets: encoded.parameterSets)
+            } else {
+                active = current
+            }
+            try active.decode(encoded) { result in
                 completion(
                     result.map {
                         RTCTrackRawFrame.video(
@@ -294,10 +310,13 @@ public final class RTCTrackDecoder {
     }
 
     public func finish() throws {
-        if case .h264(let decoder) = decoder { try decoder.finish() }
+        if case .h264(let decoder, _) = decoder { try decoder.finish() }
     }
 
     public func close() {
-        if case .h264(let decoder) = decoder { decoder.close() }
+        if case .h264(let current, _) = decoder {
+            decoder = .closedH264
+            current.close()
+        }
     }
 }
