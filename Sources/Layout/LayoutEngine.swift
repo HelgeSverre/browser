@@ -856,6 +856,7 @@ public final class LayoutEngine {
                         || $0.pseudoElement != nil
                 })
             else { return nil }
+            let changed: Box
             if let hidden {
                 let node = parent.hiddenChildren[hidden]
                 guard node.namespace == .html, !node.isHTMLDialog else { return nil }
@@ -867,20 +868,24 @@ public final class LayoutEngine {
                 guard let index = siblings.firstIndex(where: { $0 === node }) else { return nil }
                 let preceding = Set(siblings[..<index].map(ObjectIdentifier.init))
                 let insertion = children.prefix { preceding.contains(ObjectIdentifier($0.node)) }.count
-                let child = engine.build(node, parent: parent)
+                changed = engine.build(node, parent: parent)
                 parent.hiddenChildren.remove(at: hidden)
-                parent.children.insert(child, at: insertion)
+                parent.children.insert(changed, at: insertion)
             } else if let visible {
                 let child = children[visible]
                 guard child.positioning == .absolute, !child.isTopLayer, child.node.namespace == .html,
                     engine.cascadedStyle(for: child.node, parent: parent).displayKind == .none
                 else { return nil }
-                parent.children.remove(at: visible)
+                changed = parent.children.remove(at: visible)
                 parent.hiddenChildren.append(child.node)
+            } else {
+                return nil
             }
             textIndex = nil
-            root = engine.reflow(root)
-            engine.layoutDocument(root)
+            if !engine.layoutIsolatedAbsolute(changed, in: parent, root: root, inserting: hidden != nil) {
+                root = engine.reflow(root)
+                engine.layoutDocument(root)
+            }
             hasUnpaintedStyleUpdates = true
             return .reflow
         }

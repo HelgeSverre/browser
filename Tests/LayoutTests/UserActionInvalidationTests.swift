@@ -436,6 +436,63 @@ struct UserActionInvalidationTests {
         }
     }
 
+    @Test("Toggling an absolute child preserves normal flow and updates scroll bounds", arguments: [12, 190])
+    func absoluteChildVisibility(top: Int) throws {
+        let document = HTMLParser.parse(
+            "<main><div>first</div><aside><span>note</span></aside><div>last</div></main>"
+        )
+        let panel = try #require(document.descendants.first { $0.tag == "aside" })
+        let css = """
+            body { margin: 0 }
+            main { position: relative; margin: 6px; padding: 3px }
+            div { height: 40px }
+            aside { display: none; position: absolute; top: \(top)px; left: 8px; width: 65px; height: 24px; color: teal }
+            """
+        func makeLayout() -> LayoutEngine {
+            LayoutEngine(
+                document,
+                css: css,
+                viewport: CGSize(width: 160, height: 140),
+                images: [:],
+                fonts: [:]
+            )
+        }
+        func text(_ result: LayoutResult) -> [(String, Color, CGPoint)] {
+            result.displayList.commands.compactMap {
+                guard case .text(let string, _, let color, let origin, _) = $0 else { return nil }
+                return (string, color, origin)
+            }
+        }
+        let retained = makeLayout()
+        let initialHeight = retained.paint(scroll: 0).contentHeight
+        for show in [true, false, true] {
+            panel.setAttribute("style", value: show ? "display: block" : "display: none")
+            let update = retained.updateForGeometry(inlineStyleTarget: ObjectIdentifier(panel))
+            #expect(update == .reflow)
+            let fresh = makeLayout()
+            let actual = retained.paint(scroll: 0)
+            let expected = fresh.paint(scroll: 0)
+            #expect(actual.frames == expected.frames)
+            #expect(actual.contentHeight == expected.contentHeight)
+            #expect((actual.contentHeight > initialHeight) == (show && top == 190))
+            #expect(text(actual).elementsEqual(text(expected), by: ==))
+            #expect(actual.hitRegions.map(\.nodeID) == expected.hitRegions.map(\.nodeID))
+            #expect(actual.hitRegions.map(\.rect) == expected.hitRegions.map(\.rect))
+            let boxes = retained.clientBoxes(scroll: 0)
+            let reference = fresh.clientBoxes(scroll: 0)
+            #expect(boxes.mapValues(\.scrollSize) == reference.mapValues(\.scrollSize))
+            #expect((boxes[ObjectIdentifier(panel)] != nil) == show)
+        }
+
+        // A later auto inset needs the static position after the first block.
+        panel.setAttribute("style", value: "display: block; top: auto")
+        let update = retained.updateForGeometry(inlineStyleTarget: ObjectIdentifier(panel))
+        let result = (update == .rebuild ? makeLayout() : retained).paint(scroll: 0)
+        let frame = try #require(result.frames[ObjectIdentifier(panel)])
+        let expectedY: CGFloat = 6 + 3 + 40  // margin, padding, preceding block
+        #expect(frame.minY == expectedY)
+    }
+
     @Test func geometryDamageUpdateClassifiesPaintOutOfFlowAndPreservesPaintIntegrity() throws {
         let document = HTMLParser.parse(
             """

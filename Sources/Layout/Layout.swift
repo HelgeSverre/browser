@@ -306,8 +306,8 @@ final class Box {
         }
     }
     var frame = CGRect.zero
-    /// The place of an out-of-flow box in its parent's flow.
-    var staticPosition = StaticPosition()
+    /// Nil until line layout has recorded this box's place in normal flow.
+    var staticPosition: StaticPosition?
     /// CSS Position 3 §2.1. An ancestor can contain a fixed box in place of the viewport.
     var isCapturedFixed = false
     /// The scroll containers between this box and its containing block, which do not scroll it.
@@ -2317,27 +2317,73 @@ final class Engine {
         }
     }
 
+    /// A block with definite insets needs no static position from line layout.
+    /// Only reuse the surrounding flow when neither placement nor removal can
+    /// change a sibling's layout or the overflow propagated to the parent.
+    func layoutIsolatedAbsolute(_ box: Box, in parent: Box, root: Box, inserting: Bool) -> Bool {
+        guard !usesCounters, !capitalizesText, !hasQueryContainers, !hasAutoContentVisibility,
+            !hasStickyBoxes, !hasFixedBoxes, !hasScrollContainers, topLayerBoxes.isEmpty,
+            !parent.establishesFormattingContext, !parent.writingModeKind.isVertical,
+            parent.children.allSatisfy({
+                $0 === box || $0.displayKind == .block || $0.isCollapsibleWhitespace
+            }),
+            box.positioning == .absolute, box.displayKind == .block, !box.isTopLayer, !box.isReplaced,
+            !box.isHTMLRoot, box.node.tag != "body",
+            box.value("left", viewport.width) != nil, box.value("top", viewport.height) != nil,
+            box.dimension("width", viewport.width) != nil
+        else { return false }
+
+        // Retain the normal containing-block walk, but never position an
+        // already laid-out sibling or leave an anchor consumer stale.
+        var pending = [root]
+        while let current = pending.popLast() {
+            if current !== box && current.outOfFlow { return false }
+            if !current.children.isEmpty { pending.append(contentsOf: current.children) }
+        }
+
+        if inserting {
+            defer { clearLayoutMeasurements() }
+            positionOutOfFlowBoxes(in: root)
+            guard !hasScrollContainers else { return false }
+            box.resolveOverflow(offsets: scrollOffsets)
+        }
+        let bounds = CGRect(origin: .zero, size: parent.contentBox(in: parent.frame).size)
+        guard box.overflowExtent == .zero, box.startOverflow == 0, bounds.contains(box.frame) else {
+            return false
+        }
+
+        if let timeline, timeline.update(root, sheet: sheet, viewport: viewport, fonts: fonts) == .rebuild {
+            return false
+        }
+        scrollGeometry = nil
+        positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
+        if inserting { recordLastRememberedSizes(in: box) }
+        timeline?.updateReferenceBoxes(root)
+        requestPendingFonts()
+        return true
+    }
+
+    private func clearLayoutMeasurements() {
+        columnMinimums.removeAll(keepingCapacity: true)
+        intrinsicWidths.removeAll(keepingCapacity: true)
+        minimumWidths.removeAll(keepingCapacity: true)
+        besideFloatsSizes.removeAll(keepingCapacity: true)
+        definiteHeight.dependents.removeAll(keepingCapacity: true)
+    }
+
     func relayoutForAnimation(_ root: Box) {
         scrollGeometry = nil
         sticky?.reset()
         hasScrollContainers = false
         prepareGeneration &+= 1
         recentFontCascades.removeAll(keepingCapacity: true)
-        columnMinimums.removeAll(keepingCapacity: true)
-        intrinsicWidths.removeAll(keepingCapacity: true)
-        minimumWidths.removeAll(keepingCapacity: true)
-        besideFloatsSizes.removeAll(keepingCapacity: true)
-        definiteHeight.dependents.removeAll(keepingCapacity: true)
+        clearLayoutMeasurements()
         if capitalizesText { markWordStarts(in: root) }
         layout(root, width: viewport.width, height: viewport.height)
         root.propagateOverflowToViewport(offsets: scrollOffsets)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
         positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
-        columnMinimums.removeAll(keepingCapacity: true)
-        intrinsicWidths.removeAll(keepingCapacity: true)
-        minimumWidths.removeAll(keepingCapacity: true)
-        besideFloatsSizes.removeAll(keepingCapacity: true)
-        definiteHeight.dependents.removeAll(keepingCapacity: true)
+        clearLayoutMeasurements()
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)

@@ -429,6 +429,20 @@ extension Engine {
 
                     let horizontalMoved = insetChanges.contains("left") || insetChanges.contains("right")
                     let verticalMoved = insetChanges.contains("top") || insetChanges.contains("bottom")
+                    // An isolated insertion can skip the line layout that
+                    // records a static position. A later auto inset may need it.
+                    if box.staticPosition == nil, !parent.isFlex {
+                        if horizontalMoved, box.value("left", localArea.width) == nil,
+                            box.value("right", localArea.width) == nil
+                        {
+                            return false
+                        }
+                        if verticalMoved, box.value("top", localArea.height) == nil,
+                            box.value("bottom", localArea.height) == nil
+                        {
+                            return false
+                        }
+                    }
                     if horizontalMoved {
                         guard hasDefiniteOutOfFlowDimension(box, axis: "width", basis: localArea.width),
                             box.preferredRatio == nil
