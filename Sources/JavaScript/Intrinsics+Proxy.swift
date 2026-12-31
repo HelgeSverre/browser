@@ -660,6 +660,72 @@ extension JSInterpreter {
                 .object(target)
             }
         }
+        let skipInvariantCheck =
+            proxy.isView
+            || (target.storesEveryNamedProperty && target.extensible
+                && target.shape.flags.contains(.allPlain))
+        if case .object(let arr) = rawList, arr.kind == .array, !arr.isProxy, arr.elements.isComplete {
+            let count = arr.elements.count
+            var keys: [JSPropertyKey] = []
+            keys.reserveCapacity(count)
+            if skipInvariantCheck, count <= 8 {
+                for index in 0..<count {
+                    let key: JSPropertyKey
+                    switch arr.elements[index] {
+                    case .string(let name): key = .string(name)
+                    case .symbol(let symbol): key = .symbol(symbol)
+                    default: throw JSError.type("the 'ownKeys' trap may only return strings and symbols")
+                    }
+                    if keys.contains(key) {
+                        throw JSError.type("the 'ownKeys' trap returned '\(key)' twice")
+                    }
+                    keys.append(key)
+                }
+                return keys
+            }
+            var seen: Set<JSPropertyKey> = []
+            seen.reserveCapacity(count)
+            for index in 0..<count {
+                let key: JSPropertyKey
+                switch arr.elements[index] {
+                case .string(let name): key = .string(name)
+                case .symbol(let symbol): key = .symbol(symbol)
+                default: throw JSError.type("the 'ownKeys' trap may only return strings and symbols")
+                }
+                guard seen.insert(key).inserted else {
+                    throw JSError.type("the 'ownKeys' trap returned '\(key)' twice")
+                }
+                keys.append(key)
+            }
+            if skipInvariantCheck { return keys }
+            let extensible = try isExtensible(target)
+            var fixed: [JSPropertyKey] = []
+            var configurable: [JSPropertyKey] = []
+            for key in try ownPropertyKeys(target) {
+                try step()
+                if try getOwnProperty(target, key)?.configurable == false {
+                    fixed.append(key)
+                } else {
+                    configurable.append(key)
+                }
+            }
+            if extensible, fixed.isEmpty { return keys }
+            for key in fixed {
+                guard seen.remove(key) != nil else {
+                    throw JSError.type("the 'ownKeys' trap omitted the fixed property '\(key)'")
+                }
+            }
+            if extensible { return keys }
+            for key in configurable {
+                guard seen.remove(key) != nil else {
+                    throw JSError.type("the 'ownKeys' trap omitted '\(key)' of a non-extensible target")
+                }
+            }
+            guard seen.isEmpty else {
+                throw JSError.type("the 'ownKeys' trap added keys to a non-extensible target")
+            }
+            return keys
+        }
         var keys: [JSPropertyKey] = []
         var seen: Set<JSPropertyKey> = []
         for element in try list(fromArrayLike: rawList) {
@@ -674,10 +740,7 @@ extension JSInterpreter {
             }
             keys.append(key)
         }
-        if proxy.isView { return keys }
-        if target.storesEveryNamedProperty, target.extensible, target.shape.flags.contains(.allPlain) {
-            return keys
-        }
+        if skipInvariantCheck { return keys }
         let extensible = try isExtensible(target)
         var fixed: [JSPropertyKey] = []
         var configurable: [JSPropertyKey] = []

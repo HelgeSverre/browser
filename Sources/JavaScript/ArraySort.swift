@@ -21,19 +21,25 @@ struct JSOrderSort {
     func sort(_ precedes: (Int, Int) throws -> Bool) rethrows {
         for index in 0..<count { (order + index).initialize(to: UInt32(truncatingIfNeeded: index)) }
         guard count > 1 else { return }
-        var waiting: [(run: Run, power: Int)] = []
-        var run = try nextRun(from: 0, precedes)
-        while run.end < count {
-            let next = try nextRun(from: run.end, precedes)
-            let power = power(run, next)
-            while let last = waiting.last, last.power > power {
-                waiting.removeLast()
-                run = try merge(last.run, run, precedes)
+        try withUnsafeTemporaryAllocation(of: (run: Run, power: Int).self, capacity: 64) { waiting in
+            var waitingCount = 0
+            var run = try nextRun(from: 0, precedes)
+            while run.end < count {
+                let next = try nextRun(from: run.end, precedes)
+                let power = power(run, next)
+                while waitingCount > 0, waiting[waitingCount - 1].power > power {
+                    waitingCount -= 1
+                    run = try merge(waiting[waitingCount].run, run, precedes)
+                }
+                waiting[waitingCount] = (run, power)
+                waitingCount += 1
+                run = next
             }
-            waiting.append((run, power))
-            run = next
+            while waitingCount > 0 {
+                waitingCount -= 1
+                run = try merge(waiting[waitingCount].run, run, precedes)
+            }
         }
-        while let last = waiting.popLast() { run = try merge(last.run, run, precedes) }
     }
 
     /// How often halving the whole order puts the middles of two neighbors in different parts.
@@ -54,9 +60,8 @@ struct JSOrderSort {
     }
 
     /// Short runs are extended to this length by inserting items.
-    private static let shortestRun = 6
+    private static let shortestRun = 16
 
-    @inline(never)
     private func nextRun(from start: Int, _ precedes: (Int, Int) throws -> Bool) rethrows -> Run {
         var end = start + 1
         guard end < count else { return Run(start: start, end: count) }
@@ -88,20 +93,21 @@ struct JSOrderSort {
         return Run(start: start, end: end)
     }
 
-    @inline(never)
     private func merge(_ first: Run, _ second: Run, _ precedes: (Int, Int) throws -> Bool) rethrows -> Run {
         let leftCount = first.end - first.start
         spare.update(from: order + first.start, count: leftCount)
         var (left, right, place) = (0, second.start, first.start)
         while left < leftCount, right < second.end {
-            if try precedes(Int(order[right]), Int(spare[left])) {
-                order[place] = order[right]
-                right += 1
+            let rightItem = order[right]
+            let leftItem = spare[left]
+            if try precedes(Int(rightItem), Int(leftItem)) {
+                order[place] = rightItem
+                right &+= 1
             } else {
-                order[place] = spare[left]
-                left += 1
+                order[place] = leftItem
+                left &+= 1
             }
-            place += 1
+            place &+= 1
         }
         // What is left of the second run is in place.
         (order + place).update(from: spare + left, count: leftCount - left)
@@ -219,16 +225,31 @@ extension JSInterpreter {
                     let order = JSOrderSort(order: numbers, spare: numbers + count, count: count)
                     try sortByText(first, order)
                 } else {
-                    try withCallback(comparator, this: .undefined, maxArguments: 2) { invoke in
+                    try withCallbackSession(comparator, this: .undefined, maxArguments: 2) { session in
                         @inline(__always)
                         func precedes(_ left: Int, _ right: Int) throws -> Bool {
                             try step()
-                            let result = try invoke(2) { args, used in
-                                if used > 0 { args.store(first[left]) }
-                                if used > 1 { (args + 1).store(first[right]) }
+                            let resultSlot = try session.invoke(2) { args, used in
+                                if used > 0 {
+                                    let lhs = first + left
+                                    if lhs.words.pointee.isReferenceFree && args.isPlain {
+                                        args.words.pointee = lhs.words.pointee
+                                    } else {
+                                        args.store(lhs.pointee)
+                                    }
+                                }
+                                if used > 1 {
+                                    let rhs = first + right
+                                    let dst = args + 1
+                                    if rhs.words.pointee.isReferenceFree && dst.isPlain {
+                                        dst.words.pointee = rhs.words.pointee
+                                    } else {
+                                        dst.store(rhs.pointee)
+                                    }
+                                }
                             }
-                            if case .number(let number) = result { return number < 0 }
-                            return try toNumber(result) < 0
+                            if resultSlot.isNumber { return resultSlot.number < 0 }
+                            return try toNumber(resultSlot.take()) < 0
                         }
                         if count <= 8 {
                             for index in 0..<count {
@@ -260,19 +281,30 @@ extension JSInterpreter {
     private func sortByText(_ values: UnsafeMutablePointer<JSValue>, _ order: JSOrderSort) throws {
         var texts: [JSString] = []
         texts.reserveCapacity(order.count)
+        var isNarrow = true
         for index in 0..<order.count {
-            if case .string(let text) = values[index] {
-                texts.append(text)
+            let text: JSString
+            if case .string(let existing) = values[index] {
+                text = existing
             } else {
-                texts.append(try toJSString(values[index]))
+                text = try toJSString(values[index])
             }
+            if isNarrow && !text.isNarrow { isNarrow = false }
+            texts.append(text)
         }
-        let isNarrow = texts.allSatisfy(\.isNarrow)
-        let prefixes = texts.map { $0.orderPrefix(narrow: isNarrow) }
-        try order.sort { first, second in
-            try step()
-            let (left, right) = (prefixes[first], prefixes[second])
-            return left == right ? texts[first].precedes(texts[second]) : left < right
+        try withUnsafeTemporaryAllocation(of: UInt64.self, capacity: order.count) { prefixes in
+            let prefixBase = prefixes.baseAddress.unsafelyUnwrapped
+            try texts.withUnsafeBufferPointer { textBuffer in
+                let textBase = textBuffer.baseAddress.unsafelyUnwrapped
+                for index in 0..<order.count {
+                    (prefixBase + index).initialize(to: textBase[index].orderPrefix(narrow: isNarrow))
+                }
+                try order.sort { first, second in
+                    try step()
+                    let (left, right) = (prefixBase[first], prefixBase[second])
+                    return left == right ? textBase[first].precedes(textBase[second]) : left < right
+                }
+            }
         }
     }
 }
