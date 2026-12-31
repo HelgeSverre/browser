@@ -16,6 +16,7 @@
 //
 // Use only locally generated synthetic inputs. Do not commit media files.
 
+import { busyTimers, checkedPlayback } from "./live-audio.mjs";
 import { videoRtpCounters } from "./rtc-stats.mjs";
 import { prepareVideo } from "./video-input.mjs";
 import { spawn, spawnSync } from "node:child_process";
@@ -456,87 +457,6 @@ function offlineAudioExpr(durationSec, withConvolver, irSec) {
     })()`;
 }
 
-const liveAudioBusyExpr = `(async () => {
-    const ctx = new AudioContext();
-    const osc = ctx.createOscillator();
-    osc.type = "sawtooth";
-    osc.frequency.value = 180;
-    const flt = ctx.createBiquadFilter();
-    flt.type = "lowpass";
-    flt.frequency.value = 1200;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.0; // silent playback so speakers are quiet
-    const an = ctx.createAnalyser();
-    an.fftSize = 2048;
-    const bins = new Uint8Array(an.frequencyBinCount);
-    osc.connect(flt);
-    flt.connect(gain);
-    gain.connect(an);
-    an.connect(ctx.destination);
-    osc.start();
-    await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1000))]);
-    if (ctx.state !== "running") {
-        await Promise.race([ctx.close(), new Promise((r) => setTimeout(r, 500))]);
-        return { state: ctx.state, skipped: true };
-    }
-    const targetMs = 16;
-    const durationMs = 3000;
-    const t0Wall = performance.now();
-    const t0Audio = ctx.currentTime;
-    let prev = t0Wall;
-    const deltas = [];
-    let missed = 0;
-    let analyserReads = 0;
-    let sink = 0;
-    let tick = 0;
-    await new Promise((resolve) => {
-        const id = setInterval(() => {
-            const now = performance.now();
-            const dt = now - prev;
-            prev = now;
-            deltas.push(dt);
-            if (dt > targetMs * 1.5) missed++;
-            // Busy JS burst every 3rd tick (~12 ms synchronous work)
-            if (tick % 3 === 0) {
-                const spinEnd = performance.now() + 12;
-                let x = tick;
-                while (performance.now() < spinEnd) {
-                    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
-                }
-                sink ^= x;
-            }
-            an.getByteFrequencyData(bins);
-            analyserReads++;
-            tick++;
-            if (now - t0Wall >= durationMs) {
-                clearInterval(id);
-                resolve();
-            }
-        }, targetMs);
-    });
-    const wallSec = (performance.now() - t0Wall) / 1000;
-    const audioSec = ctx.currentTime - t0Audio;
-    const driftMs = (wallSec - audioSec) * 1000;
-    const sorted = deltas.slice().sort((a, b) => a - b);
-    const p50 = sorted[Math.floor(sorted.length * 0.5)] ?? 0;
-    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
-    const maxDt = sorted[sorted.length - 1] ?? 0;
-    await Promise.race([ctx.close(), new Promise((r) => setTimeout(r, 500))]);
-    return {
-        state: "running",
-        wallMs: +(wallSec * 1000).toFixed(1),
-        audioMs: +(audioSec * 1000).toFixed(1),
-        driftMs: +driftMs.toFixed(1),
-        ticks: deltas.length,
-        missed,
-        jitterP50Ms: +Math.max(0, p50 - targetMs).toFixed(2),
-        jitterP95Ms: +Math.max(0, p95 - targetMs).toFixed(2),
-        maxDeltaMs: +maxDt.toFixed(2),
-        analyserReads,
-        sink,
-    };
-})()`;
-
 const videoPlaybackExpr = (withScroll) => `(async () => {
     const v = document.getElementById("v");
     v.pause();
@@ -843,6 +763,7 @@ async function runSuite() {
                     try {
                         if (clickFirst) await inst.click(page.sessionId, 60, 60);
                         const measured = await fn(inst, page.sessionId);
+                        if (measured.error) console.error(`FAIL ${name} ${id} (round ${r}): ${measured.error}`);
                         if (!isWarmup) record(id, name, measured);
                     } catch (err) {
                         if (!isWarmup) record(id, name, { error: err.message });
@@ -864,11 +785,15 @@ async function runSuite() {
             await runWorkload("audio/offline-60s-no-conv", "/", (inst, sid) =>
                 measureCpu(sampler, inst.pid, () => inst.eval(sid, offlineAudioExpr(60, false, 0), 60000))
             );
-            console.error("Running audio/live-busy...");
-            await runWorkload("audio/live-busy", "/", (inst, sid) =>
-                measureCpu(sampler, inst.pid, () => inst.eval(sid, liveAudioBusyExpr, 20000)),
-                { clickFirst: true }
-            );
+            for (const withAudio of [true, false]) {
+                const id = withAudio ? "audio/live-busy" : "audio/timer-busy";
+                const expression = `(${busyTimers})(${withAudio})`;
+                console.error(`Running ${id}...`);
+                await runWorkload(id, "/", async (inst, sid) => {
+                    const sample = await measureCpu(sampler, inst.pid, () => inst.eval(sid, expression, 20000));
+                    return withAudio ? checkedPlayback(sample) : sample;
+                }, { clickFirst: true });
+            }
         }
 
         if (wantedSections.has("video") && videoInfo.bytes) {
@@ -948,6 +873,9 @@ function printSummary(results) {
         ["audio/live-busy", "audio drift ms", (s) => Math.abs(s.value.driftMs), " ms", true, 1],
         ["audio/live-busy", "missed deadlines", (s) => s.value.missed, "", true, 0],
         ["audio/live-busy", "jitter p95 ms", (s) => s.value.jitterP95Ms, " ms", true, 2],
+        ["audio/timer-busy", "CPU ms (3 s control)", (s) => s.cpuMs, " ms", true, 1],
+        ["audio/timer-busy", "missed deadlines", (s) => s.value.missed, "", true, 0],
+        ["audio/timer-busy", "jitter p95 ms", (s) => s.value.jitterP95Ms, " ms", true, 2],
         ["video/playback-inline", "CPU ms (3 s play)", (s) => s.cpuMs, " ms", true, 1],
         ["video/playback-inline", "total frames", (s) => s.value.totalFrames, "", false, 0],
         ["video/playback-inline", "dropped frames", (s) => s.value.droppedFrames, "", true, 0],
