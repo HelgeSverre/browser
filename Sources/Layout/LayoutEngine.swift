@@ -844,6 +844,7 @@ public final class LayoutEngine {
     /// paint-only, isolated block sizing changes or out-of-flow repositioning.
     package func updateForGeometry(
         inlineStyleTarget: ObjectIdentifier? = nil,
+        inlineStyleTargets: Set<ObjectIdentifier>? = nil,
         classMutation: (target: ObjectIdentifier, changedNames: Set<String>, usesQuirksMode: Bool)? = nil
     ) -> GeometryStyleUpdate {
         // Only the edited element can have different matches when the
@@ -859,7 +860,16 @@ public final class LayoutEngine {
         } else {
             isolatedTarget = usesStyleAttribute("style") ? nil : inlineStyleTarget
         }
-        if let isolatedTarget {
+        // A presenter may batch several independent inline writes into a single paint.
+        // Attribute selectors and generated content still require checking other matches.
+        let batch = inlineStyleTargets.flatMap { targets in
+            inlineStyleTarget == nil && classMutation == nil && !targets.isEmpty
+                && !usesStyleAttribute("style") ? targets : nil
+        }
+        if let batch {
+            engine.evictMatches(for: batch)
+            engine.scrollGeometry = nil
+        } else if let isolatedTarget {
             engine.evictMatches(for: [isolatedTarget])
             engine.scrollGeometry = nil
         } else {
@@ -878,8 +888,9 @@ public final class LayoutEngine {
         let result = engine.updateGeometryStyles(
             root,
             inlineStyleTarget: inlineStyleTarget,
-            retainingOtherMatches: isolatedTarget != nil,
-            classPath: classPath
+            retainingOtherMatches: isolatedTarget != nil || batch != nil,
+            classPath: classPath,
+            inlineStyleTargets: batch
         )
         geometryUpdatedViewportFixedBox = result.updatedViewportFixedBox
         geometryUpdatedViewportFixedHitRegionIsUnclipped = result.updatedViewportFixedHitRegionIsUnclipped

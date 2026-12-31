@@ -154,9 +154,10 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test(arguments: [false, true])
-    func canvasAndPositionedStylesShareThePresentedLayout(applyTask: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func canvasAndPositionedStylesShareThePresentedLayout(applyTask: Bool, selector: Bool) async throws {
         let session = BrowserSession()
+        let rule = selector ? #"main[aria-valuenow="90"] i { width:16px }"# : ""
         let page = Page(
             html: """
                 <!doctype html><style>
@@ -167,7 +168,7 @@ import Testing
                 b { left:0; width:100%; background:green; clip-path:inset(0 100% 0 0) }
                 i { left:0; width:8px; background:blue }
                 i::before { content:''; position:absolute; left:-3px; top:12px; width:14px; height:4px; background:red }
-                main[aria-valuenow="90"] i { width:16px }
+                \(rule)
                 </style>
                 <canvas width=2 height=1></canvas><main role=slider><b></b><i></i></main>
                 <script>
@@ -181,6 +182,7 @@ import Testing
                   handle.style.left = n + 'px';
                   fill.style.clipPath = 'inset(0 ' + (100 - n) + '% 0 0)';
                   track.setAttribute('aria-valuenow', n);
+                  if (n === 90 && !\(selector)) handle.style.width = '16px';
                 }
                 </script>
                 """,
