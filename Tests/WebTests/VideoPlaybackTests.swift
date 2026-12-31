@@ -446,6 +446,10 @@ import Testing
         try await drain(page, session)
         #expect(page.title == "0.5/")
         _ = try pointer(.leave, .zero)
+        // The slider stays for a moment, so the pointer can cross a gap to it.
+        #expect(try geometry().volumeTrack != nil)
+        #expect(element.controls.wake == element.controls.volumeHeldUntil)
+        element.controls.volumeHeldUntil = bridge.timers.now() - .milliseconds(1)
         #expect(try geometry().volumeTrack == nil)
 
         // Tab walks the parts before focus leaves the element.
@@ -469,16 +473,51 @@ import Testing
         page.interaction.focus.focus(nil, visible: false)
         #expect(try geometry().state.focused == nil)
 
-        // While it plays, the bar hides after a quiet spell and returns with the pointer.
+        // While it plays, the bar fades out after a quiet spell and takes the cursor with it.
+        #expect(!bridge.video.hidesCursor(over: node))
         element.paused = false
         element.controls.lastActivity = bridge.timers.now() - .seconds(3)
-        #expect(try geometry().state.barVisible == false)
+        let fading = try geometry().state
+        #expect(!fading.barVisible && fading.barOpacity > 0.5)
+        #expect(element.controls.wake != nil)
+        #expect(bridge.video.hidesCursor(over: node))
+        element.controls.barChanged = bridge.timers.now() - .milliseconds(200)
+        #expect(try geometry().state.barOpacity == 0)
+        #expect(element.controls.wake == nil)
+        // The pointer brings it back, fading in from nothing.
         bridge.needsPaint = false
         _ = try pointer(.hover, CGPoint(x: rect.midX, y: 40))
-        #expect(try geometry().state.barVisible && bridge.needsPaint)
+        let returning = try geometry().state
+        #expect(returning.barVisible && returning.barOpacity < 0.5 && bridge.needsPaint)
+        #expect(!bridge.video.hidesCursor(over: node))
+        // It next changes when the fade moves on, and later when the quiet spell ends.
+        #expect(try #require(element.controls.wake) < bridge.timers.now() + .milliseconds(100))
+        element.controls.barChanged = bridge.timers.now() - .milliseconds(200)
+        #expect(try geometry().state.barOpacity == 1)
+        let idleAt = try #require(element.controls.lastActivity) + VideoControlsInteraction.idleDelay
+        #expect(element.controls.wake == idleAt)
+
+        // The waiting ring comes after a short delay and turns.
+        element.readyState = 2
+        #expect(try geometry().state.waiting == false)
+        element.controls.waitingSince = bridge.timers.now() - .milliseconds(600)
+        let waiting = try geometry().state
+        #expect(waiting.waiting && waiting.waitingTurn > 0.2 && waiting.waitingTurn < 0.9)
+        element.readyState = 4
+        #expect(try geometry().state.waiting == false && element.controls.waitingSince == nil)
+
+        // With less motion asked for, the bar changes at once and the ring stands still.
+        bridge.video.controlsReduceMotion = { true }
         element.controls.lastActivity = bridge.timers.now() - .seconds(3)
+        #expect(try geometry().state.barOpacity == 0)
+        element.readyState = 2
+        _ = try geometry()
+        element.controls.waitingSince = bridge.timers.now() - .milliseconds(600)
+        let still = try geometry().state
+        #expect(still.waiting && still.waitingTurn == 0)
+        element.readyState = 4
         element.paused = true
-        #expect(try geometry().state.barVisible)
+        #expect(try geometry().state.barOpacity == 1)
         #expect(page.diagnostics.isEmpty)
     }
 

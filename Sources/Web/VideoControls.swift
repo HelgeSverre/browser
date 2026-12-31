@@ -14,8 +14,22 @@ struct VideoControlsInteraction {
     /// this long after it while the element plays.
     var lastActivity: ContinuousClock.Instant?
     var hasStarted = false
+    /// Whether the bar is meant to show, once that has been decided, and the fade toward it.
+    var barShown: Bool?
+    var barFadeFrom = 1.0
+    var barChanged: ContinuousClock.Instant?
+    var waitingSince: ContinuousClock.Instant?
+    /// The slider stays open this long after the pointer leaves Mute and the slider.
+    var volumeHeldUntil: ContinuousClock.Instant?
+    /// When the bar next looks different without any input: a fade frame, the
+    /// end of a delay, a step of the waiting ring.
+    var wake: ContinuousClock.Instant?
 
     static let idleDelay = Duration.milliseconds(2_500)
+    static let fade = Duration.milliseconds(150)
+    static let waitingDelay = Duration.milliseconds(250)
+    static let volumeGrace = Duration.milliseconds(400)
+    static let frame = Duration.milliseconds(16)
 }
 
 /// A step of the pointer over an element with native controls.
@@ -48,13 +62,83 @@ extension DocumentVideo {
         if element.controls.focused != nil, controlsFocus?(node) == false {
             element.controls.focused = nil
         }
-        let interaction = element.controls
         let currentTime = element.currentTime
         if !element.paused || currentTime > 0 { element.controls.hasStarted = true }
         let now = bridge?.timers.now() ?? ContinuousClock.now
-        let active = interaction.lastActivity.map { now - $0 < VideoControlsInteraction.idleDelay } ?? false
-        let tracks = bridge?.textTracks.captionTracks(for: node) ?? (available: false, showing: false)
+        let reduceMotion = controlsReduceMotion?() ?? false
+        var interaction = element.controls
+        var wake: ContinuousClock.Instant?
+        func wakeBy(_ instant: ContinuousClock.Instant) { wake = min(wake ?? instant, instant) }
+
+        // The bar shows while there is a reason to; pointer and key activity is one for a while.
+        let held =
+            element.paused || element.ended || interaction.dragging != nil
+            || interaction.focused != nil || interaction.hovered != nil
+        let idleAt = interaction.lastActivity.map { $0 + VideoControlsInteraction.idleDelay }
+        let active = idleAt.map { now < $0 } ?? false
+        let shown = held || active
+        if !held, active, let idleAt { wakeBy(idleAt) }
+        func opacity() -> Double {
+            let target = interaction.barShown == true ? 1.0 : 0.0
+            guard let changed = interaction.barChanged else { return target }
+            let progress = min(1, (now - changed) / VideoControlsInteraction.fade)
+            return interaction.barFadeFrom + (target - interaction.barFadeFrom) * progress
+        }
+        if interaction.barShown == nil {
+            interaction.barShown = shown
+        } else if interaction.barShown != shown {
+            // A fade starts from what shows now, so a reversal does not jump.
+            let current = opacity()
+            interaction.barShown = shown
+            interaction.barFadeFrom = current
+            interaction.barChanged = reduceMotion ? nil : now
+        }
+        let barOpacity = opacity()
+        if let changed = interaction.barChanged {
+            if now - changed >= VideoControlsInteraction.fade {
+                interaction.barChanged = nil
+            } else {
+                wakeBy(now + VideoControlsInteraction.frame)
+            }
+        }
+
+        // The ring appears after a short wait, so a quick seek does not flash it.
+        let starved = !element.paused && !element.ended && element.readyState < 3
+        if !starved {
+            interaction.waitingSince = nil
+        } else if interaction.waitingSince == nil {
+            interaction.waitingSince = now
+        }
+        var waiting = false
+        var waitingTurn = 0.0
+        if let since = interaction.waitingSince {
+            let ringAt = since + VideoControlsInteraction.waitingDelay
+            waiting = now >= ringAt
+            if !waiting {
+                wakeBy(ringAt)
+            } else if !reduceMotion {
+                let seconds = (now - ringAt) / Duration.seconds(1)
+                waitingTurn = seconds - seconds.rounded(.down)
+                wakeBy(now + VideoControlsInteraction.frame * 2)
+            }
+        }
+
         let volumeParts: [VideoControlPart?] = [.mute, .volume]
+        var volumeOpen =
+            interaction.dragging == .volume || volumeParts.contains(interaction.hovered)
+            || volumeParts.contains(interaction.focused)
+        if let until = interaction.volumeHeldUntil {
+            if now < until {
+                volumeOpen = true
+                wakeBy(until)
+            } else {
+                interaction.volumeHeldUntil = nil
+            }
+        }
+        interaction.wake = wake
+        element.controls = interaction
+
+        let tracks = bridge?.textTracks.captionTracks(for: node) ?? (available: false, showing: false)
         return VideoControlsViewState(
             paused: element.paused,
             muted: element.muted,
@@ -66,20 +150,27 @@ extension DocumentVideo {
             showControls: showControls,
             captions: captions,
             volume: element.volume,
-            barVisible: element.paused || element.ended || interaction.dragging != nil
-                || interaction.focused != nil || interaction.hovered != nil || active,
+            barVisible: shown,
+            barOpacity: barOpacity,
+            waitingTurn: waitingTurn,
             hovered: interaction.hovered,
             pressed: interaction.pressed,
             focused: interaction.focused,
             pointerTime: interaction.pointerTime,
-            volumeOpen: interaction.dragging == .volume || volumeParts.contains(interaction.hovered)
-                || volumeParts.contains(interaction.focused),
+            volumeOpen: volumeOpen,
             hasCaptionTracks: tracks.available,
             captionsShowing: tracks.showing,
-            waiting: !element.paused && !element.ended && element.readyState < 3,
+            waiting: waiting,
             started: element.controls.hasStarted,
             ended: element.ended
         )
+    }
+
+    /// Whether the pointer is hidden over an element: its bar hid while it plays.
+    func hidesCursor(over node: Node) -> Bool {
+        guard node.hasNativeVideoControls else { return false }
+        let element = element(for: node)
+        return !element.paused && element.controls.barShown == false
     }
 
     /// The control geometry at the element's current layout size.
@@ -111,6 +202,12 @@ extension DocumentVideo {
         // A movement after the bar hid brings it back.
         let wasIdle = before.lastActivity.map { now - $0 >= VideoControlsInteraction.idleDelay } ?? true
         defer { if wasIdle || !sameLook(before, element.controls) { bridge.needsPaint = true } }
+        defer {
+            let slider: [VideoControlPart?] = [.mute, .volume]
+            if slider.contains(before.hovered), !slider.contains(element.controls.hovered) {
+                element.controls.volumeHeldUntil = now + VideoControlsInteraction.volumeGrace
+            }
+        }
         if phase == .leave {
             element.controls.hovered = nil
             element.controls.pressed = nil
@@ -280,6 +377,7 @@ extension Page {
     /// so an image metadata reflow cannot leave stale pointer targets behind.
     func installVideoControls(_ bridge: ScriptBridge) {
         bridge.video.controlsFocus = { [weak self] node in self?.interaction.focus.focused === node }
+        bridge.video.controlsReduceMotion = { [weak self] in self?.displayPreferences?.reducedMotion ?? false }
         interaction.videoControlAction = { [weak self, weak bridge] node, point in
             guard let self, let bridge,
                 let state = bridge.video.controlsState(for: node, in: bridge),

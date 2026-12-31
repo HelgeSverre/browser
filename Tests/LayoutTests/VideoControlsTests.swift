@@ -246,6 +246,7 @@ struct VideoControlsTests {
         var state = state
         state.paused = false
         state.barVisible = false
+        state.barOpacity = 0
         #expect(videoControlsCommands(content: content, state: state).isEmpty)
         // A click on the hidden bar's place is a click on the picture.
         let geometry = try #require(VideoControlsGeometry(content: content, state: state))
@@ -254,6 +255,7 @@ struct VideoControlsTests {
         state.captions = ["A line"]
         let hidden = try #require(fills(videoControlsCommands(content: content, state: state)).first)
         state.barVisible = true
+        state.barOpacity = 1
         let shown = try #require(
             fills(videoControlsCommands(content: content, state: state)).first {
                 $0.color.w > 0.7 && $0.color.x == 0
@@ -261,6 +263,50 @@ struct VideoControlsTests {
         )
         #expect(hidden.rect.maxY == content.maxY - 12)
         #expect(shown.rect.maxY == geometry.bar.minY - 8)
+    }
+
+    @Test func fadingBarIsPaintedAsOneTranslucentLayerThatTakesNoClicks() throws {
+        var state = state
+        state.paused = false
+        state.barVisible = false
+        state.barOpacity = 0.5
+        let commands = videoControlsCommands(content: content, state: state)
+        #expect(commands.count == 1)
+        guard case .group(_, let effects, let children) = try #require(commands.first) else {
+            Issue.record("A fading bar should be one group")
+            return
+        }
+        #expect(effects.opacity == 0.5)
+        #expect(images(children).count == 3)
+        let geometry = try #require(VideoControlsGeometry(content: content, state: state))
+        #expect(geometry.action(at: center(try #require(geometry.muteButton))) == .togglePlayback)
+        // Captions already sit where they belong once the bar is gone.
+        state.captions = ["A line"]
+        let caption = try #require(fills(videoControlsCommands(content: content, state: state)).first)
+        #expect(caption.rect.maxY == content.maxY - 12)
+    }
+
+    @Test func waitingRingTurnsInStepsAndComesBackAround() throws {
+        let ring = ControlGlyph.waiting
+        let start = try #require(ring.image(pixels: 48, step: 0))
+        let quarter = try #require(ring.image(pixels: 48, step: ControlGlyph.waitingSteps / 4))
+        #expect(start !== quarter)
+        #expect(start.dataProvider?.data != quarter.dataProvider?.data)
+        #expect(ring.image(pixels: 48, step: ControlGlyph.waitingSteps) === start)
+        // Other glyphs have one drawing whatever the step.
+        #expect(ControlGlyph.play.image(pixels: 20, step: 5) === ControlGlyph.play.image(pixels: 20))
+
+        var state = state
+        state.paused = false
+        state.waiting = true
+        let still = images(videoControlsCommands(content: content, state: state)).first {
+            $0.rect.width == 48
+        }
+        state.waitingTurn = 0.5
+        let turned = images(videoControlsCommands(content: content, state: state)).first {
+            $0.rect.width == 48
+        }
+        #expect(try #require(still).image !== (try #require(turned)).image)
     }
 
     @Test func scrubberGrowsAndNamesTheTimeUnderThePointer() throws {

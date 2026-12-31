@@ -133,6 +133,8 @@ final class DocumentVideo {
     /// Whether an element has the document's focus. The page supplies it, so the
     /// bar's own focus ends when focus leaves the element.
     var controlsFocus: ((Node) -> Bool)?
+    /// Whether the viewer asked for less motion: the bar then neither fades nor turns its ring.
+    var controlsReduceMotion: (() -> Bool)?
     var isEmpty: Bool { tracks.isEmpty }
     private var generation = 0
 
@@ -174,6 +176,7 @@ final class DocumentVideo {
         for track in tracks.values {
             if let time = track.framePoll { deadline = min(deadline ?? time, time) }
             if let time = track.timeUpdate { deadline = min(deadline ?? time, time) }
+            if let time = track.element.controls.wake { deadline = min(deadline ?? time, time) }
         }
         return deadline
     }
@@ -545,6 +548,14 @@ final class DocumentVideo {
                 in: bridge
             )
             try track.element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
+            return
+        }
+        for track in tracks.values {
+            // The bar's fades, delays and waiting ring change with time alone. The paint
+            // that follows decides when the bar next changes.
+            guard let due = track.element.controls.wake, due <= now else { continue }
+            track.element.controls.wake = nil
+            bridge.needsPaint = true
             return
         }
         for track in tracks.values {

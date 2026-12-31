@@ -112,8 +112,10 @@ package struct DocumentHitRegion: Sendable {
     let linkBase: URL?
     let boundary: Boundary?
     let containingFrameBoundaries: [Boundary]
+    /// A playing video whose control bar hid takes the pointer's cursor with it.
+    var hidesCursor = false
 
-    package var cursor: String { boundary?.region.cursor ?? "auto" }
+    package var cursor: String { hidesCursor ? "none" : boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
     /// The element whose scroll containers a wheel event moves before its viewport.
     package var wheelTarget: ObjectIdentifier? { hasWheelTarget ? nodeID : nil }
@@ -134,7 +136,8 @@ package struct DocumentHitRegion: Sendable {
             viewportOrigin: viewportOrigin,
             linkBase: linkBase,
             boundary: boundary.map { Boundary(region: $0.region, origin: CGPoint(x: 0, y: dy)) },
-            containingFrameBoundaries: containingFrameBoundaries
+            containingFrameBoundaries: containingFrameBoundaries,
+            hidesCursor: hidesCursor
         )
     }
 

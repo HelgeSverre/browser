@@ -30,6 +30,10 @@ package struct VideoControlsViewState: Sendable, Equatable {
     package var volume: Double
     /// False while the bar is hidden during playback without pointer movement.
     package var barVisible: Bool
+    /// How much of the bar shows while it fades in or out: 0 is hidden, 1 is whole.
+    package var barOpacity: Double
+    /// The waiting ring's rotation, in turns from 0 up to 1.
+    package var waitingTurn: Double
     package var hovered: VideoControlPart?
     package var pressed: VideoControlPart?
     package var focused: VideoControlPart?
@@ -56,6 +60,8 @@ package struct VideoControlsViewState: Sendable, Equatable {
         captions: [String] = [],
         volume: Double = 1,
         barVisible: Bool = true,
+        barOpacity: Double? = nil,
+        waitingTurn: Double = 0,
         hovered: VideoControlPart? = nil,
         pressed: VideoControlPart? = nil,
         focused: VideoControlPart? = nil,
@@ -78,6 +84,8 @@ package struct VideoControlsViewState: Sendable, Equatable {
         self.captions = captions
         self.volume = volume
         self.barVisible = barVisible
+        self.barOpacity = barOpacity ?? (barVisible ? 1 : 0)
+        self.waitingTurn = waitingTurn
         self.hovered = hovered
         self.pressed = pressed
         self.focused = focused
@@ -339,9 +347,17 @@ package func videoControlsCommands(
 ) -> [DrawCommand] {
     var result: [DrawCommand] = []
     let foreground = Color(1, 1, 1, 1)
+    // A bar that is fading out is still painted, and no longer takes clicks.
     let geometry =
-        state.showControls && state.barVisible ? VideoControlsGeometry(content: content, state: state) : nil
+        state.showControls && (state.barVisible || state.barOpacity > 0)
+        ? VideoControlsGeometry(content: content, state: state) : nil
     if let geometry {
+        let barStart = result.count
+        defer {
+            if state.barOpacity < 1 {
+                result.isolate(GroupEffects(opacity: max(0, state.barOpacity)), from: barStart)
+            }
+        }
         let bar = geometry.bar
         // A scrim keeps white glyphs readable over any picture without covering it.
         let scrimHeight = min(content.height, content.maxY - bar.minY + 52)
@@ -497,6 +513,7 @@ package func videoControlsCommands(
                 centeredIn: CGRect(x: content.midX, y: content.minY + room / 2, width: 0, height: 0),
                 side: 48,
                 scale: scale,
+                step: Int(state.waitingTurn * Double(ControlGlyph.waitingSteps)),
                 to: &result
             )
         } else if !state.started, state.paused, content.width >= 160, content.height >= 120 {
@@ -511,7 +528,8 @@ package func videoControlsCommands(
         let lineHeight = fontSize * 1.35
         let padX: CGFloat = 8
         let padY: CGFloat = 4
-        let bottomAnchor = geometry.map { $0.bar.minY - 8 } ?? (content.maxY - 12)
+        let bottomAnchor =
+            (state.barVisible ? geometry : nil).map { $0.bar.minY - 8 } ?? (content.maxY - 12)
         let lines = state.captions.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false) }
             .map(String.init)
             .filter { !$0.isEmpty }
@@ -637,13 +655,18 @@ package enum ControlGlyph: Sendable, Hashable, CaseIterable {
         }
     }
 
-    /// The glyph in white on a clear ground, `pixels` wide and tall.
-    package func image(pixels: Int) -> CGImage? {
+    /// The waiting ring turns in this many steps a second.
+    package static let waitingSteps = 24
+
+    /// The glyph in white on a clear ground, `pixels` wide and tall. `step` turns the
+    /// waiting ring; the other glyphs have one drawing.
+    package func image(pixels: Int, step: Int = 0) -> CGImage? {
         guard pixels > 0 else { return nil }
-        return ControlGlyphCache.shared.image(for: self, pixels: pixels)
+        let step = self == .waiting ? ((step % Self.waitingSteps) + Self.waitingSteps) % Self.waitingSteps : 0
+        return ControlGlyphCache.shared.image(for: self, pixels: pixels, step: step)
     }
 
-    fileprivate func draw(pixels: Int) -> CGImage? {
+    fileprivate func draw(pixels: Int, step: Int) -> CGImage? {
         guard
             let context = CGContext(
                 data: nil,
@@ -663,6 +686,9 @@ package enum ControlGlyph: Sendable, Hashable, CaseIterable {
         context.setLineJoin(.round)
         if self == .waiting {
             // A ring with one bright quarter, drawn at 48 px: a 3 px stroke is 1.5 units.
+            context.translateBy(x: 12, y: 12)
+            context.rotate(by: 2 * .pi * CGFloat(step) / CGFloat(Self.waitingSteps))
+            context.translateBy(x: -12, y: -12)
             context.setLineWidth(1.5)
             context.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.28)
             context.strokeEllipse(in: CGRect(x: 2.5, y: 2.5, width: 19, height: 19))
@@ -699,16 +725,17 @@ private final class ControlGlyphCache: @unchecked Sendable {
     private struct Key: Hashable {
         let glyph: ControlGlyph
         let pixels: Int
+        let step: Int
     }
     private let lock = NSLock()
     private var images: [Key: CGImage] = [:]
 
-    func image(for glyph: ControlGlyph, pixels: Int) -> CGImage? {
-        let key = Key(glyph: glyph, pixels: pixels)
+    func image(for glyph: ControlGlyph, pixels: Int, step: Int) -> CGImage? {
+        let key = Key(glyph: glyph, pixels: pixels, step: step)
         lock.lock()
         defer { lock.unlock() }
         if let image = images[key] { return image }
-        let image = glyph.draw(pixels: pixels)
+        let image = glyph.draw(pixels: pixels, step: step)
         images[key] = image
         return image
     }
@@ -719,10 +746,11 @@ private func appendGlyph(
     centeredIn rect: CGRect,
     side: CGFloat,
     scale: Double,
+    step: Int = 0,
     to commands: inout [DrawCommand]
 ) {
     let pixels = Int((side * max(1, scale)).rounded(.up))
-    guard let image = glyph.image(pixels: pixels) else { return }
+    guard let image = glyph.image(pixels: pixels, step: step) else { return }
     commands.append(
         .image(image, CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side))
     )
