@@ -170,6 +170,7 @@ import Testing
                 </style>
                 <canvas width=2 height=1></canvas><main role=slider><b></b><i></i></main>
                 <script>
+                void document.fonts.ready;
                 const surface = document.querySelector('canvas').getContext('2d');
                 const track = document.querySelector('main');
                 const fill = document.querySelector('b'), handle = document.querySelector('i');

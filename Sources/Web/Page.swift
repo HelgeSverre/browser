@@ -1007,7 +1007,7 @@ public final class Page {
             snapshot.layout === current, snapshot.key == currentMeasurementSnapshotKey(for: target),
             !current.requiresPaintRebuild, !interaction.hasPendingChanges, inlineFrames.isEmpty,
             let scripts, scripts.video.isEmpty, scripts.mediaPresentation.isEmpty,
-            scripts.documentFontFaces == nil, !scripts.animatedStylesChanged,
+            scripts.documentFontFaces?.hasScriptFaces != true, !scripts.animatedStylesChanged,
             timeline.nextDeadline == nil, timeline.activeAnimations().isEmpty
         else { return nil }
         return current
