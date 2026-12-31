@@ -421,8 +421,10 @@ struct WebAssemblyInterpreter {
         }
     }
 
+    // Keep self inout here. A borrowing call from the dispatch loop copies
+    // the interpreter and retains its buffers on every native backedge.
     @inline(__always)
-    private func flushSteps(
+    private mutating func flushSteps(
         pc: Int,
         blockStart: inout Int,
         hasFuel: Bool,
@@ -1382,6 +1384,7 @@ struct WebAssemblyInterpreter {
                     let start = pc
                     while true {
                         let result = run(bits + base, memBase, memCount)
+                        if result == Int.min { break }  // Guard failed before the iteration began.
                         if result == 0 {
                             pc = Int(instr.a)
                             break
