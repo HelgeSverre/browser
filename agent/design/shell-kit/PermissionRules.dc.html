@@ -18,7 +18,7 @@ body{margin:0}
 .rules tbody td{color:#B1B5BD}
 </style>
 </helmet>
-<div style="width: 1360px; height: 880px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 32px; background: #18191C; color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4">
+<div style="width: 1360px; height: 1000px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 32px; background: #18191C; color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4">
 <h1 style="margin: 0; font-size: 15px; font-weight: 600">What each request gets</h1>
 <table class="rules" style="width: 1296px">
 <thead>
@@ -40,10 +40,10 @@ body{margin:0}
 </tr>
 <tr>
 <th scope="row">Screen or window</th>
-<td>The macOS picker, every time. Browser adds no prompt of its own.</td>
-<td>Until sharing stops</td>
+<td>The macOS picker, every time. Browser names the site in a notice beside it and asks nothing: choosing and cancelling both happen in the picker.</td>
+<td>Until sharing stops, the shared window closes or the tab leaves the page</td>
 <td>Never</td>
-<td>Red icon in the tab and a red chip in the address field</td>
+<td>Red icon in the tab and a red chip that says what is shared</td>
 </tr>
 <tr>
 <th scope="row">Sound output</th>
@@ -110,10 +110,22 @@ body{margin:0}
 <h3 style="margin: 0; font-size: 13px; font-weight: 600">Stopping is always one click away</h3>
 <p style="margin: 0; font-size: 12.5px; color: #B1B5BD">The red chip opens the site panel, where the user stops capture or changes device. Closing the tab or leaving the site stops it too.</p>
 </div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Sharing says which sound goes along</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Three rows, in the notice and in the site panel: Microphone is what the call records, Speaker is where the site plays, Computer audio is what this Mac plays. A shared window or screen carries pictures only, so Computer audio reads Not shared.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">A share and a call stop separately</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Stop Sharing ends the share and leaves the camera and microphone on. Their own button sits under it. A refusal by macOS keeps the page waiting, with Open System Settings and Try Again.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Later: computer audio is a choice in the notice</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Not offered until capture can carry sound. Then one checkbox in the notice, off for every request and never remembered. It is read when the picker closes, so it adds no second question, and the row and the chip say when sound is shared.</p>
+</div>
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":880}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1000}}'>
 class Component extends DCLogic {
   renderVals() {
     return {};

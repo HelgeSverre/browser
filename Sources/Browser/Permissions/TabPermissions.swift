@@ -24,6 +24,11 @@ final class TabPermissions: @unchecked Sendable {
         case ask, allowed, blocked, allowedThisVisit, blockedThisVisit
     }
 
+    /// What the user asks of a request to share a window or screen.
+    enum SurfaceAction: Sendable {
+        case cancel, retry
+    }
+
     /// A question waiting for the user.
     @MainActor final class Request: Identifiable {
         enum Kind {
@@ -31,18 +36,29 @@ final class TabPermissions: @unchecked Sendable {
             case answer
             /// Pick one of the named options, starting from `selected`.
             case choice(options: [String], selected: Int)
+            /// Share a window or screen. The macOS picker is where the user consents, so the request
+            /// has nothing to allow: it shows who asks and can be cancelled.
+            case surface(SurfaceStage)
+        }
+
+        enum SurfaceStage: Equatable {
+            /// The macOS picker is open.
+            case choosing
+            /// macOS refused the browser. The page keeps waiting until the user tries again or cancels.
+            case withheld
         }
 
         let id = UUID()
         let origin: String
         let capabilities: [SiteCapability]
-        let kind: Kind
+        fileprivate(set) var kind: Kind
         /// A quiet request shows only a chip until the user opens it, or until the page asks again after
         /// a click.
         fileprivate(set) var isQuiet: Bool
         fileprivate let epoch: Int
         fileprivate var answers: [@Sendable (State) -> Void] = []
         fileprivate var choice: (@Sendable (Int?) -> Void)?
+        fileprivate var surface: (id: UUID, act: @Sendable (SurfaceAction) -> Void)?
 
         fileprivate init(
             origin: String,
@@ -147,7 +163,7 @@ final class TabPermissions: @unchecked Sendable {
         Task { @MainActor in
             if let waiting = self.pending.first(where: {
                 $0.origin == origin && $0.capabilities == unanswered && $0.choice == nil
-                    && $0.epoch == epoch
+                    && $0.surface == nil && $0.epoch == epoch
             }) {
                 waiting.answers.append(completion)
                 if waiting.isQuiet, !isQuiet {
@@ -190,6 +206,51 @@ final class TabPermissions: @unchecked Sendable {
             request.choice = completion
             self.enqueue(request)
         }
+    }
+
+    /// The macOS picker opens for a page of `origin`, for the first time or after the user asked to
+    /// try again. The request waits in the queue until `surfaceSettled`. `act` runs when the user
+    /// cancels it or tries again, and with `cancel` when the tab drops the request.
+    @MainActor func choosingSurface(
+        _ id: UUID,
+        origin: String,
+        act: @escaping @Sendable (SurfaceAction) -> Void
+    ) {
+        if let waiting = pending.first(where: { $0.surface?.id == id }) {
+            waiting.kind = .surface(.choosing)
+            onChange?()
+            return
+        }
+        let request = Request(
+            origin: origin,
+            capabilities: [.screen],
+            kind: .surface(.choosing),
+            isQuiet: false,
+            epoch: lock.withLock { answers.epoch }
+        )
+        request.surface = (id, act)
+        enqueue(request)
+    }
+
+    /// macOS refused to let the browser share. The request stays, now offering to try again.
+    @MainActor func surfaceWithheld(_ id: UUID) {
+        guard let waiting = pending.first(where: { $0.surface?.id == id }) else { return }
+        waiting.kind = .surface(.withheld)
+        onChange?()
+    }
+
+    /// The request to share ended: sharing started, or the picker was cancelled or failed.
+    @MainActor func surfaceSettled(_ id: UUID) {
+        guard let index = pending.firstIndex(where: { $0.surface?.id == id }) else { return }
+        pending.remove(at: index)
+        onChange?()
+    }
+
+    /// Opens the macOS picker again for a request macOS refused.
+    @MainActor func retry(_ request: Request) {
+        guard case .surface(.withheld) = request.kind, pending.contains(where: { $0.id == request.id })
+        else { return }
+        request.surface?.act(.retry)
     }
 
     /// A capture started for `origin`.
@@ -398,6 +459,7 @@ final class TabPermissions: @unchecked Sendable {
     @MainActor private func finish(_ request: Request) {
         for completion in request.answers { completion(.prompt) }
         request.choice?(nil)
+        request.surface?.act(.cancel)
     }
 
     func addObserver(_ handler: @escaping @Sendable () -> Void) -> UUID {

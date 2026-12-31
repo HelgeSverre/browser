@@ -45,11 +45,13 @@ struct PermissionPromptTests {
         )
         model.width = PermissionPromptStyle.wideWidth
         model.devices = [device("Camera"), device("Microphone", level: true)]
-        model.middleAction = Model.Action(
-            title: "Stop Camera and Microphone",
-            kind: .secondary,
-            identifier: "stop"
-        )
+        model.middleActions = [
+            Model.Action(
+                title: "Stop Camera and Microphone",
+                kind: .secondary,
+                identifier: "stop"
+            )
+        ]
         model.permissionsTitle = "Permissions for this site"
         model.permissions = [
             (Icon.camera, "Camera"), (.microphone, "Microphone"), (.location, "Location"),
@@ -276,6 +278,56 @@ struct PermissionPromptTests {
         #expect(PermissionPrompt(model).firstKeyView?.accessibilityIdentifier() == "permission-prompt.later")
         model.remember = ("Remember for this site", "")
         #expect(PermissionPrompt(model).firstKeyView is DetailCheckbox)
+    }
+
+    @Test(arguments: ["Built-in Microphone", String(repeating: "Conference room microphone ", count: 4)])
+    func factsAreReadAsNameAndValueAndALongValueIsCutBesideItsName(device: String) throws {
+        var model = Model(icon: .screen, tone: .live, title: "example.org can see one of your windows")
+        model.factsTitle = "Sound"
+        model.facts = [
+            Model.Fact(icon: .microphone, label: "Microphone", value: device, identifier: "sound.microphone"),
+            Model.Fact(
+                icon: .muted,
+                label: "Computer audio",
+                value: "Not shared",
+                identifier: "sound.computer"
+            ),
+        ]
+        model.middleActions = [
+            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing"),
+            Model.Action(title: "Stop Microphone", kind: .secondary, identifier: "stop"),
+        ]
+        let (prompt, _) = shown(model)
+        let parts = elements(of: prompt)
+        #expect(roles(parts) == [.staticText, .staticText, .staticText, .staticText, .button, .button])
+        #expect(
+            identifiers(parts) == [
+                "permission-prompt.title", "permission-prompt.facts", "permission-prompt.sound.microphone",
+                "permission-prompt.sound.computer", "permission-prompt.stop-sharing",
+                "permission-prompt.stop",
+            ]
+        )
+        #expect(parts[1].accessibilityValue() as? String == "Sound")
+        #expect(parts[2].accessibilityLabel() == "Microphone")
+        #expect(parts[2].accessibilityValue() as? String == device, "A value cut on screen is read whole.")
+
+        // The name is shown whole. The value ends at the trailing edge and never reaches the name.
+        let row = try #require(parts[2] as? NSView)
+        #expect(row.frame.minX == 16)
+        #expect(row.frame.width == 312)
+        let labels = row.subviews.compactMap { $0 as? Label }
+        let name = try #require(labels.first { $0.text == "Microphone" })
+        let value = try #require(labels.first { $0.text == device })
+        #expect(name.frame.width == name.fittingSize.width)
+        #expect(value.frame.maxX == row.bounds.width + Label.inset)
+        #expect(value.frame.minX >= name.frame.maxX + 12 - 2 * Label.inset)
+        #expect(value.frame.width <= value.fittingSize.width)
+
+        // The buttons that stop a capture are stacked, each as wide as the prompt's content.
+        let buttons = parts.compactMap { $0 as? Button }
+        #expect(buttons.map(\.frame.width) == [312, 312])
+        #expect(buttons[0].frame.maxY + 8 == buttons[1].frame.minY)
+        #expect(keyLoop(of: prompt).count == 2, "Facts take no keyboard focus.")
     }
 
     @Test func theHeightFollowsTheModelAndTheWidth() throws {

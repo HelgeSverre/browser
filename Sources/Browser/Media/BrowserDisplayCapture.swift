@@ -5,16 +5,33 @@ import Foundation
 import Web
 import WebRTC
 
+/// Presents the system's choice of a window or screen. Tests put their own in its place.
+protocol DisplaySurfacePicker: AnyObject, Sendable {
+    /// Opens the picker for request `id`. Returns false when it cannot open now. `completion` runs
+    /// once, on any thread, unless the request is cancelled first.
+    @MainActor func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool
+    @MainActor func cancel(id: UUID)
+}
+
+/// A capture source that can say what the user picked.
+protocol SharedSurfaceSource: ScriptMediaCaptureSource {
+    var surface: SharedSurface { get }
+}
+
 /// Coordinates a fresh system picker request. ScreenCaptureKit owns one picker
-/// for the process. The broker therefore rejects a competing request and keeps
-/// a cancelled picker in a draining state until ScreenCaptureKit acknowledges
-/// it, so an old result cannot be delivered to a later document.
+/// for the process, so the broker rejects a competing request.
+///
+/// The picker is the only place the user consents. The tab's permission service shows the request
+/// while it waits, so the window can name the site and offer to cancel. When macOS refuses the
+/// browser, the page keeps waiting until the user tries again or cancels.
 final class BrowserDisplayCapture: @unchecked Sendable {
     typealias Completion = @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
 
     private enum RequestStage: Equatable {
         case starting
         case active
+        /// macOS refused. No picker is open.
+        case withheld
     }
 
     private struct Request {
@@ -26,18 +43,22 @@ final class BrowserDisplayCapture: @unchecked Sendable {
 
     private let lock = NSLock()
     private let permissions: TabPermissions
+    private let picker: any DisplaySurfacePicker
     private var request: Request?
-    private var sources: [ObjectIdentifier: BrowserDisplayCaptureSource] = [:]
-    private var sharedLabel: String?
+    /// The shared surfaces, in the order sharing started.
+    private var sources: [(id: UUID, source: any SharedSurfaceSource)] = []
 
-    init(permissions: TabPermissions) { self.permissions = permissions }
+    init(permissions: TabPermissions, picker: any DisplaySurfacePicker = BrowserDisplayPickerBroker.shared) {
+        self.permissions = permissions
+        self.picker = picker
+    }
 
-    /// The name of the surface being shared, as the macOS picker reported it.
-    var shared: String? { lock.withLock { sources.isEmpty ? nil : sharedLabel } }
+    /// What is being shared, in the order sharing started.
+    var shared: [SharedSurface] { lock.withLock { sources.map(\.source.surface) } }
 
     /// Ends every shared surface. A picker that is still open stays open.
     func stopSources() {
-        let live = lock.withLock { Array(sources.values) }
+        let live = lock.withLock { sources.map(\.source) }
         for source in live { source.stop() }
     }
 
@@ -52,11 +73,22 @@ final class BrowserDisplayCapture: @unchecked Sendable {
             completion(.failure(ScriptDisplayCaptureError.unavailable))
             return
         }
+        present(id, site: site)
+    }
+
+    /// Opens the picker for a request that is starting, and shows the request in the window.
+    private func present(_ id: UUID, site: String) {
         Task { @MainActor [weak self] in
             guard let self, self.isStarting(id) else {
                 return
             }
-            let started = BrowserDisplayPickerBroker.shared.begin(
+            self.permissions.choosingSurface(id, origin: site) { [weak self] action in
+                switch action {
+                case .cancel: self?.cancel(id)
+                case .retry: self?.retry(id)
+                }
+            }
+            let started = self.picker.begin(
                 id: id,
                 completion: { [weak self] result in
                     self?.complete(id: id, result: result)
@@ -69,7 +101,7 @@ final class BrowserDisplayCapture: @unchecked Sendable {
             // Cancellation can race the main-actor picker setup. If it won
             // that race, tear the picker down instead of retaining its grant.
             if !self.activate(id) {
-                BrowserDisplayPickerBroker.shared.cancel(id: id)
+                self.picker.cancel(id: id)
             }
         }
     }
@@ -77,17 +109,43 @@ final class BrowserDisplayCapture: @unchecked Sendable {
     /// Navigation cancels an active picker request. It does not permanently
     /// disable later requests from this tab.
     func cancelAll() {
-        let (request, sources) = lock.withLock { () -> (Request?, [BrowserDisplayCaptureSource]) in
+        let (request, sources) = lock.withLock { () -> (Request?, [any SharedSurfaceSource]) in
             defer { self.request = nil }
-            return (self.request, Array(self.sources.values))
+            return (self.request, self.sources.map(\.source))
         }
         // Each source leaves the table through its end handler, which also reports the end.
         for source in sources { source.stop() }
-        guard let request else { return }
-        request.completion(.failure(ScriptDisplayCaptureError.cancelled))
-        if request.stage == .active {
-            Task { @MainActor in BrowserDisplayPickerBroker.shared.cancel(id: request.id) }
+        if let request { end(request) }
+    }
+
+    /// The user cancelled the request in the window, or the tab dropped it.
+    private func cancel(_ id: UUID) {
+        let request = lock.withLock { () -> Request? in
+            guard let request, request.id == id else { return nil }
+            self.request = nil
+            return request
         }
+        if let request { end(request) }
+    }
+
+    /// Refuses a request that was taken out of `request`, and closes its picker.
+    private func end(_ request: Request) {
+        request.completion(.failure(ScriptDisplayCaptureError.cancelled))
+        let closesPicker = request.stage == .active
+        Task { @MainActor [picker, permissions] in
+            if closesPicker { picker.cancel(id: request.id) }
+            permissions.surfaceSettled(request.id)
+        }
+    }
+
+    /// The user asked to try again after macOS refused. The choice is made afresh in the picker.
+    private func retry(_ id: UUID) {
+        let site = lock.withLock { () -> String? in
+            guard let request, request.id == id, request.stage == .withheld else { return nil }
+            self.request?.stage = .starting
+            return request.site
+        }
+        if let site { present(id, site: site) }
     }
 
     private func isStarting(_ id: UUID) -> Bool {
@@ -107,42 +165,58 @@ final class BrowserDisplayCapture: @unchecked Sendable {
     private func complete(id: UUID, result: Result<ScriptDisplayCaptureResult, any Error>) {
         // Removing the request under the same lock as cancelAll means
         // exactly one path owns the completion.
+        var source: (id: UUID, source: any SharedSurfaceSource)?
+        var withheld = false
         let request: Request? = lock.withLock {
             guard let request, request.id == id else { return nil }
+            if case .failure(let error) = result, error as? ScriptDisplayCaptureError == .denied {
+                // The page is not answered: the user may turn access on and try again.
+                self.request?.stage = .withheld
+                withheld = true
+                return nil
+            }
             self.request = nil
-            if case .success(let capture) = result,
-                let source = capture.source as? BrowserDisplayCaptureSource
-            {
-                sources[ObjectIdentifier(source)] = source
-                sharedLabel = capture.label
+            if case .success(let capture) = result, let shared = capture.source as? any SharedSurfaceSource {
+                let entry = (UUID(), shared)
+                sources.append(entry)
+                source = entry
             }
             return request
         }
+        if withheld {
+            Task { @MainActor [permissions] in permissions.surfaceWithheld(id) }
+            return
+        }
 
         guard let request else { return }
-        if case .success(let capture) = result,
-            let source = capture.source as? BrowserDisplayCaptureSource
-        {
+        // The request leaves the window before the capture shows there.
+        Task { @MainActor [permissions] in permissions.surfaceSettled(id) }
+        if let source {
             let site = request.site
             permissions.began(.screen, origin: site)
-            _ = source.addEndHandler { [weak self, weak source] in
-                guard let source else { return }
-                self?.remove(source, site: site)
+            let id = source.id
+            _ = source.source.addEndHandler { [weak self] in
+                self?.remove(id, site: site)
             }
         }
         request.completion(result)
     }
 
-    private func remove(_ source: BrowserDisplayCaptureSource, site: String) {
-        guard lock.withLock({ sources.removeValue(forKey: ObjectIdentifier(source)) }) != nil else { return }
-        permissions.ended(.screen, origin: site)
+    private func remove(_ id: UUID, site: String) {
+        let removed = lock.withLock { () -> Bool in
+            guard let index = sources.firstIndex(where: { $0.id == id }) else { return false }
+            sources.remove(at: index)
+            return true
+        }
+        if removed { permissions.ended(.screen, origin: site) }
     }
 }
 
 /// The ScreenCaptureKit picker has process-wide state. Delegate callbacks may
 /// arrive on arbitrary threads, so they hop to the main actor before touching
 /// that state.
-private final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver, @unchecked Sendable
+final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver, DisplaySurfacePicker,
+    @unchecked Sendable
 {
     static let shared = BrowserDisplayPickerBroker()
 
@@ -152,28 +226,32 @@ private final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPicker
     }
 
     private var request: Request?
-    private var drainingCancelledPicker = false
     private var observing = false
 
     @MainActor
     func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool {
-        guard request == nil, !drainingCancelledPicker else { return false }
+        guard request == nil else { return false }
         request = Request(id: id, completion: completion)
         let picker = SCContentSharingPicker.shared
-        picker.add(self)
-        observing = true
+        if !observing {
+            picker.add(self)
+            observing = true
+        }
         picker.isActive = true
         picker.present()
         return true
     }
 
+    /// Gives up the request. macOS has no call that closes its picker, and a picker made inactive
+    /// reports nothing more, so the broker waits for no answer: a picker left open stays until the
+    /// user closes it, and a choice made there with no request waiting shares nothing. When a page
+    /// asks before that, the choice answers the page that asked last, which the window names.
     @MainActor
     func cancel(id: UUID) {
         guard let request, request.id == id else { return }
         self.request = nil
-        drainingCancelledPicker = true
         request.completion(.failure(ScriptDisplayCaptureError.cancelled))
-        SCContentSharingPicker.shared.isActive = false
+        finishPickerCycle()
     }
 
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
@@ -197,9 +275,9 @@ private final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPicker
     }
 
     nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
-        _ = error
+        let failure = BrowserDisplayCaptureSource.failure(for: error)
         Task { @MainActor [weak self] in
-            self?.complete(.failure(ScriptDisplayCaptureError.unavailable))
+            self?.complete(.failure(failure))
         }
     }
 
@@ -240,13 +318,15 @@ private final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPicker
             picker.remove(self)
             observing = false
         }
-        drainingCancelledPicker = false
     }
 }
 
 /// A ScreenCaptureKit stream exposed as raw frames for the existing WebRTC
 /// sender pipeline. It owns the system stream and never performs selection.
-final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, @unchecked Sendable {
+final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, SharedSurfaceSource,
+    @unchecked Sendable
+{
+    let surface: SharedSurface
     private let lock = NSLock()
     private let outputQueue = DispatchQueue(label: "Browser.DisplayCapture.Output")
     private var stream: SCStream!
@@ -256,6 +336,7 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, @u
     private var currentSettings: ScriptVideoSettings?
 
     init(filter: SCContentFilter) {
+        surface = Self.surface(of: filter)
         super.init()
         stream = SCStream(filter: filter, configuration: Self.configuration(), delegate: self)
     }
@@ -268,6 +349,42 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, @u
         configuration.capturesAudio = false
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         return configuration
+    }
+
+    /// What the user picked, for the window to show. Names are known from macOS 15.2.
+    private static func surface(of filter: SCContentFilter) -> SharedSurface {
+        func named(_ text: String?) -> String? { text?.isEmpty == false ? text : nil }
+        switch filter.style {
+        case .window:
+            guard #available(macOS 15.2, *), let window = filter.includedWindows.first else {
+                return SharedSurface(kind: .window)
+            }
+            return SharedSurface(
+                kind: .window,
+                name: named(window.title),
+                owner: named(window.owningApplication?.applicationName)
+            )
+        case .display:
+            return SharedSurface(kind: .screen)
+        case .application:
+            guard #available(macOS 15.2, *) else { return SharedSurface(kind: .application) }
+            return SharedSurface(
+                kind: .application,
+                name: named(filter.includedApplications.first?.applicationName)
+            )
+        case .none:
+            return SharedSurface(kind: .unknown)
+        @unknown default:
+            return SharedSurface(kind: .unknown)
+        }
+    }
+
+    /// Tells a refusal by macOS, which the user can lift in System Settings, from other failures.
+    static func failure(for error: (any Error)?) -> ScriptDisplayCaptureError {
+        guard let error = error as NSError?, error.domain == SCStreamErrorDomain,
+            error.code == SCStreamError.Code.userDeclined.rawValue
+        else { return .unavailable }
+        return .denied
     }
 
     var videoSettings: ScriptVideoSettings? { lock.withLock { currentSettings } }
@@ -314,7 +431,7 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, @u
                 completion(.success(()))
             } else {
                 self.finish()
-                completion(.failure(ScriptDisplayCaptureError.unavailable))
+                completion(.failure(Self.failure(for: error)))
             }
         }
     }
