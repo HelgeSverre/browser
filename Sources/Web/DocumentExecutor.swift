@@ -37,7 +37,12 @@ package final class DocumentExecutor: TaskExecutor {
         }
 
         fileprivate func run(_ job: UnownedJob) {
-            job.runSynchronously(on: asUnownedSerialExecutor())
+            // This job holds the document actor's isolation and is already running
+            // on a shared worker. A nested preference for that pool can stay here.
+            job.runSynchronously(
+                isolatedTo: asUnownedSerialExecutor(),
+                taskExecutor: DocumentExecutor.shared.asUnownedTaskExecutor()
+            )
             let next = state.withLock { state -> UnownedJob? in
                 if !state.waiting.isEmpty { return state.waiting.take() }
                 state.running = false
