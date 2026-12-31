@@ -218,8 +218,8 @@ private final class JSObjectProtoNoThenCache {
 /// shape with `prototype == nil` and empty promise state, retaining zero realm or script references.
 private final class JSPromisePool {
     struct Entry {
-        let object: JSObject
-        let promise: JSPromise
+        let object: Unmanaged<JSObject>
+        let promise: Unmanaged<JSPromise>
     }
 
     private static let maxEntries = 512
@@ -231,10 +231,19 @@ private final class JSPromisePool {
         return key
     }()
 
-    private var entries: [Entry] = []
+    private let storage: UnsafeMutablePointer<Entry>
+    private var count = 0
 
     init() {
-        entries.reserveCapacity(64)
+        storage = .allocate(capacity: Self.maxEntries)
+    }
+
+    deinit {
+        for index in 0..<count {
+            storage[index].object.release()
+            storage[index].promise.release()
+        }
+        storage.deallocate()
     }
 
     @inline(__always)
@@ -248,14 +257,24 @@ private final class JSPromisePool {
     }
 
     @inline(__always)
-    func pop() -> Entry? {
-        entries.popLast()
+    var isFull: Bool { count >= Self.maxEntries }
+
+    @inline(__always)
+    func popUnmanaged() -> Entry? {
+        guard count > 0 else { return nil }
+        count &-= 1
+        return storage[count]
     }
 
     @inline(__always)
-    func push(object: JSObject, promise: JSPromise) {
-        guard entries.count < Self.maxEntries else { return }
-        entries.append(Entry(object: object, promise: promise))
+    func pushUnmanaged(object: Unmanaged<JSObject>, promise: Unmanaged<JSPromise>) {
+        guard count < Self.maxEntries else {
+            object.release()
+            promise.release()
+            return
+        }
+        storage[count] = Entry(object: object, promise: promise)
+        count &+= 1
     }
 }
 
@@ -310,6 +329,19 @@ final class JSPromise {
     }
 
     @inline(__always)
+    func takeFirstFulfillInto(
+        _ handler: inout JSReactionHandler,
+        _ destination: inout JSPromiseReactionDestination
+    ) {
+        handler = firstFulfill
+        destination = firstDestination
+        hasFirst = false
+        firstFulfill = .none
+        firstReject = .none
+        firstDestination = .none
+    }
+
+    @inline(__always)
     func ensureRejectionID(in realm: JSRealm) -> UInt64 {
         if rejectionID == 0 { rejectionID = realm.allocateRejectionID() }
         return rejectionID
@@ -337,13 +369,30 @@ final class JSPromise {
     }
 
     @inline(__always)
+    func setFirstFulfillReaction(
+        fulfill: consuming JSReactionHandler,
+        destination: consuming JSPromiseReactionDestination
+    ) {
+        assert(!hasFirst && extra == nil)
+        hasFirst = true
+        firstFulfill = fulfill
+        firstDestination = destination
+    }
+
+    @inline(__always)
     func resetForPool() {
         assert(!hasFirst && extra == nil)
         state = .pending
         isHandled = false
         isGeneratorRequest = false
         rejectionID = 0
-        result = .undefined
+        withUnsafeMutablePointer(to: &result) { pointer in
+            if !pointer.isPlain {
+                pointer.end()
+            } else {
+                pointer.setUndefined()
+            }
+        }
     }
 
     /// Whether this promise may participate in a reference cycle (holds a JS object result or any
@@ -714,14 +763,16 @@ extension JSInterpreter {
 
     @inline(__always)
     private func makeNativePromise() -> JSObject {
-        if let entry = JSPromisePool.current().pop() {
-            entry.object.reinitFromPool(
+        if let entry = JSPromisePool.current().popUnmanaged() {
+            let object = entry.object.takeRetainedValue()
+            let slots = entry.promise.takeRetainedValue()
+            object.reinitFromPool(
                 prototype: promisePrototype,
                 shape: realm.shapes.root(JSObject.Kind.promise.shapeClass)
             )
             realm.addUnregisteredObject()
-            entry.object.promise = entry.promise
-            return entry.object
+            object.promise = slots
+            return object
         }
         let promise = JSObject(prototype: promisePrototype, kind: .promise, shapes: realm.shapes)
         realm.addUnregisteredObject()
@@ -732,16 +783,26 @@ extension JSInterpreter {
     /// Creates a native Promise already fulfilled with a primitive value, skipping settlement checks.
     @inline(__always)
     func makeFulfilledPromise(_ value: JSValue) -> JSObject {
-        if let entry = JSPromisePool.current().pop() {
-            entry.object.reinitFromPool(
+        if let entry = JSPromisePool.current().popUnmanaged() {
+            let object = entry.object.takeRetainedValue()
+            let slots = entry.promise.takeRetainedValue()
+            object.reinitFromPool(
                 prototype: promisePrototype,
                 shape: realm.shapes.root(JSObject.Kind.promise.shapeClass)
             )
             realm.addUnregisteredObject()
-            entry.promise.state = .fulfilled
-            entry.promise.result = value
-            entry.object.promise = entry.promise
-            return entry.object
+            slots.state = .fulfilled
+            withUnsafePointer(to: value) { ptr in
+                if ptr.isPlain {
+                    withUnsafeMutablePointer(to: &slots.result) { dest in
+                        dest.words.pointee = ptr.words.pointee
+                    }
+                } else {
+                    slots.result = value
+                }
+            }
+            object.promise = slots
+            return object
         }
         let promise = JSObject(prototype: promisePrototype, kind: .promise, shapes: realm.shapes)
         realm.addUnregisteredObject()
@@ -788,16 +849,18 @@ extension JSInterpreter {
     @inline(__always)
     func makeRejectedPromise(_ reason: JSValue) -> JSObject {
         let promise: JSObject
-        if let entry = JSPromisePool.current().pop() {
-            entry.object.reinitFromPool(
+        if let entry = JSPromisePool.current().popUnmanaged() {
+            let object = entry.object.takeRetainedValue()
+            let slots = entry.promise.takeRetainedValue()
+            object.reinitFromPool(
                 prototype: promisePrototype,
                 shape: realm.shapes.root(JSObject.Kind.promise.shapeClass)
             )
             realm.addUnregisteredObject()
-            entry.promise.state = .rejected
-            entry.promise.result = reason
-            entry.object.promise = entry.promise
-            promise = entry.object
+            slots.state = .rejected
+            slots.result = reason
+            object.promise = slots
+            promise = object
         } else {
             promise = JSObject(prototype: promisePrototype, kind: .promise, shapes: realm.shapes)
             realm.addUnregisteredObject()
@@ -809,17 +872,23 @@ extension JSInterpreter {
 
     @inline(__always)
     func recyclePromiseIfUnique(_ promise: inout JSObject?) {
-        recyclePromiseIfUnique(&promise, pool: nil)
+        recyclePromiseIfUnique(&promise, pool: nil, heap: nil)
     }
 
     @inline(__always)
-    private func recyclePromiseIfUnique(_ promise: inout JSObject?, pool: JSPromisePool?) {
+    private func recyclePromiseIfUnique(
+        _ promise: inout JSObject?,
+        pool: JSPromisePool?,
+        heap: JSThreadHeap?
+    ) {
         guard realm.allowsObjectPooling, var object = promise else {
             promise = nil
             return
         }
         promise = nil
-        guard isKnownUniquelyReferenced(&object),
+        let targetPool = pool ?? JSPromisePool.current()
+        guard !targetPool.isFull,
+            isKnownUniquelyReferenced(&object),
             object.kind == .promise,
             object.realm === realm,
             !object.isRegistered,
@@ -837,8 +906,23 @@ extension JSInterpreter {
         object.clearBuiltinSlots()
         guard isKnownUniquelyReferenced(&slots) else { return }
         slots.resetForPool()
-        _ = object.resetEmptyObjectFieldsForPool(JSThreadHeap.current)
-        (pool ?? JSPromisePool.current()).push(object: object, promise: slots)
+        _ = object.resetEmptyObjectFieldsForPool(heap ?? JSThreadHeap.unretained.takeUnretainedValue())
+        targetPool.pushUnmanaged(object: .passRetained(object), promise: .passRetained(slots))
+    }
+
+    @inline(__always)
+    private func recycleHandlerIfUnique(_ handler: inout JSObject?, in heap: JSThreadHeap) {
+        guard realm.allowsObjectPooling, var object = handler else {
+            handler = nil
+            return
+        }
+        handler = nil
+        guard object.isPoolable, object.realm === realm, isKnownUniquelyReferenced(&object) else {
+            return
+        }
+        let ref = Unmanaged.passRetained(object)
+        _ = consume object
+        realm.recycleUnmanaged(ref, in: heap)
     }
 
     /// Takes the value out of `slot` (leaving `.undefined`) and recycles it into the promise pool if
@@ -856,16 +940,6 @@ extension JSInterpreter {
             return
         }
         slot.end()
-    }
-
-    @inline(__always)
-    private static func extractPromise(from destination: inout JSPromiseReactionDestination) -> JSObject? {
-        guard case .promise(let object) = destination else {
-            destination = .none
-            return nil
-        }
-        destination = .none
-        return object
     }
 
     /// Whether `handler` could observe `activeReferrer` from the call site that attached it.
@@ -1320,11 +1394,19 @@ extension JSInterpreter {
         let state = executionState
         let canChainUnbounded = limits.maximumJobsPerCheckpoint == .max
         let promisePool = JSPromisePool.current()
+        let heap = JSThreadHeap.unretained.takeUnretainedValue()
         var session = ReactionFrameSession()
         defer { session.release(in: self) }
 
         while true {
-            if case .combinator(let combinatorState, let index) = currentDestination {
+            var target: JSObject?
+            switch currentDestination {
+            case .promise(let object):
+                target = object
+                currentDestination = .none
+            case .none:
+                target = nil
+            case .combinator(let combinatorState, let index):
                 currentDestination = .none
                 try runCombinatorReaction(
                     state: combinatorState,
@@ -1333,12 +1415,13 @@ extension JSInterpreter {
                     value: currentArgument
                 )
                 return
-            }
-            if case .capability(let capability) = currentDestination {
+            case .capability(let capability):
                 currentDestination = .none
                 let value: JSValue
-                if case .function(let handler) = currentHandler {
-                    currentHandler = .none
+                var handler: JSObject?
+                if case .function(let fn) = currentHandler { handler = fn }
+                currentHandler = .none
+                if let activeHandler = handler {
                     let needsCodeState =
                         currentReferrer != nil || state.pointee.referrer != nil
                         || state.pointee.frame != state.pointee.referrerFrame
@@ -1346,7 +1429,7 @@ extension JSInterpreter {
                         let saved = beginCode(strict: strict, referrer: currentReferrer?.value)
                         defer { endCode(saved) }
                         do {
-                            value = try invokeReactionHandler(handler, argument: currentArgument)
+                            value = try invokeReactionHandler(activeHandler, argument: currentArgument)
                         } catch {
                             guard let reason = catchValue(for: error) else { throw error }
                             try callResolver(capability.reject, with: reason)
@@ -1354,7 +1437,7 @@ extension JSInterpreter {
                         }
                     } else {
                         do {
-                            value = try invokeReactionHandler(handler, argument: currentArgument)
+                            value = try invokeReactionHandler(activeHandler, argument: currentArgument)
                         } catch {
                             guard let reason = catchValue(for: error) else { throw error }
                             try callResolver(capability.reject, with: reason)
@@ -1363,7 +1446,6 @@ extension JSInterpreter {
                     }
                     try callResolver(capability.resolve, with: value)
                 } else {
-                    currentHandler = .none
                     switch currentKind {
                     case .fulfill: try callResolver(capability.resolve, with: currentArgument)
                     case .reject: try callResolver(capability.reject, with: currentArgument)
@@ -1371,11 +1453,12 @@ extension JSInterpreter {
                 }
                 return
             }
-            var target = Self.extractPromise(from: &currentDestination)
 
             let value: JSValue
-            if case .function(let handler) = currentHandler {
-                currentHandler = .none
+            var handler: JSObject?
+            if case .function(let fn) = currentHandler { handler = fn }
+            currentHandler = .none
+            if handler != nil {
                 let needsCodeState =
                     currentReferrer != nil || state.pointee.referrer != nil
                     || state.pointee.frame != state.pointee.referrerFrame
@@ -1383,21 +1466,24 @@ extension JSInterpreter {
                     let saved = beginCode(strict: strict, referrer: currentReferrer?.value)
                     defer { endCode(saved) }
                     do {
-                        value = try session.invoke(handler, argument: currentArgument, in: self)
+                        value = try session.invoke(handler!, argument: currentArgument, in: self)
                     } catch {
+                        recycleHandlerIfUnique(&handler, in: heap)
                         guard let target, let reason = catchValue(for: error) else { throw error }
                         try rejectPromise(target, reason: reason)
                         return
                     }
                 } else {
                     do {
-                        value = try session.invoke(handler, argument: currentArgument, in: self)
+                        value = try session.invoke(handler!, argument: currentArgument, in: self)
                     } catch {
+                        recycleHandlerIfUnique(&handler, in: heap)
                         guard let target, let reason = catchValue(for: error) else { throw error }
                         try rejectPromise(target, reason: reason)
                         return
                     }
                 }
+                recycleHandlerIfUnique(&handler, in: heap)
             } else {
                 currentHandler = .none
                 guard let target else { return }
@@ -1419,49 +1505,89 @@ extension JSInterpreter {
                 try resolvePromise(target!, with: value)
                 return
             }
-            var chainedNext: (handler: JSReactionHandler, destination: JSPromiseReactionDestination)?
+            var shouldChain = false
             do {
-                guard let slots = target!.promise, slots.state == .pending else { return }
-                slots.state = .fulfilled
-                slots.result = value
-                if slots.hasFirst || slots.hasExtra {
-                    // When this reaction settles a promise with a single downstream reaction and the
-                    // microtask queue is otherwise empty, run that next reaction in place without
-                    // boxing a JSJob or churning the checkpoint loop.
-                    if slots.hasFirst, !slots.hasExtra, canChainUnbounded, pendingJobCount == 0,
-                        realm.allowsObjectPooling
+                guard var slots = target!.promise, slots.state == .pending else { return }
+                // When this reaction settles a promise with a single downstream reaction and the
+                // microtask queue is otherwise empty, run that next reaction in place without
+                // boxing a JSJob or churning the checkpoint loop.
+                if slots.hasFirst, !slots.hasExtra, canChainUnbounded, pendingJobCount == 0,
+                    realm.allowsObjectPooling
+                {
+                    switch slots.firstFulfill {
+                    case .function, .none:
+                        slots.takeFirstFulfillInto(&currentHandler, &currentDestination)
+                        shouldChain = true
+                    case .resume, .unwrap:
+                        break
+                    }
+                }
+                if shouldChain {
+                    // If `target` is uniquely owned and poolable, no JS or host observer can ever
+                    // inspect its settled state before we immediately recycle it below.
+                    var targetObj = target!
+                    target = nil
+                    if !promisePool.isFull,
+                        isKnownUniquelyReferenced(&targetObj),
+                        targetObj.kind == .promise,
+                        targetObj.realm === realm,
+                        !targetObj.isRegistered,
+                        !targetObj.holdsObjects,
+                        targetObj.hasNoStoredValues,
+                        targetObj.extra == nil,
+                        targetObj.shape.isEmptyRoot,
+                        !targetObj.isWeakKey,
+                        targetObj.allowsPrivateElements,
+                        isNativePromisePrototype(targetObj),
+                        slots.rejectionID == 0
                     {
-                        switch slots.firstFulfill {
-                        case .function, .none:
-                            chainedNext = slots.takeFirstFulfillAndClear()
-                        case .resume, .unwrap:
-                            break
+                        targetObj.clearBuiltinSlots()
+                        if isKnownUniquelyReferenced(&slots) {
+                            slots.isHandled = false
+                            slots.isGeneratorRequest = false
+                            _ = targetObj.resetEmptyObjectFieldsForPool(heap)
+                            promisePool.pushUnmanaged(
+                                object: .passRetained(targetObj),
+                                promise: .passRetained(slots)
+                            )
+                        }
+                    } else {
+                        slots.state = .fulfilled
+                        slots.result = value
+                    }
+                } else {
+                    slots.state = .fulfilled
+                    slots.result = value
+                    if slots.hasFirst {
+                        try slots.enqueueFirstAndClear(for: .fulfilled, result: value) {
+                            nextReaction,
+                            settled in
+                            try enqueueSettled(nextReaction, isFulfilled: true, result: settled)
                         }
                     }
-                    if chainedNext == nil {
-                        if slots.hasFirst {
-                            try slots.enqueueFirstAndClear(for: .fulfilled, result: value) {
-                                nextReaction,
-                                settled in
-                                try enqueueSettled(nextReaction, isFulfilled: true, result: settled)
-                            }
-                        }
-                        if let extra = slots.takeExtraAndClear(for: .fulfilled) {
-                            for nextReaction in extra {
-                                try enqueueSettled(nextReaction, isFulfilled: true, result: value)
-                            }
+                    if let extra = slots.takeExtraAndClear(for: .fulfilled) {
+                        for nextReaction in extra {
+                            try enqueueSettled(nextReaction, isFulfilled: true, result: value)
                         }
                     }
                 }
             }
-            recyclePromiseIfUnique(&target, pool: promisePool)
-            guard let next = chainedNext else { return }
+            if !shouldChain {
+                recyclePromiseIfUnique(&target, pool: promisePool, heap: heap)
+                return
+            }
             sourceStack?.unwinding = nil
             currentKind = .fulfill
-            currentHandler = next.handler
-            currentDestination = next.destination
             currentReferrer = nil
-            currentArgument = value
+            withUnsafePointer(to: value) { src in
+                withUnsafeMutablePointer(to: &currentArgument) { dst in
+                    if src.isPlain && dst.isPlain {
+                        dst.words.pointee = src.words.pointee
+                    } else {
+                        dst.store(value)
+                    }
+                }
+            }
         }
     }
 
@@ -1833,6 +1959,32 @@ extension JSInterpreter {
                     return false
                 }
                 let fulfillHandler = onFulfilled.map(handlerFromSlot) ?? .none
+                if onRejected == nil {
+                    let referrer: JSReferrerBox? =
+                        JSInterpreter.needsReactionReferrer(fulfillHandler)
+                        ? (interpreter.activeReferrer.map { JSReferrerCache.current().box(for: $0) } ?? nil)
+                        : nil
+                    let target = interpreter.makeNativePromise()
+                    // A single reaction to a fresh target with script/native handlers cannot close a
+                    // cycle without crossing an already-registered scope or object (CycleCollection
+                    // enrolls unregistered objects reachable from registered holders).
+                    if !slots.hasFirst, !slots.hasExtra, referrer == nil {
+                        slots.setFirstFulfillReaction(
+                            fulfill: fulfillHandler,
+                            destination: .promise(target)
+                        )
+                    } else {
+                        if !promise.isRegistered { promise.registerInRealm() }
+                        slots.appendReaction(
+                            fulfill: fulfillHandler,
+                            reject: .none,
+                            destination: .promise(target),
+                            referrer: referrer
+                        )
+                    }
+                    slots.isHandled = true
+                    return JSDirect.store(.object(consume target), in: result)
+                }
                 let rejectHandler = onRejected.map(handlerFromSlot) ?? .none
                 let referrer: JSReferrerBox? =
                     (JSInterpreter.needsReactionReferrer(fulfillHandler)
@@ -1840,9 +1992,6 @@ extension JSInterpreter {
                     ? (interpreter.activeReferrer.map { JSReferrerCache.current().box(for: $0) } ?? nil)
                     : nil
                 let target = interpreter.makeNativePromise()
-                // A single reaction to a fresh target with script/native handlers cannot close a
-                // cycle without crossing an already-registered scope or object (CycleCollection
-                // enrolls unregistered objects reachable from registered holders).
                 if !slots.hasFirst, !slots.hasExtra, referrer == nil {
                     slots.setFirstReaction(
                         fulfill: fulfillHandler,
@@ -1859,7 +2008,7 @@ extension JSInterpreter {
                     )
                 }
                 slots.isHandled = true
-                return JSDirect.store(.object(target), in: result)
+                return JSDirect.store(.object(consume target), in: result)
             case .fulfilled:
                 guard interpreter.pendingJobCount < interpreter.limits.maximumQueuedJobs else {
                     return false
@@ -1880,7 +2029,7 @@ extension JSInterpreter {
                     argument: slots.result
                 )
                 slots.isHandled = true
-                return JSDirect.store(.object(target), in: result)
+                return JSDirect.store(.object(consume target), in: result)
             case .rejected:
                 guard interpreter.pendingJobCount < interpreter.limits.maximumQueuedJobs,
                     slots.isHandled || interpreter.promiseRejectionTracker == nil
@@ -1901,7 +2050,7 @@ extension JSInterpreter {
                     argument: slots.result
                 )
                 slots.isHandled = true
-                return JSDirect.store(.object(target), in: result)
+                return JSDirect.store(.object(consume target), in: result)
             }
         }
     }
