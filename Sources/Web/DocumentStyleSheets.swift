@@ -109,6 +109,7 @@ extension ScriptBridge {
         classMutation: (target: Node, changedNames: Set<String>)? = nil
     ) {
         guard isInRenderedDocument(node) else {
+            if reason == "style-attribute" { clientGeometry?.recordChildStyleChange(on: node) }
             changedOutsideDocument()
             return
         }

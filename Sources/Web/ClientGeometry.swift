@@ -162,6 +162,7 @@ final class ClientGeometry {
     private var childListMeasurementCandidate: LayoutEngine?
     private var dirtyChildParents: [WeakNode] = []
     private var dirtyChildParentIDs: Set<ObjectIdentifier> = []
+    private var styledChildren: [ObjectIdentifier: WeakNode] = [:]
     private var headStyleOwners: (head: WeakNode, ids: Set<ObjectIdentifier>)?
     private var bodyStyleOwners: (body: WeakNode, ids: Set<ObjectIdentifier>)?
     private var textChange: (parent: Node, previous: [Node])?
@@ -325,10 +326,7 @@ final class ClientGeometry {
         measurement = nil
         presentedCandidate = nil
         measurementCandidate = nil
-        childListPresentedCandidate = nil
-        childListMeasurementCandidate = nil
-        dirtyChildParents.removeAll(keepingCapacity: true)
-        dirtyChildParentIDs.removeAll(keepingCapacity: true)
+        clearChildListChanges()
         retainedBoxes = nil
         retainedHitRegions = nil
         retainedHitNodes = nil
@@ -347,6 +345,35 @@ final class ClientGeometry {
             didScroll?(nil)
         }
         resizeObservers?.presented(layout)
+    }
+
+    private var childListCandidate: LayoutEngine? {
+        childListPresentedCandidate ?? childListMeasurementCandidate
+    }
+
+    private func clearChildListChanges() {
+        childListPresentedCandidate = nil
+        childListMeasurementCandidate = nil
+        dirtyChildParents.removeAll(keepingCapacity: true)
+        dirtyChildParentIDs.removeAll(keepingCapacity: true)
+        styledChildren.removeAll(keepingCapacity: true)
+    }
+
+    /// A detached child can be restyled and reinserted at its old position.
+    /// Keep only weak references and validate connected targets at the next read.
+    @discardableResult
+    func recordChildStyleChange(on node: Node) -> Bool {
+        guard childListCandidate != nil || textChange != nil else { return false }
+        styledChildren[ObjectIdentifier(node)] = WeakNode(node: node)
+        return true
+    }
+
+    private var connectedStyleTargets: Set<ObjectIdentifier> {
+        Set(
+            styledChildren.compactMap { id, target in
+                target.node?.isConnected == true ? id : nil
+            }
+        )
     }
 
     func invalidate(
@@ -372,14 +399,17 @@ final class ClientGeometry {
         if trace != nil, !pendingTriggers.contains(reason) {
             pendingTriggers.append(reason)
         }
+        // The splice will resolve styles on new children from their final DOM state.
+        if reason == "style-attribute", parent == nil, target == nil || classMutation == nil,
+            let styled = target ?? classMutation?.target, recordChildStyleChange(on: styled)
+        {
+            return
+        }
         // Isolated style/attribute mutations can reuse the prior box tree when
         // damage classification proves the change is paint-only or out-of-flow
         // repositioning.
         if reason == "style-attribute", parent == nil, textChange == nil {
-            childListPresentedCandidate = nil
-            childListMeasurementCandidate = nil
-            dirtyChildParents.removeAll(keepingCapacity: true)
-            dirtyChildParentIDs.removeAll(keepingCapacity: true)
+            clearChildListChanges()
             if let currentPresented {
                 presentedCandidate = currentPresented
                 measurementCandidate = nil
@@ -421,10 +451,7 @@ final class ClientGeometry {
                             && child.children.allSatisfy { $0.tag == "#text" })
                 })
             {
-                childListPresentedCandidate = nil
-                childListMeasurementCandidate = nil
-                dirtyChildParents.removeAll(keepingCapacity: true)
-                dirtyChildParentIDs.removeAll(keepingCapacity: true)
+                clearChildListChanges()
                 retainedBoxes = nil
                 retainedHitRegions = nil
                 retainedHitNodes = nil
@@ -435,20 +462,14 @@ final class ClientGeometry {
         }
         // Retain the existing box tree across child-list mutations so hidden
         // insertions/removals avoid layout and visible splices reuse unaffected
-        // sibling subtrees and styles. The style-attribute path above stays isolated.
+        // sibling subtrees and styles.
         if reason == "child-list", let parent, textChange == nil, parent.isElement,
             !parent.isInsideStyleElement, parent.root(composed: false).tag == "#document",
-            let candidate = currentPresented ?? currentMeasurement
-                ?? childListPresentedCandidate ?? childListMeasurementCandidate
+            currentPresented != nil || currentMeasurement != nil || childListCandidate != nil
         {
-            if childListPresentedCandidate == nil && childListMeasurementCandidate == nil {
-                if let currentPresented {
-                    childListPresentedCandidate = currentPresented
-                    childListMeasurementCandidate = nil
-                } else {
-                    childListPresentedCandidate = nil
-                    childListMeasurementCandidate = currentMeasurement
-                }
+            if childListCandidate == nil {
+                childListPresentedCandidate = currentPresented
+                childListMeasurementCandidate = currentMeasurement
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
                 retainedHitNodes = currentHitNodes
@@ -457,15 +478,11 @@ final class ClientGeometry {
             if dirtyChildParentIDs.insert(parentID).inserted {
                 dirtyChildParents.append(WeakNode(node: parent))
             }
-            _ = candidate
             measurement = nil
             isFullyInvalidated = false
             return
         }
-        childListPresentedCandidate = nil
-        childListMeasurementCandidate = nil
-        dirtyChildParents.removeAll(keepingCapacity: true)
-        dirtyChildParentIDs.removeAll(keepingCapacity: true)
+        clearChildListChanges()
         retainedBoxes = nil
         retainedHitRegions = nil
         retainedHitNodes = nil
@@ -690,10 +707,12 @@ final class ClientGeometry {
         if let measurement {
             guard let change = textChange else { return measurement }
             textChange = nil
+            let styled = connectedStyleTargets
+            styledChildren.removeAll(keepingCapacity: true)
             // A different text slot, element order or identity could change
             // :empty, sibling and ancestor selector matches anywhere in the tree.
             let children = change.parent.children
-            if children.count == change.previous.count,
+            if styled.isEmpty, children.count == change.previous.count,
                 zip(children, change.previous).allSatisfy({ current, old in
                     current === old || (current.tag == "#text" && old.tag == "#text")
                 })
@@ -725,6 +744,7 @@ final class ClientGeometry {
                 let start = trace.map { _ in ContinuousClock.now }
                 switch measurement.updateForChildListChanges(
                     parents: [change.parent],
+                    styledChildren: styled,
                     isStylesheetAffecting: { $0.containsStyleSheetAffectingNode }
                 ) {
                 case .unchanged:
@@ -824,16 +844,14 @@ final class ClientGeometry {
                 break
             }
         }
-        if let candidate = childListPresentedCandidate ?? childListMeasurementCandidate {
+        if let candidate = childListCandidate {
             let wasPresented = candidate === childListPresentedCandidate
             let savedBoxes = retainedBoxes
             let savedHitRegions = retainedHitRegions
             let savedHitNodes = retainedHitNodes
             let rawParents = dirtyChildParents
-            childListPresentedCandidate = nil
-            childListMeasurementCandidate = nil
-            dirtyChildParents.removeAll(keepingCapacity: true)
-            dirtyChildParentIDs.removeAll(keepingCapacity: true)
+            let styled = connectedStyleTargets
+            clearChildListChanges()
             retainedBoxes = nil
             retainedHitRegions = nil
             retainedHitNodes = nil
@@ -849,6 +867,7 @@ final class ClientGeometry {
                 let start = trace.map { _ in ContinuousClock.now }
                 switch candidate.updateForChildListChanges(
                     parents: parents,
+                    styledChildren: styled,
                     isStylesheetAffecting: { $0.containsStyleSheetAffectingNode }
                 ) {
                 case .unchanged:
