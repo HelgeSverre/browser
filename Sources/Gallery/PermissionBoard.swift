@@ -228,6 +228,13 @@ extension Board {
         choose.factsTitle = "Sound"
         choose.facts = sound(microphone: nil)
 
+        // The page asked for the computer's sound: one checkbox, off until the user turns it on.
+        var chooseSound = choose
+        chooseSound.remember = (
+            "Also share computer audio",
+            "The site hears what this Mac plays, your call included, until you stop sharing."
+        )
+
         var denied = Model(icon: .screenOff, tone: .quiet, title: "Browser can’t share your screen")
         denied.details = [
             "macOS has screen recording turned off for Browser. example.org keeps waiting until you try "
@@ -310,7 +317,8 @@ extension Board {
         return [
             Scene(name: "ask-media", model: media), Scene(name: "ask-location", model: location),
             Scene(name: "system", model: system), Scene(name: "in-use", model: inUse),
-            Scene(name: "share-choose", model: choose), Scene(name: "share-denied", model: denied),
+            Scene(name: "share-choose", model: choose), Scene(name: "share-audio", model: chooseSound),
+            Scene(name: "share-denied", model: denied),
             Scene(name: "screen", model: screen), Scene(name: "share-call", model: call),
             Scene(name: "blocked", model: blocked),
             Scene(name: "quiet", model: notifications), Scene(name: "output", model: output),

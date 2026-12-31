@@ -1,4 +1,5 @@
 #if DEBUG
+    import CoreMedia
     import CoreVideo
     import Foundation
     import Profile
@@ -6,16 +7,112 @@
     import Synchronization
     import Testing
     import Web
+    import WebRTC
 
     @testable import Browser
 
     @Suite("Native display capture")
     struct BrowserDisplayCaptureTests {
-        @Test func configuresVideoOnlyBGRAFramesForTheRTCVideoPipeline() {
-            let configuration = BrowserDisplayCaptureSource.configuration()
+        @Test func capturesBGRAFramesAndSoundOnlyWhenItGoesAlong() {
+            let silent = BrowserDisplayCaptureSource.configuration()
+            #expect(silent.capturesAudio == false)
+            #expect(silent.pixelFormat == kCVPixelFormatType_32BGRA)
 
-            #expect(configuration.capturesAudio == false)
-            #expect(configuration.pixelFormat == kCVPixelFormatType_32BGRA)
+            let audible = BrowserDisplayCaptureSource.configuration(
+                audio: DisplayAudio(excludesBrowser: true)
+            )
+            #expect(audible.capturesAudio)
+            #expect(audible.excludesCurrentProcessAudio)
+            #expect(audible.sampleRate == 48_000)
+            #expect(audible.channelCount == 1)
+            #expect(audible.pixelFormat == kCVPixelFormatType_32BGRA)
+            #expect(
+                !BrowserDisplayCaptureSource.configuration(audio: DisplayAudio()).excludesCurrentProcessAudio
+            )
+        }
+
+        /// A buffer of 32-bit float samples as ScreenCaptureKit delivers them, all channels in turn.
+        private func buffer(_ samples: [Float], channels: Int) throws -> CMSampleBuffer {
+            var format = AudioStreamBasicDescription(
+                mSampleRate: 48_000,
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: UInt32(4 * channels),
+                mFramesPerPacket: 1,
+                mBytesPerFrame: UInt32(4 * channels),
+                mChannelsPerFrame: UInt32(channels),
+                mBitsPerChannel: 32,
+                mReserved: 0
+            )
+            var description: CMAudioFormatDescription?
+            CMAudioFormatDescriptionCreate(
+                allocator: nil,
+                asbd: &format,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &description
+            )
+            let bytes = samples.count * 4
+            var block: CMBlockBuffer?
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: nil,
+                memoryBlock: nil,
+                blockLength: bytes,
+                blockAllocator: nil,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: bytes,
+                flags: kCMBlockBufferAssureMemoryNowFlag,
+                blockBufferOut: &block
+            )
+            let data = try #require(block)
+            try samples.withUnsafeBytes { raw in
+                try #require(
+                    CMBlockBufferReplaceDataBytes(
+                        with: try #require(raw.baseAddress),
+                        blockBuffer: data,
+                        offsetIntoDestination: 0,
+                        dataLength: bytes
+                    ) == kCMBlockBufferNoErr
+                )
+            }
+            var sample: CMSampleBuffer?
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: nil,
+                dataBuffer: data,
+                formatDescription: try #require(description),
+                sampleCount: samples.count / channels,
+                presentationTimeStamp: CMTime(value: 0, timescale: 48_000),
+                packetDescriptions: nil,
+                sampleBufferOut: &sample
+            )
+            return try #require(sample)
+        }
+
+        @Test func theComputersSoundBecomesOneChannelOfSixteenBitSamples() throws {
+            // Two channels are averaged; values beyond full scale are held at it.
+            let stereo = try buffer([1, 1, -1, -1, 0.5, -0.5, 0.25, 0.75, 2, 2], channels: 2)
+            #expect(BrowserDisplayAudioSource.monoSamples(from: stereo) == [32767, -32767, 0, 16384, 32767])
+            let mono = try buffer([0, 0.5, -0.5], channels: 1)
+            #expect(BrowserDisplayAudioSource.monoSamples(from: mono) == [0, 16384, -16384])
+
+            // A listener gets the frame; after the track stops it gets nothing and the end is told once.
+            let source = BrowserDisplayAudioSource()
+            let received = Mutex<[Int]>([])
+            let ended = Mutex(0)
+            _ = source.addRawFrameHandler { frame in
+                if case .audio(let pcm, _) = frame { received.withLock { $0.append(pcm.samples.count) } }
+            }
+            _ = source.addEndHandler { ended.withLock { $0 += 1 } }
+            source.receive(mono)
+            source.stop()
+            source.receive(mono)
+            source.end()
+            #expect(received.withLock { $0 } == [3])
+            #expect(ended.withLock { $0 } == 1)
         }
 
         @Test func onlyARefusalByMacOSCanBeTriedAgain() {
@@ -47,7 +144,7 @@
 
         private func ask(_ broker: BrowserDisplayPickerBroker) -> UUID {
             let id = UUID()
-            let begun = broker.begin(id: id) { [replies] in replies.record($0) }
+            let begun = broker.begin(id: id, audio: { nil }) { [replies] in replies.record($0) }
             #expect(begun)
             return id
         }
@@ -98,19 +195,28 @@
             var begun: [UUID] = []
             var cancelled: [UUID] = []
             var completion: BrowserDisplayCapture.Completion?
+            var audio: (@MainActor @Sendable () -> DisplayAudio?)?
         }
 
         private let state = Mutex(State())
         var begun: Int { state.withLock { $0.begun.count } }
         var cancelled: Int { state.withLock { $0.cancelled.count } }
 
-        @MainActor func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool {
+        @MainActor func begin(
+            id: UUID,
+            audio: @escaping @MainActor @Sendable () -> DisplayAudio?,
+            completion: @escaping BrowserDisplayCapture.Completion
+        ) -> Bool {
             state.withLock {
                 $0.begun.append(id)
                 $0.completion = completion
+                $0.audio = audio
             }
             return true
         }
+
+        /// Whether the computer's sound would go along with what the user picks now.
+        @MainActor var audio: DisplayAudio? { state.withLock { $0.audio }?() }
 
         @MainActor func cancel(id: UUID) { state.withLock { $0.cancelled.append(id) } }
 
@@ -331,6 +437,39 @@
             #expect(permissions.live.map(\.capability) == [.screen])
             #expect(replies.all == ["shared Screen"])
             #expect(picker.begun == 1, "The page did not ask again.")
+        }
+
+        @Test func theComputersSoundGoesAlongOnlyWhenThePageAskedAndTheUserTurnedItOn() async throws {
+            let capture = capture()
+            // A page that did not ask is never offered sound.
+            await ask(capture)
+            var request = try #require(permissions.pending.first)
+            #expect(!request.offersAudio)
+            permissions.shareAudio(true, with: request)
+            #expect(picker.audio == nil)
+            picker.finish(.failure(ScriptDisplayCaptureError.cancelled))
+            await eventually { permissions.pending.isEmpty }
+
+            // A page that asked gets it only after the user turns it on, and each request starts off.
+            for _ in 0..<2 {
+                let opened = picker.begun
+                capture.requestDisplayCapture(
+                    site: site,
+                    options: ScriptDisplayCaptureOptions(audio: true, excludesOwnAudio: true)
+                ) { [replies] in replies.record($0) }
+                await eventually { picker.begun > opened }
+                request = try #require(permissions.pending.first)
+                #expect(request.offersAudio)
+                #expect(!request.sharesAudio)
+                #expect(picker.audio == nil)
+                permissions.shareAudio(true, with: request)
+                #expect(picker.audio == DisplayAudio(excludesBrowser: true))
+                permissions.shareAudio(false, with: request)
+                #expect(picker.audio == nil)
+                permissions.shareAudio(true, with: request)
+                picker.finish(.failure(ScriptDisplayCaptureError.cancelled))
+                await eventually { permissions.pending.isEmpty }
+            }
         }
 
         @Test func leavingThePageEndsTheRequestAndWhatIsShared() async {

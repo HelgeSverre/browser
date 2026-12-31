@@ -14,7 +14,9 @@
             defer { capture.revokeAll() }
             func request(_ site: String) async throws -> ScriptDisplayCaptureResult {
                 try await withCheckedThrowingContinuation { continuation in
-                    capture.requestDisplayCapture(site: site) { continuation.resume(with: $0) }
+                    capture.requestDisplayCapture(site: site, options: ScriptDisplayCaptureOptions()) {
+                        continuation.resume(with: $0)
+                    }
                 }
             }
             await #expect(throws: ScriptDisplayCaptureError.self) {

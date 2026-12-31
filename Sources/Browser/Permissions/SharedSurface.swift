@@ -12,10 +12,13 @@ struct SharedSurface: Equatable, Sendable {
     var name: String?
     /// The application a shared window belongs to.
     var owner: String?
+    /// Whether the sound the computer plays goes along.
+    var sound: Bool
 
-    init(kind: Kind, name: String? = nil, owner: String? = nil) {
+    init(kind: Kind, name: String? = nil, owner: String? = nil, sound: Bool = false) {
         self.kind = kind
         self.name = name
         self.owner = owner
+        self.sound = sound
     }
 }

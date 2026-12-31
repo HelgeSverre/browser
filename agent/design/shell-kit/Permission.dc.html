@@ -362,7 +362,7 @@ class Component extends DCLogic {
         tab: 'Team call', path: '/call', page: 'call', chip: chip('ask', [I.screen], 'Choosing what to share'), sys: true,
         pop: pop({
           icon: I.screen, title: 'Choose what example.org can see', subs: [choosing],
-          factsLabel: 'Sound', facts: sound('Built-in Microphone', 'Off unless you turn it on'),
+          factsLabel: 'Sound', facts: sound('Built-in Microphone'),
           remember: [{ label: 'Also share computer audio', sub: 'The site hears what this Mac plays, your call included, until you stop sharing.' }],
         }),
       },

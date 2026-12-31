@@ -182,6 +182,45 @@ extension ViewportTests {
         #expect(window.permissionPanel.subject == nil)
     }
 
+    @Test func aPageThatAsksForSoundGetsACheckboxThatIsOffUntilTheUserTurnsItOn() async throws {
+        let browser = makeBrowser()
+        let (window, tab) = try openWindow(browser)
+        defer { tab.close() }
+        await load("/start", in: tab)
+        let id = UUID()
+        tab.permissions.choosingSurface(id, origin: origin, offersAudio: true) { _ in }
+        window.address.chips[0].performPress()
+        let prompt = try #require(window.permissionPanel.prompt)
+        #expect(prompt.model.remember?.title == "Also share computer audio")
+        #expect(!prompt.isRemembering)
+        #expect(prompt.model.facts.last?.value == "Not shared")
+        #expect(!tab.permissions.surfaceSharesAudio(id))
+
+        let box = try #require(descendants(of: prompt).compactMap { $0 as? DetailCheckbox }.first)
+        box.performPress()
+        #expect(tab.permissions.surfaceSharesAudio(id))
+        #expect(prompt.isRemembering)
+        #expect(prompt.model.facts.last?.value == "Goes along with what you pick")
+
+        // Sound that goes along shows in the chip and the panel while sharing.
+        tab.permissions.surfaceSettled(id)
+        let withSound = [SharedSurface(kind: .window, name: "Notes", sound: true)]
+        tab.permissions.began(.screen, origin: origin)
+        #expect(
+            PermissionCopy.chips(for: tab.permissions, site: origin, shared: withSound).map(\.title)
+                == ["Sharing a window with sound"]
+        )
+        let panel = PermissionCopy.sitePanel(
+            for: origin,
+            live: [.screen],
+            refused: [],
+            shared: withSound,
+            rows: []
+        )
+        #expect(panel.facts.last?.value == "Shared")
+        #expect(panel.remember == nil)
+    }
+
     @Test func sharingDuringACallShowsBothAndEachHasItsOwnStop() async throws {
         let browser = makeBrowser()
         let (window, tab) = try openWindow(browser)

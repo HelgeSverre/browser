@@ -105,6 +105,8 @@ public final class PermissionPrompt: KitView {
     public var onDeviceChange: ((_ identifier: String, _ index: Int) -> Void)?
     /// Called after the user chooses another answer for a permission.
     public var onPermissionChange: ((_ identifier: String, _ index: Int) -> Void)?
+    /// Called after the user checks or unchecks the checkbox.
+    public var onRememberChange: ((_ isChecked: Bool) -> Void)?
     /// Called after the user selects another row of the radio list.
     public var onChoiceChange: ((_ index: Int) -> Void)?
 
@@ -184,7 +186,7 @@ public final class PermissionPrompt: KitView {
     private func rebuild() {
         let model = stored
         // A new model keeps the answer already given to the checkbox and the control being used.
-        let remembered = isRemembering
+        let remembered = rememberBox?.isChecked ?? model.isRemembering
         let focused = controls.first { $0 === window?.firstResponder }?.automationIdentifier
         for view in subviews where view !== previewView { view.removeFromSuperview() }
         previewView?.removeFromSuperview()
@@ -322,6 +324,7 @@ public final class PermissionPrompt: KitView {
         if let remember = model.remember {
             let box = DetailCheckbox(remember.title, detail: remember.detail, isChecked: remembered)
             box.automationIdentifier = identifier("remember")
+            box.onChange = { [weak self] in self?.onRememberChange?($0) }
             addSubview(box)
             controls.append(box)
             rememberBox = box

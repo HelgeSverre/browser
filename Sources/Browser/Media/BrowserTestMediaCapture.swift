@@ -139,6 +139,7 @@
         /// A fresh generated surface per request. Never read the actual desktop in test mode.
         func requestDisplayCapture(
             site: String,
+            options: ScriptDisplayCaptureOptions,
             completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
         ) {
             guard enabled, Self.isLoopback(site) else {

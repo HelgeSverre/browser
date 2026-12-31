@@ -50,6 +50,51 @@ struct DisplayCaptureTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test(arguments: [
+        ("{video: true}", ScriptDisplayCaptureOptions(), true, "1|0"),
+        ("{audio: true}", ScriptDisplayCaptureOptions(audio: true), false, "1|0"),
+        ("{audio: true}", ScriptDisplayCaptureOptions(audio: true), true, "1|1|audio|System Audio|live"),
+        ("{audio: true, systemAudio: 'exclude'}", ScriptDisplayCaptureOptions(), true, "1|0"),
+        (
+            "{audio: {restrictOwnAudio: true}}",
+            ScriptDisplayCaptureOptions(audio: true, excludesOwnAudio: true), true,
+            "1|1|audio|System Audio|live"
+        ),
+    ])
+    func theComputersSoundGoesAlongOnlyWhenThePageAsksAndThePersonAgrees(
+        options: String,
+        asked: ScriptDisplayCaptureOptions,
+        agrees: Bool,
+        title: String
+    ) async throws {
+        let provider = TestDisplayProvider()
+        provider.sharesAudio = agrees
+        let page = Page(
+            html: """
+                <button>Share</button>
+                <script>
+                document.querySelector('button').onclick = async () => {
+                  const stream = await navigator.mediaDevices.getDisplayMedia(\(options));
+                  const sound = stream.getAudioTracks();
+                  document.title = [stream.getVideoTracks().length, sound.length]
+                    .concat(sound.flatMap(track => [track.kind, track.label, track.readyState])).join('|');
+                };
+                </script>
+                """,
+            url: url
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        let session = BrowserSession()
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
+        try await clickShare(in: page, session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(provider.asked == asked)
+        #expect(page.title == title)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func screenConstraintsRejectBeforeOpeningThePicker() async throws {
         let provider = TestDisplayProvider()
         let page = Page(
@@ -156,14 +201,26 @@ private final class TestDisplayProvider: @unchecked Sendable, ScriptMediaCapture
         throw ScriptMediaCaptureError.notAllowed
     }
 
+    /// What the last request asked for beyond the picture.
+    var asked = ScriptDisplayCaptureOptions()
+    /// Whether the person lets the computer's sound go along when a page asks for it.
+    var sharesAudio = false
+
     func requestDisplayCapture(
         site: String,
+        options: ScriptDisplayCaptureOptions,
         completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
     ) {
         requests += 1
+        asked = options
         let source = TestDisplaySource()
         sources.append(source)
-        completion(.success(.init(label: "Screen A", source: source)))
+        var audio: TestDisplaySource?
+        if options.audio, sharesAudio {
+            audio = TestDisplaySource()
+            sources.append(audio!)
+        }
+        completion(.success(.init(label: "Screen A", source: source, audio: audio)))
     }
 
     func endAllSources() { sources.forEach { $0.end() } }
