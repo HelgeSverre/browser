@@ -99,6 +99,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     let downloadsPanel: DownloadsPanel
     /// The popover for the permission requests and site panel of the tab in front.
     let permissionPanel = PermissionPanel()
+    /// Whether the macOS picker is open with no page waiting for it. Tests put their own answer here.
+    var isPickerLeftOpen: () -> Bool = { BrowserDisplayPickerBroker.shared.isLeftOpen }
+    var forgetLeftoverPicker: () -> Void = { BrowserDisplayPickerBroker.shared.forgetLeftover() }
+    var leftoverPickerObservation: (any NSObjectProtocol)?
     private let downloads: DownloadList
     let adBlocker: AdBlocker
 
@@ -830,6 +834,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let leftoverPickerObservation {
+            NotificationCenter.default.removeObserver(leftoverPickerObservation)
+        }
         browser?.windowSession.windowWillClose(self)
         let closing = tabs.values
         tabs = [:]

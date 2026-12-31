@@ -204,7 +204,7 @@ input::placeholder{color:inherit;opacity:1}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["ask-media","ask-location","system","in-use","screen","blocked","quiet","output","share-choose","share-denied","share-call","share-audio"],"default":"ask-media"},"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["ask-media","ask-location","system","in-use","screen","blocked","quiet","output","share-choose","share-denied","share-call","share-audio","share-leftover"],"default":"ask-media"},"$preview":{"width":1280,"height":800}}'>
 class Component extends DCLogic {
   tokens(theme) {
     return theme === 'light'
@@ -345,6 +345,17 @@ class Component extends DCLogic {
           sources: [{ name: 'Entire screen', kind: 'Everything on one display' }],
           factsLabel: 'Sound', facts: sound('Conference room ceiling microphone array'),
           mid: [button('Stop Sharing', 'danger'), button('Stop Microphone')],
+        }),
+      },
+      'share-leftover': {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('quiet', [I.screen], 'macOS picker still open'), sys: true,
+        pop: pop({
+          icon: I.screen, tileBg: t.hover, tileFg: t.text2, title: 'The macOS picker is still open',
+          subs: [
+            'The page that asked to share is gone, so nothing you pick there is shared.',
+            'To close it, press Cancel in the picker bar at the top of the screen. If the picker is already gone, dismiss this.',
+          ],
+          buttons: [button('Dismiss')],
         }),
       },
       'share-audio': {

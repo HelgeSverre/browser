@@ -30,6 +30,66 @@
         }
     }
 
+    /// Stands in for the system picker under the broker and counts what the broker asks of it.
+    @MainActor private final class SystemPicker: SystemSharingPicker {
+        var opened = 0
+        var released = 0
+        func open(reportingTo observer: any SCContentSharingPickerObserver) { opened += 1 }
+        func release(_ observer: any SCContentSharingPickerObserver) { released += 1 }
+    }
+
+    @MainActor @Suite("A macOS picker left open")
+    struct LeftoverPickerTests {
+        private let system = SystemPicker()
+        private let replies = Replies()
+
+        private func ask(_ broker: BrowserDisplayPickerBroker) -> UUID {
+            let id = UUID()
+            let begun = broker.begin(id: id) { [replies] in replies.record($0) }
+            #expect(begun)
+            return id
+        }
+
+        @Test func aRequestThatEndsLeavesThePickerOpenUntilTheUserClosesIt() {
+            let broker = BrowserDisplayPickerBroker(system: system)
+            #expect(!broker.isLeftOpen)
+            let first = ask(broker)
+            #expect(!broker.isLeftOpen, "A page is waiting for the picker.")
+
+            // The page goes away. The picker cannot be closed, so it stays and keeps reporting.
+            broker.cancel(id: first)
+            #expect(replies.all == ["cancelled"])
+            #expect(broker.isLeftOpen)
+            #expect(system.released == 0)
+
+            broker.pickerCancelled()
+            #expect(!broker.isLeftOpen)
+            #expect(system.released == 1)
+            #expect(replies.all == ["cancelled"], "Nobody was waiting for the close.")
+        }
+
+        @Test func aPickerLeftOpenAnswersThePageThatAsksNextOrIsDismissedByTheUser() {
+            let broker = BrowserDisplayPickerBroker(system: system)
+            broker.cancel(id: ask(broker))
+            #expect(broker.isLeftOpen)
+
+            // Another page asks: the open picker is its picker now.
+            let second = ask(broker)
+            #expect(!broker.isLeftOpen)
+            #expect(system.opened == 2)
+            broker.forgetLeftover()
+            #expect(system.released == 0, "A waiting request is never forgotten.")
+            broker.cancel(id: second)
+
+            // macOS may close the picker without a report, so the user can dismiss the notice.
+            #expect(broker.isLeftOpen)
+            broker.forgetLeftover()
+            #expect(!broker.isLeftOpen)
+            #expect(system.released == 1)
+            #expect(replies.all == ["cancelled", "cancelled"])
+        }
+    }
+
     /// Stands in for the macOS picker: the test decides what the user picks.
     private final class Picker: DisplaySurfacePicker, Sendable {
         private struct State {

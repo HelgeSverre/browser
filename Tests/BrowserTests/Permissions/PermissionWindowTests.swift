@@ -144,6 +144,44 @@ extension ViewportTests {
         #expect(window.permissionPanel.subject == nil)
     }
 
+    @Test func aPickerLeftOpenShowsInEveryTabUntilItClosesOrTheUserDismissesIt() async throws {
+        let browser = makeBrowser()
+        let (window, tab) = try openWindow(browser)
+        defer { tab.close() }
+        await load("/start", in: tab)
+        var leftOpen = true
+        var forgotten = 0
+        window.isPickerLeftOpen = { leftOpen }
+        window.forgetLeftoverPicker = {
+            forgotten += 1
+            leftOpen = false
+        }
+
+        window.leftoverPickerChanged()
+        #expect(window.address.chips.map(\.title) == ["macOS picker still open"])
+        #expect(window.address.chips.map(\.tone) == [.quiet])
+        window.address.chips[0].performPress()
+        #expect(window.permissionPanel.subject == .leftoverPicker)
+        let prompt = try #require(window.permissionPanel.prompt)
+        #expect(prompt.model.title == "The macOS picker is still open")
+        #expect(prompt.model.actions.map(\.title) == ["Dismiss"])
+
+        // The user closes the picker: the chip and the notice go by themselves.
+        leftOpen = false
+        window.leftoverPickerChanged()
+        #expect(window.address.chips.isEmpty)
+        #expect(window.permissionPanel.subject == nil)
+
+        // macOS did not report the close: the user dismisses the notice.
+        leftOpen = true
+        window.leftoverPickerChanged()
+        window.address.chips[0].performPress()
+        try promptButton("forget-picker", in: window).performPress()
+        #expect(forgotten == 1)
+        #expect(window.address.chips.isEmpty)
+        #expect(window.permissionPanel.subject == nil)
+    }
+
     @Test func sharingDuringACallShowsBothAndEachHasItsOwnStop() async throws {
         let browser = makeBrowser()
         let (window, tab) = try openWindow(browser)
