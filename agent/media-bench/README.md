@@ -41,3 +41,11 @@ Run `node --test agent/media-bench/video-input.test.mjs` to check input handling
 - Explicit video selections fail on ffmpeg errors. The default all-section run skips unavailable video and records the reason in JSON. A temporary profile cleanup warning includes the path and preserves completed measurements.
 - Audio impulse responses and WebRTC payloads are generated in-page with deterministic seeded PRNGs.
 - CPU time (user + system ms) and RSS are sampled across the full process tree via macOS `libproc` (`proc_pidinfo` `PROC_PIDTASKINFO`) so Chrome's multi-process renderer/GPU/audio architecture is measured apples-to-apples against this browser's in-process runtime.
+
+## Live audio and timer control
+
+`audio/live-busy` runs a 16 ms interval for three seconds with 12 ms of synchronous work every third tick. It requests a silent Web Audio sink to avoid relying on a physical output device. The analyser reads the signal before a final mute. A round counts toward the medians only if the context is running, its clock advances in both halves of the interval and the final analyser read detects a signal. Failed rounds print a diagnostic and retain their raw values and error in JSON.
+
+`audio/timer-busy` runs the same interval and work without creating an audio context. Compare `missed` (intervals over 24 ms), `maxDeltaMs` and `jitterP95Ms` per round to distinguish occasional stalls from a sustained delay. A zero median can hide individual missed deadlines.
+
+Run `node --test agent/media-bench/*.test.mjs` for the driver checks.
