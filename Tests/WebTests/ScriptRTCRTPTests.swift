@@ -9,6 +9,31 @@ import WebRTC
 
 @Suite("WebRTC RTP binding state")
 struct ScriptRTCRTPTests {
+    @Test func queuedMessagesRunInOrderWithCheckpointsAndYieldToOtherSources() {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let queue = ScriptRTCEventQueue { clock.withLock { $0 } }
+        let channel = UUID()
+        for i in 1...3 {
+            queue.inbox.post(.init(identifier: i, event: .message(channel, Data(), binary: true)), at: start)
+        }
+        queue.inbox.post(.init(identifier: 4, event: .channelClosed(channel)), at: start)
+        var order: [Int] = []
+        func turn(_ deadline: ContinuousClock.Instant) -> Bool {
+            queue.deliver(before: deadline, checkpoint: { order.append(0) }) { reply in
+                order.append(reply.identifier)
+                if reply.identifier == 2 { clock.withLock { $0 += .milliseconds(50) } }
+            }
+        }
+        #expect(turn(start))
+        #expect(order == [1, 0, 2])
+        #expect(!turn(start + .milliseconds(10)))
+        #expect(turn(start + .milliseconds(50)))
+        #expect(order == [1, 0, 2, 3])
+        #expect(turn(start + .milliseconds(50)))
+        #expect(order == [1, 0, 2, 3, 4])
+    }
+
     private final class FrameSource: ScriptMediaRawFrameSource {
         private(set) var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
 

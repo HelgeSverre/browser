@@ -3,6 +3,61 @@ import Foundation
 import JavaScript
 import WebRTC
 
+/// One transport can produce data messages faster than a large page can
+/// render. Deliver already queued messages in order with a checkpoint between
+/// them, sharing the subsequent resource scan and render. A state change
+/// always gets its own document turn.
+final class ScriptRTCEventQueue {
+    struct Reply: Sendable {
+        let identifier: Int
+        let event: PeerTransport.Event
+    }
+
+    let inbox = DocumentInbox<Reply>()
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private var yieldedAt: ContinuousClock.Instant?
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.now = now
+    }
+
+    var nextDeadline: ContinuousClock.Instant? {
+        guard let ready = inbox.nextDeadline else { return nil }
+        return max(ready, yieldedAt ?? ready)
+    }
+
+    func deliver(
+        before deadline: ContinuousClock.Instant?,
+        checkpoint: () -> Void,
+        dispatch: (Reply) throws -> Void
+    ) rethrows -> Bool {
+        guard let ready = nextDeadline, deadline.map({ ready <= $0 }) ?? true,
+            let first = inbox.take(before: deadline)
+        else { return false }
+        yieldedAt = nil
+        let start = now()
+        try dispatch(first.message)
+        guard case .message = first.message.event else { return true }
+        // Give older input, timers and media a turn ahead of the backlog
+        // once a frame's worth of script time has elapsed.
+        let limit = start + .seconds(1.0 / 60)
+        while let next = inbox.first, next.ready <= start, case .message = next.message.event {
+            let current = now()
+            if current >= limit {
+                yieldedAt = current
+                break
+            }
+            checkpoint()
+            // A microtask can close a connection and remove pending events.
+            guard let candidate = inbox.first, case .message = candidate.message.event,
+                let reply = inbox.take(before: start)
+            else { break }
+            try dispatch(reply.message)
+        }
+        return true
+    }
+}
+
 /// Crosses WebRTC transport events into a document realm without allowing a
 /// transport task to retain a JavaScript object, context, or page.
 ///
@@ -10,11 +65,6 @@ import WebRTC
 /// in the document inbox and dispatches them from `ScriptBridge.runNextTask`,
 /// which is the sole place that enters the JavaScript realm.
 final class ScriptRTCConnections {
-    private struct Reply: Sendable {
-        let identifier: Int
-        let event: PeerTransport.Event
-    }
-
     final class Artifacts {
         let dataChannelPrototype: JSObject
         let dataChannelEventPrototype: JSObject
@@ -76,7 +126,7 @@ final class ScriptRTCConnections {
         init(_ object: JSObject) { self.object = object }
     }
 
-    private let inbox = DocumentInbox<Reply>()
+    private let queue: ScriptRTCEventQueue
     private let now: @Sendable () -> ContinuousClock.Instant
     private weak var events: EventInterfaces?
     // A wrapper may disappear through ARC without an explicit close or a
@@ -91,13 +141,14 @@ final class ScriptRTCConnections {
 
     init(events: EventInterfaces, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         self.events = events
+        self.queue = ScriptRTCEventQueue(now: now)
         self.now = now
     }
 
-    var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+    var nextDeadline: ContinuousClock.Instant? { queue.nextDeadline }
 
     func observe(_ wake: @escaping @Sendable () -> Void) {
-        inbox.observe(wake)
+        queue.inbox.observe(wake)
     }
 
     func configure(_ artifacts: Artifacts) {
@@ -109,8 +160,8 @@ final class ScriptRTCConnections {
         let identifier = nextIdentifier
         registrations = registrations.filter { $0.value.object != nil }
         registrations[identifier] = Registration(object)
-        connection.attachTransportDelivery(identifier: identifier) { [inbox, now] event in
-            inbox.post(Reply(identifier: identifier, event: event), at: now())
+        connection.attachTransportDelivery(identifier: identifier) { [inbox = queue.inbox, now] event in
+            inbox.post(.init(identifier: identifier, event: event), at: now())
         }
     }
 
@@ -121,25 +172,32 @@ final class ScriptRTCConnections {
 
     func unregister(identifier: Int) {
         registrations[identifier] = nil
-        inbox.removeAll { $0.identifier == identifier }
+        queue.inbox.removeAll { $0.identifier == identifier }
     }
 
     func discard() {
         let objects = registrations.values.compactMap(\.object)
         registrations.removeAll()
-        inbox.removeAll { _ in true }
+        queue.inbox.removeAll { _ in true }
         for object in objects {
             (object.hostState as? ScriptRTCPeerConnection)?.discardTransport()
         }
     }
 
-    func deliver(before deadline: ContinuousClock.Instant?, in context: JSContext) throws -> Bool {
-        guard let reply = inbox.take(before: deadline)?.message else { return false }
+    func deliver(before deadline: ContinuousClock.Instant?, in context: JSContext, checkpoint: () -> Void)
+        throws -> Bool
+    {
+        try queue.deliver(before: deadline, checkpoint: checkpoint) { reply in
+            try dispatch(reply, in: context)
+        }
+    }
+
+    private func dispatch(_ reply: ScriptRTCEventQueue.Reply, in context: JSContext) throws {
         guard let events, let artifacts,
             let object = registrations[reply.identifier]?.object,
             let connection = object.hostState as? ScriptRTCPeerConnection
         else {
-            return true
+            return
         }
         try connection.deliverTransportEvent(
             reply.event,
@@ -148,6 +206,5 @@ final class ScriptRTCConnections {
             events: events,
             artifacts: artifacts
         )
-        return true
     }
 }

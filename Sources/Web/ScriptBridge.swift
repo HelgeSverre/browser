@@ -1183,7 +1183,7 @@ final class ScriptBridge {
         // cannot starve timers or native tasks, and vice versa.
         let replyDue = fetches.nextDeadline.map { $0 <= now } == true
         if !preferDueTask || (!timers.isDue && !replyDue) {
-            if try rtcConnections.deliver(before: next, in: context) {
+            if try rtcConnections.deliver(before: next, in: context, checkpoint: checkpoint) {
                 preferDueTask = true
                 return
             }
