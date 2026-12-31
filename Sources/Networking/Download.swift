@@ -74,8 +74,11 @@ public struct Download: Sendable {
 }
 
 extension HTTPURLResponse {
+    /// A successful response that carries the whole resource, so its body can become a file.
+    var hasWholeBody: Bool { (200..<300).contains(statusCode) && ![204, 205, 206].contains(statusCode) }
+
     var isDownload: Bool {
-        guard (200..<300).contains(statusCode), ![204, 205, 206].contains(statusCode) else { return false }
+        guard hasWholeBody else { return false }
         let disposition = value(forHTTPHeaderField: "Content-Disposition")?
             .prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
         let type = value(forHTTPHeaderField: "Content-Type").flatMap { Response.mediaTypeEssence([$0]) }
@@ -98,6 +101,8 @@ extension HTTPURLResponse {
 struct DownloadWriter: Sendable {
     let folder: URL
     let filename: String
+    /// The user chose this name and agreed to replace a file that has it.
+    let replacesExisting: Bool
     let total: Int64?
     let updates: AsyncStream<Download.State>.Continuation
     private let temporary = ".\(UUID().uuidString).download"
@@ -105,9 +110,15 @@ struct DownloadWriter: Sendable {
     private var bytes: Int64 = 0
     private var failure: Error?
 
-    init(folder: URL, response: HTTPURLResponse, updates: AsyncStream<Download.State>.Continuation) {
+    init(
+        folder: URL,
+        response: HTTPURLResponse,
+        savedAs name: String? = nil,
+        updates: AsyncStream<Download.State>.Continuation
+    ) {
         self.folder = folder
-        filename = response.downloadFilename
+        filename = name ?? response.downloadFilename
+        replacesExisting = name != nil
         self.updates = updates
         let length = response.expectedContentLength
         total = length >= 0 && response.value(forHTTPHeaderField: "Content-Encoding") == nil ? length : nil
@@ -165,6 +176,13 @@ struct DownloadWriter: Sendable {
     }
 
     private func publish() throws -> URL {
+        if replacesExisting {
+            let url = folder.appending(component: filename, directoryHint: .notDirectory)
+            guard rename(stagingURL.path, url.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return url
+        }
         do {
             return try publish(as: filename)
         } catch let error as POSIXError where error.code == .ENAMETOOLONG {

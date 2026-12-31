@@ -26,6 +26,10 @@ video {
     object-fit: contain;
 }
 
+audio:not([controls]) {
+    display: none;
+}
+
 [hidden]:not(embed) {
     display: none;
 }

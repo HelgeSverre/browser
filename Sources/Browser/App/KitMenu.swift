@@ -21,6 +21,8 @@ enum KitMenu {
         static let tabGroup = Name(label: "Tab Group", identifier: "tab-group-menu")
         static let bookmark = Name(label: "Bookmark", identifier: "bookmark-menu")
         static let favorite = Name(label: "Favorite", identifier: "favorite-menu")
+        static let video = Name(label: "Video", identifier: "video-menu")
+        static let audio = Name(label: "Audio", identifier: "audio-menu")
     }
 
     /// The open menu. One shows at a time.
@@ -85,7 +87,7 @@ enum KitMenu {
     // MARK: Reading a menu
 
     /// The kit's items for the visible items of a menu, enabled and checked as AppKit would show
-    /// them. `view` is where the menu opens: an action without a target goes up the responder chain
+    /// them. An item's subtitle is the value shown at its end. `view` is where the menu opens: an action without a target goes up the responder chain
     /// of its window. A custom view at the top becomes the menu header. Item names extend the menu's
     /// identifier with the item's accessibility identifier or its title in lower case with dashes.
     static func elements(of menu: NSMenu, from view: NSView?, identifier: String) -> [MenuElement] {
@@ -115,6 +117,7 @@ enum KitMenu {
                     MenuItem(
                         id: index,
                         title: item.title,
+                        trailing: item.subtitle.flatMap { $0.isEmpty ? nil : $0 },
                         shortcut: shortcut(of: item),
                         isChecked: item.state == .on,
                         isEnabled: isEnabled,

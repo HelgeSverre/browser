@@ -61,6 +61,12 @@ private final class VideoSurface: Sendable {
         }
     }
 
+    /// Whether a decoded picture is ready to show, without converting it to a bitmap.
+    var hasPicture: Bool {
+        poll()
+        return state.withLock { $0.image != nil || $0.frame != nil }
+    }
+
     static let placeholder: CGImage? = {
         let context = CGContext(
             data: nil,
@@ -130,6 +136,11 @@ final class DocumentVideo {
     private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
     private let inbox = DocumentInbox<Message>()
     private var tracks = [ObjectIdentifier: Track]()
+    /// Whether an element has the document's focus. The page supplies it, so the
+    /// bar's own focus ends when focus leaves the element.
+    var controlsFocus: ((Node) -> Bool)?
+    /// Whether the viewer asked for less motion: the bar then neither fades nor turns its ring.
+    var controlsReduceMotion: (() -> Bool)?
     var isEmpty: Bool { tracks.isEmpty }
     private var generation = 0
 
@@ -159,6 +170,25 @@ final class DocumentVideo {
         return image
     }
 
+    /// The surface of a video that shows a decoded picture instead of its poster or nothing.
+    private func pictureSurface(for node: Node) -> VideoSurface? {
+        guard let track = tracks[ObjectIdentifier(node)], let surface = track.surface,
+            track.element.naturalSize.width > 0, track.element.naturalSize.height > 0,
+            !(track.showingPoster && track.element.paused)
+        else { return nil }
+        return surface
+    }
+
+    /// Names what decodes a video's pictures now. A new source has another.
+    func decoderID(for node: Node) -> ObjectIdentifier? {
+        tracks[ObjectIdentifier(node)]?.surface.map(ObjectIdentifier.init)
+    }
+
+    func hasFrame(for node: Node) -> Bool { pictureSurface(for: node)?.hasPicture == true }
+
+    /// The decoded picture a video shows now.
+    func frame(for node: Node) -> CGImage? { pictureSurface(for: node)?.sample().0 }
+
     func observeTasks(_ wake: AsyncStream<Void>.Continuation) -> Bool {
         inbox.observe { wake.yield() }
         return tracks.values.contains {
@@ -171,6 +201,7 @@ final class DocumentVideo {
         for track in tracks.values {
             if let time = track.framePoll { deadline = min(deadline ?? time, time) }
             if let time = track.timeUpdate { deadline = min(deadline ?? time, time) }
+            if let time = track.element.controls.wake { deadline = min(deadline ?? time, time) }
         }
         return deadline
     }
@@ -542,6 +573,14 @@ final class DocumentVideo {
                 in: bridge
             )
             try track.element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
+            return
+        }
+        for track in tracks.values {
+            // The bar's fades, delays and waiting ring change with time alone. The paint
+            // that follows decides when the bar next changes.
+            guard let due = track.element.controls.wake, due <= now else { continue }
+            track.element.controls.wake = nil
+            bridge.needsPaint = true
             return
         }
         for track in tracks.values {

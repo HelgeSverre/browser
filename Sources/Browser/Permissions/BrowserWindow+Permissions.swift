@@ -17,6 +17,32 @@ extension BrowserWindow {
         address.site.onPress = { [weak self] in self?.toggleSiteSettings() }
         address.onChip = { [weak self] in self?.openChip(at: $0) }
         permissionPanel.onClose = { [weak self] in self?.refreshPermissionControls() }
+        permissionPanel.onForgetPicker = { [weak self] in
+            self?.forgetLeftoverPicker()
+            self?.refreshPermissionControls()
+        }
+        leftoverPickerObservation = NotificationCenter.default.addObserver(
+            forName: BrowserDisplayPickerBroker.leftOpenChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.leftoverPickerChanged() }
+        }
+    }
+
+    /// The macOS picker was left open by a request that ended, or the user closed it.
+    func leftoverPickerChanged() {
+        if !isPickerLeftOpen() { permissionPanel.leftoverPickerClosed() }
+        refreshPermissionControls()
+    }
+
+    private func chips(for tab: BrowserTab) -> [PermissionCopy.Chip] {
+        PermissionCopy.chips(
+            for: tab.permissions,
+            site: tab.site,
+            shared: tab.sharedSurfaces,
+            pickerLeftOpen: isPickerLeftOpen()
+        )
     }
 
     @objc func showSiteSettings(_ sender: Any?) {
@@ -33,7 +59,7 @@ extension BrowserWindow {
 
     private func openChip(at index: Int) {
         guard let tab = shown, !permissionPanel.wasClosed(by: NSApp.currentEvent) else { return }
-        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site, shared: tab.sharedSurfaces)
+        let chips = self.chips(for: tab)
         guard chips.indices.contains(index) else {
             let shown = serverChips(for: tab)
             if shown.indices.contains(index - chips.count) { open(shown[index - chips.count], of: tab) }
@@ -41,6 +67,7 @@ extension BrowserWindow {
         }
         switch chips[index].target {
         case .site: permissionPanel.showSite(of: tab, under: address)
+        case .leftoverPicker: permissionPanel.showLeftoverPicker(of: tab, under: address)
         case .request(let id):
             guard let request = tab.permissions.pending.first(where: { $0.id == id }) else { return }
             permissionPanel.show(request, of: tab, under: address)
@@ -67,14 +94,14 @@ extension BrowserWindow {
         }
         address.showsSite = tab.site != nil
         address.leadingIcon = tab.folder?.chromeIcon ?? .search
-        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site, shared: tab.sharedSurfaces)
+        let chips = self.chips(for: tab)
         address.setChips(
             chips.map { ($0.icons, $0.title, $0.tone) }
                 + serverChips(for: tab).map { ([$0.icon], $0.title, .quiet) }
         )
         for (chip, view) in zip(chips, address.chips) {
             switch (chip.target, permissionPanel.subject) {
-            case (.site, .site): view.isOn = true
+            case (.site, .site), (.leftoverPicker, .leftoverPicker): view.isOn = true
             case (.request(let id), .request(let shown)): view.isOn = id == shown
             default: view.isOn = false
             }

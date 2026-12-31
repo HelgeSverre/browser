@@ -278,7 +278,7 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)
             let promise = try context.makePromise()
-            guard owner === document, let element = pictureInPictureElement else {
+            guard owner === document, try leavePictureInPicture() else {
                 try context.reject(
                     promise,
                     because: JSHostException(
@@ -287,12 +287,6 @@ extension ScriptBridge {
                     )
                 )
                 return promise.value
-            }
-            let windowObj = pipWindowObject
-            pictureInPictureElement = nil
-            pipWindowObject = nil
-            if let windowObj, case .object(let targetObj) = wrap(element) {
-                try dispatchPiPEvent("leavepictureinpicture", windowObject: windowObj, on: targetObj)
             }
             try context.resolve(promise, with: .undefined)
             return promise.value
@@ -366,7 +360,7 @@ extension ScriptBridge {
                     switch name {
                     case "paused": return .boolean(element.paused)
                     case "ended": return .boolean(element.ended)
-                    default: return .boolean(false)
+                    default: return .boolean(element.seeking)
                     }
                 }
                 switch name {
@@ -393,8 +387,8 @@ extension ScriptBridge {
         }
         prototype.getter("duration") { [weak self] receiver in
             guard let self else { return .undefined }
-            let duration = try timelineElement(receiver).map(\.duration) ?? Double.nan
-            return .number(duration)
+            if let element = try timelineElement(receiver) { return .number(element.duration) }
+            return .number(audio.element(for: try mediaNode(receiver)).duration)
         }
         prototype.getter("error") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -418,7 +412,14 @@ extension ScriptBridge {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
                 guard let element = try timelineElement(receiver) else {
-                    return makeTimeRanges([])
+                    let element = audio.element(for: try mediaNode(receiver))
+                    switch name {
+                    case "buffered": return makeTimeRanges(element.buffered)
+                    case "seekable": return makeTimeRanges(element.seekable)
+                    default:
+                        let time = element.currentTime
+                        return makeTimeRanges(time > 0 ? [0...time] : [])
+                    }
                 }
                 let ranges: [ClosedRange<Double>]
                 switch name {
@@ -501,7 +502,7 @@ extension ScriptBridge {
                 } else {
                     let element = audio.element(for: try mediaNode(receiver))
                     element.muted = value.isTruthy
-                    audio.applyMute(to: element)
+                    audio.applyVolume(element, in: self)
                 }
             }
         )
@@ -528,7 +529,12 @@ extension ScriptBridge {
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
                     guard let element = try timelineElement(receiver) else {
-                        return .number(1)
+                        let element = audio.element(for: try mediaNode(receiver))
+                        switch name {
+                        case "volume": return .number(element.volume)
+                        case "playbackRate": return .number(element.playbackRate)
+                        default: return .number(1)
+                        }
                     }
                     switch name {
                     case "volume": return .number(element.volume)
@@ -543,14 +549,27 @@ extension ScriptBridge {
                         throw JSError.type("Expected a finite media rate or volume")
                     }
                     guard let element = try timelineElement(receiver) else {
-                        if name == "volume", !(0...1).contains(number) {
-                            throw JSHostException("IndexSizeError", "Volume must be between zero and one")
-                        }
-                        if name == "playbackRate", number < 0 {
-                            throw JSHostException(
-                                "NotSupportedError",
-                                "Negative playback rates are unavailable"
-                            )
+                        let element = audio.element(for: try mediaNode(receiver))
+                        switch name {
+                        case "volume":
+                            guard (0...1).contains(number) else {
+                                throw JSHostException(
+                                    "IndexSizeError",
+                                    "Volume must be between zero and one"
+                                )
+                            }
+                            element.volume = number
+                            audio.applyVolume(element, in: self)
+                        case "playbackRate":
+                            guard number >= 0 else {
+                                throw JSHostException(
+                                    "NotSupportedError",
+                                    "Negative playback rates are unavailable"
+                                )
+                            }
+                            element.playbackRate = number
+                            audio.applyRate(element, in: self)
+                        default: break
                         }
                         return
                     }
@@ -595,11 +614,10 @@ extension ScriptBridge {
             "currentTime",
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                let currentTime =
-                    try timelineElement(receiver).flatMap {
-                        mediaPresentation.currentTime(for: $0.node) ?? $0.currentTime
-                    } ?? 0
-                return .number(currentTime)
+                guard let element = try timelineElement(receiver) else {
+                    return .number(audio.element(for: try mediaNode(receiver)).currentTime)
+                }
+                return .number(mediaPresentation.currentTime(for: element.node) ?? element.currentTime)
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
@@ -607,6 +625,8 @@ extension ScriptBridge {
                 guard time.isFinite else { throw JSError.type("Expected a finite media time") }
                 if let element = try timelineElement(receiver) {
                     try video.seek(element, to: time, in: self)
+                } else {
+                    try audio.seek(audio.element(for: try mediaNode(receiver)), to: time, in: self)
                 }
             }
         )
@@ -642,6 +662,8 @@ extension ScriptBridge {
             guard time.isFinite else { throw JSError.type("Expected a finite media time") }
             if let element = try timelineElement(receiver) {
                 try video.seek(element, to: time, in: self)
+            } else {
+                try audio.seek(audio.element(for: try mediaNode(receiver)), to: time, in: self)
             }
             return .undefined
         }
@@ -736,41 +758,79 @@ extension ScriptBridge {
         prototype.method("requestPictureInPicture", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
-            let element = video.element(for: node)
             let promise = try context.makePromise()
-            if node["disablepictureinpicture"] != nil {
-                try context.reject(
-                    promise,
-                    because: JSHostException(
-                        "InvalidStateError",
-                        "Picture-in-picture is disabled on this element"
-                    )
-                )
-                return promise.value
+            do {
+                try context.resolve(promise, with: .object(try enterPictureInPicture(node)))
+            } catch let error as JSHostException {
+                try context.reject(promise, because: error)
             }
-            guard element.readyState > 0 else {
-                try context.reject(
-                    promise,
-                    because: JSHostException("InvalidStateError", "Video metadata is not loaded")
-                )
-                return promise.value
-            }
-            if let previous = pictureInPictureElement, previous !== node, let prevWin = pipWindowObject,
-                case .object(let prevObj) = wrap(previous)
-            {
-                try dispatchPiPEvent("leavepictureinpicture", windowObject: prevWin, on: prevObj)
-            }
-            let width = element.naturalSize.width > 0 ? element.naturalSize.width : 300
-            let height = element.naturalSize.height > 0 ? element.naturalSize.height : 150
-            let winObj = context.makeHostObject(prototype: pipInterfaces.window)
-            winObj.hostState = ScriptPictureInPictureWindow(width: width, height: height, events: events)
-            pictureInPictureElement = node
-            pipWindowObject = winObj
-            if case .object(let targetObj) = wrap(node) {
-                try dispatchPiPEvent("enterpictureinpicture", windowObject: winObj, on: targetObj)
-            }
-            try context.resolve(promise, with: .object(winObj))
             return promise.value
         }
+    }
+
+    /// Whether a request to show a video in picture in picture would be granted now.
+    func canEnterPictureInPicture(_ node: Node) -> Bool {
+        !isClosed && node["disablepictureinpicture"] == nil && video.element(for: node).readyState > 0
+    }
+
+    /// Makes a video the document's picture-in-picture element, for script and for the host's
+    /// menu alike. The page reports the change to the host, which shows the picture.
+    @discardableResult
+    func enterPictureInPicture(_ node: Node) throws -> JSObject {
+        let element = video.element(for: node)
+        if node["disablepictureinpicture"] != nil {
+            throw JSHostException("InvalidStateError", "Picture-in-picture is disabled on this element")
+        }
+        guard element.readyState > 0 else {
+            throw JSHostException("InvalidStateError", "Video metadata is not loaded")
+        }
+        if pictureInPictureElement === node, let pipWindowObject { return pipWindowObject }
+        if let previous = pictureInPictureElement, previous !== node, let prevWin = pipWindowObject,
+            case .object(let prevObj) = wrap(previous)
+        {
+            try dispatchPiPEvent("leavepictureinpicture", windowObject: prevWin, on: prevObj)
+        }
+        // The window opens at this size, and reports the sizes the user gives it afterwards.
+        let size = PictureInPictureSource.initialWindowSize(for: element.naturalSize)
+        let winObj = context.makeHostObject(prototype: pipInterfaces.window)
+        winObj.hostState = ScriptPictureInPictureWindow(
+            width: size.width,
+            height: size.height,
+            events: events
+        )
+        pictureInPictureElement = node
+        pipWindowObject = winObj
+        if case .object(let targetObj) = wrap(node) {
+            try dispatchPiPEvent("enterpictureinpicture", windowObject: winObj, on: targetObj)
+        }
+        return winObj
+    }
+
+    /// The host's window has a new content size. Picture-in-Picture §4.3: the window object
+    /// reports it and fires `resize`.
+    func resizePictureInPictureWindow(width: Double, height: Double) throws {
+        guard let state = pipWindowObject?.hostState as? ScriptPictureInPictureWindow,
+            width.isFinite, height.isFinite, width > 0, height > 0,
+            state.width != width || state.height != height
+        else { return }
+        state.width = width
+        state.height = height
+        _ = try state.target.dispatchEvent(DOMEvent(type: "resize"))
+    }
+
+    /// Ends picture in picture, for script and for the host alike. False when no element was in it.
+    @discardableResult
+    func leavePictureInPicture() throws -> Bool {
+        guard let element = pictureInPictureElement else {
+            pipWindowObject = nil
+            return false
+        }
+        let windowObj = pipWindowObject
+        pictureInPictureElement = nil
+        pipWindowObject = nil
+        if let windowObj, case .object(let targetObj) = wrap(element) {
+            try dispatchPiPEvent("leavepictureinpicture", windowObject: windowObj, on: targetObj)
+        }
+        return true
     }
 }

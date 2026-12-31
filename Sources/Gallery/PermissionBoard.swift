@@ -228,6 +228,13 @@ extension Board {
         choose.factsTitle = "Sound"
         choose.facts = sound(microphone: nil)
 
+        // The page asked for the computer's sound: one checkbox, off until the user turns it on.
+        var chooseSound = choose
+        chooseSound.remember = (
+            "Also share computer audio",
+            "The site hears what this Mac plays, your call included, until you stop sharing."
+        )
+
         var denied = Model(icon: .screenOff, tone: .quiet, title: "Browser can’t share your screen")
         denied.details = [
             "macOS has screen recording turned off for Browser. example.org keeps waiting until you try "
@@ -248,7 +255,8 @@ extension Board {
         screen.factsTitle = "Sound"
         screen.facts = sound(microphone: nil)
         screen.middleActions = [
-            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing")
+            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing"),
+            Model.Action(title: "Share Something Else", kind: .secondary, identifier: "change-share"),
         ]
 
         // Sharing during a call, with a device name too long for its row.
@@ -266,6 +274,7 @@ extension Board {
         call.facts = sound(microphone: "Conference room ceiling microphone array, left channel")
         call.middleActions = [
             Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing"),
+            Model.Action(title: "Share Something Else", kind: .secondary, identifier: "change-share"),
             Model.Action(title: "Stop Microphone", kind: .secondary, identifier: "stop"),
         ]
 
@@ -308,7 +317,8 @@ extension Board {
         return [
             Scene(name: "ask-media", model: media), Scene(name: "ask-location", model: location),
             Scene(name: "system", model: system), Scene(name: "in-use", model: inUse),
-            Scene(name: "share-choose", model: choose), Scene(name: "share-denied", model: denied),
+            Scene(name: "share-choose", model: choose), Scene(name: "share-audio", model: chooseSound),
+            Scene(name: "share-denied", model: denied),
             Scene(name: "screen", model: screen), Scene(name: "share-call", model: call),
             Scene(name: "blocked", model: blocked),
             Scene(name: "quiet", model: notifications), Scene(name: "output", model: output),

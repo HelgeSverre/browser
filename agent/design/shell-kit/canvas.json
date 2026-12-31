@@ -589,9 +589,19 @@
       "h": 800,
       "page": "permissions",
       "radius": 10,
-      "title": "Later: computer audio as a choice",
+      "title": "A page asks for computer audio · checkbox off",
       "w": 1280,
       "x": 5440,
+      "y": 4100
+    },
+    "PermissionShareLeftover.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "page": "permissions",
+      "radius": 10,
+      "title": "Picker left open after a reload",
+      "w": 1280,
+      "x": 6800,
       "y": 4100
     },
     "Media.dc.html": {
@@ -869,7 +879,7 @@
     },
     "t-perm-share": {
       "kind": "title1",
-      "maxW": 6720,
+      "maxW": 8080,
       "page": "permissions",
       "text": "Sharing a window or screen: before, refused, during a call",
       "w": 240,
@@ -955,6 +965,7 @@
     "PermissionShareDenied.dc.html",
     "PermissionShareCall.dc.html",
     "PermissionShareAudio.dc.html",
+    "PermissionShareLeftover.dc.html",
     "Split.dc.html",
     "SplitLight.dc.html",
     "SplitSecond.dc.html",

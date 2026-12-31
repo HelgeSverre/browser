@@ -7,26 +7,50 @@ import JavaScript
 public protocol ScriptDisplayCaptureProvider: AnyObject, Sendable {
     func requestDisplayCapture(
         site: String,
+        options: ScriptDisplayCaptureOptions,
         completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
     )
 }
 
-/// The shell returns one selected visual surface. System audio is optional in
-/// the Screen Capture specification, so the first implementation is video-only.
+/// What a page asked of a display capture beyond the picture. The shell decides, with the person,
+/// whether sound goes along: the Screen Capture specification makes audio optional.
+public struct ScriptDisplayCaptureOptions: Sendable, Equatable {
+    /// The page asked for the sound the computer plays.
+    public var audio: Bool
+    /// The page asked to leave what this browser plays out of that sound.
+    public var excludesOwnAudio: Bool
+
+    public init(audio: Bool = false, excludesOwnAudio: Bool = false) {
+        self.audio = audio
+        self.excludesOwnAudio = excludesOwnAudio
+    }
+}
+
+/// The shell returns one selected visual surface and, when the page asked for it and the person
+/// agreed, the sound the computer plays.
 public final class ScriptDisplayCaptureResult: @unchecked Sendable {
     public let label: String
     public let source: any ScriptMediaCaptureSource
+    public let audio: (any ScriptMediaCaptureSource)?
     // Only the document executor adopts the source. If the document closes
     // while the picker reply is in flight, nobody else owns a track to stop it.
     fileprivate var adopted = false
 
-    public init(label: String, source: any ScriptMediaCaptureSource) {
+    public init(
+        label: String,
+        source: any ScriptMediaCaptureSource,
+        audio: (any ScriptMediaCaptureSource)? = nil
+    ) {
         self.label = label
         self.source = source
+        self.audio = audio
     }
 
     deinit {
-        if !adopted { source.stop() }
+        if !adopted {
+            source.stop()
+            audio?.stop()
+        }
     }
 }
 
@@ -61,7 +85,7 @@ enum ScriptDisplayCapture {
                             "Display capture requires transient user activation"
                         )
                     }
-                    _ = try DisplayOptions(arguments.first ?? .undefined, in: context)
+                    let options = try DisplayOptions(arguments.first ?? .undefined, in: context)
                     guard
                         bridge.windowDocument.window.active === bridge.windowDocument,
                         !bridge.documentHidden
@@ -92,12 +116,13 @@ enum ScriptDisplayCapture {
                         do {
                             switch result {
                             case .success(let capture):
-                                let stream = try ScriptMedia.makeLocalStream(
-                                    kind: .video,
-                                    source: capture.source,
-                                    in: bridge,
-                                    label: capture.label
-                                )
+                                var tracks: [ScriptMedia.LocalTrack] = [
+                                    (.video, capture.source, capture.label)
+                                ]
+                                if let audio = capture.audio {
+                                    tracks.append((.audio, audio, "System Audio"))
+                                }
+                                let stream = try ScriptMedia.makeLocalStream(tracks: tracks, in: bridge)
                                 capture.adopted = true
                                 try context.resolve(promise, with: .object(stream))
                             case .failure(let error):
@@ -110,7 +135,8 @@ enum ScriptDisplayCapture {
                             try? context.reject(promise, because: error)
                         }
                     }
-                    provider.requestDisplayCapture(site: bridge.windowDocument.site) {
+                    provider.requestDisplayCapture(site: bridge.windowDocument.site, options: options.capture)
+                    {
                         result in
                         queue.reply(result, for: request, at: now())
                     }
@@ -138,6 +164,8 @@ enum ScriptDisplayCapture {
     }
 
     private struct DisplayOptions {
+        var capture = ScriptDisplayCaptureOptions()
+
         init(_ value: JSValue, in context: JSContext) throws {
             switch value {
             case .undefined, .null:
@@ -211,6 +239,26 @@ enum ScriptDisplayCapture {
                 applicableProperties: ["restrictOwnAudio", "suppressLocalAudioPlayback"],
                 in: context
             )
+            // Audio is asked for with true or a constraint set, unless the page excludes the
+            // computer's sound by name.
+            let systemAudio = try context.property("systemAudio", of: value)
+            let excluded: Bool
+            if case .undefined = systemAudio {
+                excluded = false
+            } else {
+                excluded = try context.string(systemAudio) == "exclude"
+            }
+            switch audio {
+            case .boolean(true):
+                capture.audio = !excluded
+            case .object:
+                capture.audio = !excluded
+                if case .boolean(true) = try context.property("restrictOwnAudio", of: audio) {
+                    capture.excludesOwnAudio = true
+                }
+            default:
+                break
+            }
         }
 
         private static func validateEnum(

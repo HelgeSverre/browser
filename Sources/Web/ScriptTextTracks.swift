@@ -492,9 +492,9 @@ final class ScriptTextTrack: ScriptEventTarget {
         return true
     }
 
-    var isShowingCaptions: Bool {
-        mode == "showing" && (kind == "subtitles" || kind == "captions")
-    }
+    var carriesCaptions: Bool { kind == "subtitles" || kind == "captions" }
+
+    var isShowingCaptions: Bool { mode == "showing" && carriesCaptions }
 }
 
 /// Host state for `TextTrackList`.
@@ -950,19 +950,7 @@ final class ScriptTextTracks {
                 set: { [weak self, weak bridge] receiver, value in
                     guard let self, let bridge else { return }
                     let track = try Self.requireTrack(receiver)
-                    let next = try bridge.context.string(value)
-                    guard ScriptTextTrack.validModes.contains(next), track.mode != next else { return }
-                    track.mode = next
-                    if next == "disabled" {
-                        for cue in track.activeCueStates { cue.isActive = false }
-                        track.activeCueStates.removeAll()
-                    } else {
-                        try self.refreshTrackIfAttached(track, in: bridge)
-                    }
-                    if let listObj = track.list?.object {
-                        try bridge.events.dispatch(DOMEvent(type: "change"), on: listObj)
-                    }
-                    bridge.needsPaint = true
+                    try self.setMode(try bridge.context.string(value), of: track, in: bridge)
                 }
             )
             interface.getter("cues") { [weak self, weak context] receiver in
@@ -1281,6 +1269,39 @@ final class ScriptTextTracks {
             if changed && track.isShowingCaptions { captionChanged = true }
         }
         if captionChanged { bridge.needsPaint = true }
+    }
+
+    /// Changes a track's mode as the script setter does, for script and for native controls.
+    func setMode(_ next: String, of track: ScriptTextTrack, in bridge: ScriptBridge) throws {
+        guard ScriptTextTrack.validModes.contains(next), track.mode != next else { return }
+        track.mode = next
+        if next == "disabled" {
+            for cue in track.activeCueStates { cue.isActive = false }
+            track.activeCueStates.removeAll()
+        } else {
+            try refreshTrackIfAttached(track, in: bridge)
+        }
+        if let listObj = track.list?.object {
+            try bridge.events.dispatch(DOMEvent(type: "change"), on: listObj)
+        }
+        bridge.needsPaint = true
+    }
+
+    /// Whether a media element has subtitle or caption tracks, and whether one is showing.
+    func captionTracks(for mediaNode: Node) -> (available: Bool, showing: Bool) {
+        let tracks = trackLists[ObjectIdentifier(mediaNode)]?.tracks.filter(\.carriesCaptions) ?? []
+        return (!tracks.isEmpty, tracks.contains(where: \.isShowingCaptions))
+    }
+
+    /// The native captions button: hides the showing tracks, or shows the first one.
+    func toggleCaptions(for mediaNode: Node, in bridge: ScriptBridge) throws {
+        let tracks = trackLists[ObjectIdentifier(mediaNode)]?.tracks.filter(\.carriesCaptions) ?? []
+        let showing = tracks.filter(\.isShowingCaptions)
+        if showing.isEmpty {
+            if let first = tracks.first { try setMode("showing", of: first, in: bridge) }
+        } else {
+            for track in showing { try setMode("disabled", of: track, in: bridge) }
+        }
     }
 
     func activeCaptionLines(for mediaNode: Node) -> [String] {

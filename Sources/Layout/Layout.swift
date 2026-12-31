@@ -253,8 +253,10 @@ final class Box {
     }
     var isReplaced: Bool {
         image != nil || generatedGradient != nil || canvasSize != nil || autoSizes || node.tag == "svg"
-            || node.tag == "video" || embedsDocument || reservesImage
+            || node.tag == "video" || hasAudioControls || embedsDocument || reservesImage
     }
+    /// An audio element is a box only for its control bar.
+    var hasAudioControls: Bool { node.namespace == .html && node.tag == "audio" && node["controls"] != nil }
     /// Whether an `img` element has a size to keep free for its image. Generated content takes the
     /// place of an image that is missing.
     var reservesImage: Bool { hasImageSize && children.isEmpty && image == nil }
@@ -270,6 +272,7 @@ final class Box {
         // A video is replaced even before metadata and its first frame arrive.
         // Its fallback object size reserves a stable surface for the player.
         if node.tag == "video", image == nil { return (CGSize(width: 300, height: 150), nil) }
+        if hasAudioControls { return (CGSize(width: 300, height: VideoControlsGeometry.barHeight), nil) }
         if generatedGradient != nil { return (CGSize(width: 300, height: 150), nil) }
         if node.tag == "svg" {
             let natural = SVGNaturalSize(node, lengths: lengths)

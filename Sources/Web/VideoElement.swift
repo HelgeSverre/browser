@@ -32,6 +32,8 @@ final class VideoElement {
     var corruptedVideoFrames: UInt64 = 0
     var pendingSeek: Double?
     var player: (any VideoPlayback)?
+    /// Pointer and keyboard state of the native control bar.
+    var controls = VideoControlsInteraction()
 
     init(_ node: Node) {
         self.node = node

@@ -51,9 +51,10 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
 
     func requestDisplayCapture(
         site: String,
+        options: ScriptDisplayCaptureOptions,
         completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
     ) {
-        display.requestDisplayCapture(site: site, completion: completion)
+        display.requestDisplayCapture(site: site, options: options, completion: completion)
     }
 
     func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
@@ -186,6 +187,12 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
 
     /// The windows and screens being shared.
     var sharedSurfaces: [SharedSurface] { display.shared }
+
+    /// Whether the user can swap what is shared from the site panel.
+    var canChangeShared: Bool { display.canChangeShared }
+
+    /// Opens the macOS picker for the surface being shared.
+    @MainActor func changeShared() { display.changeShared() }
 
     /// The sound that goes to and from the page of `site`: the microphone it records, and the outputs
     /// the user chose for it.

@@ -7,6 +7,8 @@ enum PermissionCopy {
         enum Target: Equatable {
             case request(TabPermissions.Request.ID)
             case site
+            /// The macOS picker that an ended request left open.
+            case leftoverPicker
         }
 
         let target: Target
@@ -94,7 +96,14 @@ enum PermissionCopy {
     ) -> PermissionPromptModel {
         let site = name(of: request.origin)
         let capabilities = request.capabilities
-        if case .surface(let stage) = request.kind { return sharing(stage, site: site, sound: sound) }
+        if case .surface(let stage) = request.kind {
+            return sharing(
+                stage,
+                site: site,
+                sound: sound,
+                audio: request.offersAudio ? request.sharesAudio : nil
+            )
+        }
         guard withheld.isEmpty else {
             var model = PermissionPromptModel(
                 icon: icon(for: withheld[0], off: true),
@@ -165,7 +174,8 @@ enum PermissionCopy {
     static func sharing(
         _ stage: TabPermissions.Request.SurfaceStage,
         site: String,
-        sound: Sound
+        sound: Sound,
+        audio: Bool? = nil
     ) -> PermissionPromptModel {
         var model: PermissionPromptModel
         switch stage {
@@ -176,7 +186,20 @@ enum PermissionCopy {
                     + "The site sees only what you pick, until you stop sharing."
             ]
             model.factsTitle = soundTitle
-            model.facts = facts(for: sound)
+            model.facts = facts(for: sound, sharesComputerAudio: audio == true)
+            // The page asked for the computer's sound. It goes along only when the user turns it on,
+            // for this request alone; the choice is read when the picker closes.
+            if let audio {
+                model.remember = (
+                    title: "Also share computer audio",
+                    detail: "The site hears what this Mac plays, your call included, until you stop sharing."
+                )
+                model.isRemembering = audio
+                // Nothing is shared yet, so the row says what the next pick brings.
+                if audio, let last = model.facts.indices.last {
+                    model.facts[last].value = "Goes along with what you pick"
+                }
+            }
         case .withheld:
             model = PermissionPromptModel(
                 icon: .screenOff,
@@ -199,11 +222,28 @@ enum PermissionCopy {
         return model
     }
 
+    /// What to do about a macOS picker left open by a request that ended, as on a reload. The
+    /// browser cannot close it, and until it is closed a click on a window picks that window.
+    static func leftoverPicker() -> PermissionPromptModel {
+        var model = PermissionPromptModel(
+            icon: .screen,
+            tone: .quiet,
+            title: "The macOS picker is still open"
+        )
+        model.details = [
+            "The page that asked to share is gone, so nothing you pick there is shared.",
+            "To close it, press Cancel in the picker bar at the top of the screen. "
+                + "If the picker is already gone, dismiss this.",
+        ]
+        model.actions = [.init(title: "Dismiss", kind: .secondary, identifier: "forget-picker")]
+        return model
+    }
+
     static let soundTitle = "Sound"
 
     /// Which sound goes along with sharing: the microphone and the speaker stay as the page set them
     /// up, and what the computer plays is never part of a shared window or screen.
-    static func facts(for sound: Sound) -> [PermissionPromptModel.Fact] {
+    static func facts(for sound: Sound, sharesComputerAudio: Bool = false) -> [PermissionPromptModel.Fact] {
         [
             .init(
                 icon: sound.microphone == nil ? .microphoneOff : .microphone,
@@ -217,7 +257,12 @@ enum PermissionCopy {
                 value: sound.outputs.isEmpty ? "System default" : sound.outputs.joined(separator: ", "),
                 identifier: "sound.speaker"
             ),
-            .init(icon: .muted, label: "Computer audio", value: "Not shared", identifier: "sound.computer"),
+            .init(
+                icon: sharesComputerAudio ? .audio : .muted,
+                label: "Computer audio",
+                value: sharesComputerAudio ? "Shared" : "Not shared",
+                identifier: "sound.computer"
+            ),
         ]
     }
 
@@ -235,12 +280,14 @@ enum PermissionCopy {
     /// What is shared, after "Sharing".
     private static func shared(_ surfaces: [SharedSurface]) -> String {
         guard surfaces.count == 1 else { return "" }
-        return switch surfaces[0].kind {
-        case .window: " a window"
-        case .screen: " a screen"
-        case .application: " an app"
-        case .unknown: ""
-        }
+        let what =
+            switch surfaces[0].kind {
+            case .window: " a window"
+            case .screen: " a screen"
+            case .application: " an app"
+            case .unknown: ""
+            }
+        return what + (surfaces[0].sound ? " with sound" : "")
     }
 
     private static func source(_ surface: SharedSurface) -> PermissionPromptModel.Source {
@@ -280,6 +327,7 @@ enum PermissionCopy {
         live: [SiteCapability],
         refused: [SiteCapability],
         shared: [SharedSurface] = [],
+        canChangeShared: Bool = false,
         sound: Sound = Sound(),
         rows: [Row]
     ) -> PermissionPromptModel {
@@ -307,10 +355,15 @@ enum PermissionCopy {
             ]
             model.sources = shared.isEmpty ? [source(SharedSurface(kind: .unknown))] : shared.map(source)
             model.factsTitle = soundTitle
-            model.facts = facts(for: sound)
+            model.facts = facts(for: sound, sharesComputerAudio: shared.contains { $0.sound })
             model.middleActions = [
                 .init(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing")
             ]
+            if canChangeShared {
+                model.middleActions.append(
+                    .init(title: "Share Something Else", kind: .secondary, identifier: "change-share")
+                )
+            }
             if !inputs.isEmpty { model.middleActions.append(stopInputs) }
         } else if !inputs.isEmpty {
             model = PermissionPromptModel(
@@ -349,9 +402,21 @@ enum PermissionCopy {
     @MainActor static func chips(
         for permissions: TabPermissions,
         site: String?,
-        shared: [SharedSurface] = []
+        shared: [SharedSurface] = [],
+        pickerLeftOpen: Bool = false
     ) -> [Chip] {
         var chips: [Chip] = []
+        // The picker belongs to no tab any more, so every tab says that it is still open.
+        if pickerLeftOpen {
+            chips.append(
+                Chip(
+                    target: .leftoverPicker,
+                    icons: [.screen],
+                    title: "macOS picker still open",
+                    tone: .quiet
+                )
+            )
+        }
         let live = permissions.live.map(\.capability)
         let inputs = live.filter { $0 == .camera || $0 == .microphone }
         if !inputs.isEmpty {

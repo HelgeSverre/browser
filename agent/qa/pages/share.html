@@ -12,6 +12,7 @@
 <p>
   <button id="join">Join with microphone</button>
   <button id="share">Share a window or screen</button>
+  <button id="share-sound">Share with computer audio</button>
   <button id="unshare">Stop sharing</button>
   <button id="leave">Leave</button>
 </p>
@@ -48,14 +49,18 @@
     await negotiate();
     return 'joined';
   });
-  on('share', async () => {
-    shared = await navigator.mediaDevices.getDisplayMedia({ video: true });
+  const share = (audio) => async () => {
+    shared = await navigator.mediaDevices.getDisplayMedia({ video: true, audio });
     const [track] = shared.getVideoTracks();
     track.addEventListener('ended', () => log('share: ended'));
+    shared.getAudioTracks().forEach((sound) => sound.addEventListener('ended', () => log('sound: ended')));
     sender = near.addTrack(track, shared);
+    shared.getAudioTracks().forEach((sound) => near.addTrack(sound, shared));
     await negotiate();
     return 'sharing ' + shared.getAudioTracks().length + ' audio tracks';
-  });
+  };
+  on('share', share(false));
+  on('share-sound', share(true));
   on('unshare', async () => {
     shared?.getTracks().forEach((track) => track.stop());
     if (sender) near.removeTrack(sender);

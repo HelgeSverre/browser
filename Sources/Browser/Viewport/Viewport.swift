@@ -50,6 +50,19 @@ final class Viewport: NSView, NSMenuItemValidation {
     var downloadFolder: () -> URL? = { nil }
     var onDownload: (Page.FrameDownload) -> Void = { $0.transfer.cancel() }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
+    /// What the commands of a media element's context menu use outside the document.
+    var mediaMenuHooks = MediaMenu.Hooks()
+    /// The menu last opened for a media element. It is the target of the menu's items.
+    private(set) var mediaMenu: MediaMenu?
+    /// Where the last press that asks for a context menu landed.
+    private var contextMenuPoint: CGPoint?
+    /// Makes what shows a picture-in-picture video, with what to do when the user acts on it.
+    var makePictureInPicture: (PictureInPictureActions) -> any PictureInPicturePresenting = {
+        PictureInPicturePanel(actions: $0)
+    }
+    /// The video shown apart from the page, and what shows it.
+    private(set) var pictureInPicture:
+        (source: PictureInPictureSource, presenter: any PictureInPicturePresenting)?
     var onFullscreenChange: (Bool) -> Void = { _ in }
     var changingFullscreen = false {
         didSet {
@@ -318,6 +331,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         if pointer != nil, window?.isKeyWindow == true { NSCursor.arrow.set() }
         pointer = nil
         retargetedPointer = false
+        // The document that owned the picture is gone.
+        closePictureInPicture(tellingDocument: false)
     }
 
     func startPage() {
@@ -487,6 +502,10 @@ final class Viewport: NSView, NSMenuItemValidation {
                         writeSelectionToPasteboard(text)
                     }
                     apply(update, documentID: input?.documentID)
+                    if let target = update.contextMenu { openContextMenu(for: target) }
+                    if case .media(.captureFrame, _) = input?.action {
+                        mediaMenu?.finishFrame(update.mediaFrame)
+                    }
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let token = event?.textUpdate, token == pendingText?.id {
                         await drawing?.value
@@ -569,7 +588,61 @@ final class Viewport: NSView, NSMenuItemValidation {
             revision &+= 1
             requestFrame()
         }
+        if let change = update.pictureInPicture { apply(change) }
         onDocumentUpdate(update)
+    }
+
+    /// Shows the picture-in-picture element a document reported, or closes the picture of one that
+    /// has none any more. One picture shows at a time.
+    func apply(_ change: PictureInPictureChange) {
+        switch change {
+        case .entered(let source):
+            if let shown = pictureInPicture {
+                if shown.source.documentID == source.documentID, shown.source.nodeID == source.nodeID {
+                    // The same element with a new source of pictures.
+                    shown.presenter.show(source)
+                    pictureInPicture = (source, shown.presenter)
+                    return
+                }
+                closePictureInPicture(tellingDocument: shown.source.documentID != source.documentID)
+            }
+            let presenter = makePictureInPicture(
+                PictureInPictureActions(
+                    closed: { [weak self] in self?.closePictureInPicture(tellingDocument: true) },
+                    togglePlayback: { [weak self] in self?.sendToPictureInPicture(.togglePlayback) },
+                    resized: { [weak self] size in
+                        self?.sendToPictureInPicture(
+                            .resizePictureInPicture(width: size.width, height: size.height)
+                        )
+                    }
+                )
+            )
+            pictureInPicture = (source, presenter)
+            presenter.show(source)
+        case .left(let documentID):
+            guard pictureInPicture?.source.documentID == documentID else { return }
+            closePictureInPicture(tellingDocument: false)
+        }
+    }
+
+    /// Sends a command from the picture to the element it shows, as the element's menu does.
+    private func sendToPictureInPicture(_ command: MediaCommand) {
+        guard let source = pictureInPicture?.source else { return }
+        enqueue(.media(command, target: source.nodeID), documentID: source.documentID)
+    }
+
+    /// Closes the picture. The document is told when it does not know: the user closed the picture,
+    /// or another document's video took its place.
+    private func closePictureInPicture(tellingDocument: Bool) {
+        guard let shown = pictureInPicture else { return }
+        pictureInPicture = nil
+        shown.presenter.close()
+        if tellingDocument {
+            enqueue(
+                .media(.setPictureInPicture(false), target: shown.source.nodeID),
+                documentID: shown.source.documentID
+            )
+        }
     }
 
     /// Run code from the console in the document `console` belongs to. What it changes is shown
@@ -1063,6 +1136,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if event.isControlClick { contextMenuPoint = convert(event.locationInWindow, from: nil) }
         track(event, phase: .down)
     }
 
@@ -1070,7 +1144,45 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        contextMenuPoint = convert(event.locationInWindow, from: nil)
         track(event, phase: .down)
+    }
+
+    /// Opens the menu for what the page reported under a press, once the page has let it open.
+    /// Targets without commands of their own open none.
+    private func openContextMenu(for target: ContextMenuTarget) {
+        guard let point = contextMenuPoint else { return }
+        contextMenuPoint = nil
+        openContextMenu(for: target, at: point)
+    }
+
+    /// Opens the menu for a press a remote control client sent to the page, at a point in CSS
+    /// pixels of the viewport.
+    func openContextMenu(for target: ContextMenuTarget, atPagePoint point: CGPoint) {
+        guard let frame = frameData else { return }
+        let scale = bounds.width / max(1, frame.request.zoom.cssSize(for: bounds.size).width)
+        openContextMenu(for: target, at: CGPoint(x: point.x * scale, y: point.y * scale))
+    }
+
+    private func openContextMenu(for target: ContextMenuTarget, at point: CGPoint) {
+        let documentID = target.documentID
+        switch target.kind {
+        case .media(let media):
+            let menu = MediaMenu(media, hooks: mediaMenuHooks) { [weak self] command in
+                guard let self else { return }
+                switch command {
+                case .media(let command):
+                    enqueue(.media(command, target: target.nodeID), documentID: documentID)
+                case .fullscreen:
+                    enqueue(.fullscreenVideo(target.nodeID), documentID: documentID)
+                case .open(let url):
+                    onLink(url, .newTab, nil)
+                }
+            }
+            menu.window = window
+            mediaMenu = menu
+            KitMenu.popUp(menu.menu(), named: menu.name, at: point, in: self)
+        }
     }
 
     override func rightMouseDragged(with event: NSEvent) { track(event, phase: .move) }
