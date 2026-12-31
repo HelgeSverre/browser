@@ -65,8 +65,12 @@ package struct UserAgentIdentity: Sendable {
         // VERSION identifies the browser in both app bundles and standalone tools.
         // It also keeps the legacy header and UA Client Hints mutually consistent.
         let version = appVersion ?? Self.embeddedVersion
+        // Describe the default navigator.product and productSub in a comment.
+        // Legacy parsers can fall back to the Mozilla compatibility family
+        // while Browser remains the product in the header and Client Hints.
+        let compatibility = "\(Self.compatibility) (rv: \(version); like Gecko/20100101)"
         self.init(
-            userAgent: "\(Self.compatibility) \(Self.brand)/\(version)",
+            userAgent: "\(compatibility) \(Self.brand)/\(version)",
             brands: [Self.brand],
             version: version
         )
