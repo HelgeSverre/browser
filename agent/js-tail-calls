@@ -13,19 +13,21 @@ cd "$(dirname "$0")/.."
 binary=${1:-.build/release/js}
 [[ -x $binary ]] || { echo "agent/js-tail-calls: no binary at $binary; build it with -c release" >&2; exit 66; }
 xcrun llvm-objdump -d --no-show-raw-insn "$binary" | xcrun swift-demangle --simplified | awk '
-    function instruction(name) { return name ~ /(^| )run[A-Z][A-Za-z]*\(_:_:_:_:_:_:_:_:\)/ }
+    function symbol(line) {
+        sub(/^[^<]*</, "", line)
+        sub(/>:?$/, "", line)
+        return line
+    }
+    # Match the entry point itself. A local helper can end in "in run...".
+    function instruction(name) { return name ~ /^(specialized )*run[A-Z][A-Za-z0-9]*\(_:_:_:_:_:_:_:_:\)$/ }
     /^[0-9a-f]+ <.*>:$/ {
-        current = $0
-        sub(/^[0-9a-f]+ </, "", current)
-        sub(/>:$/, "", current)
+        current = symbol($0)
         checked = instruction(current)
         if (checked) functions++
         next
     }
     !checked { next }
-    # The general case calls the one function that returns where to go on.
-    /\tbl\t/ && /closure #1 in runSlowly/ { next }
-    /\tblr/ || (/\tbl\t/ && instruction($0)) { print current ": " $0; calls++ }
+    /\tblr/ || (/\tbl\t/ && instruction(symbol($0))) { print current ": " $0; calls++ }
     END {
         print functions " functions, " calls + 0 " calls that are no jumps"
         if (functions == 0 || calls > 0) exit 1
