@@ -60,15 +60,19 @@ package final class WebAssemblyExecutionContext {
     let limits: WebAssemblyExecutionLimits
     let propagatesExceptions: Bool
     private let isCancelled: () -> Bool
+    package typealias CodeAllocator = ([UInt32]) -> UnsafeRawPointer?
+    let makeCodeAllocator: () -> CodeAllocator?
     private var active: WebAssemblyExecutionBudget?
 
     package init(
         limits: WebAssemblyExecutionLimits,
         propagatesExceptions: Bool = false,
+        makeCodeAllocator: @escaping () -> CodeAllocator? = { nil },
         isCancelled: @escaping () -> Bool
     ) {
         self.limits = limits
         self.propagatesExceptions = propagatesExceptions
+        self.makeCodeAllocator = makeCodeAllocator
         self.isCancelled = isCancelled
     }
 

@@ -11,9 +11,13 @@ final class ScriptAudioWorklet {
     private struct WeakNode { weak var object: JSObject? }
     private var processors: [UUID: WeakNode] = [:]
 
-    init(_ owner: ScriptAudioContextState) {
+    init(_ owner: ScriptAudioContextState, in bridge: ScriptBridge) throws {
         self.owner = owner
-        scope = AudioWorkletScope(sampleRate: owner.graph.sampleRate)
+        scope = try AudioWorkletScope(
+            sampleRate: owner.graph.sampleRate,
+            console: PageConsole(parent: bridge.frames?.page?.console),
+            policy: bridge.policy
+        )
     }
 
     func close() {
@@ -73,13 +77,13 @@ final class ScriptAudioWorklet {
             }
         }
         let prototype = context.installHostInterface("AudioWorklet", inheriting: parent)
-        base.getter("audioWorklet") { [weak context] receiver in
-            guard let context, case .object(let object) = receiver,
+        base.getter("audioWorklet") { [weak bridge] receiver in
+            guard let bridge, case .object(let object) = receiver,
                 let state = object.hostState as? ScriptAudioContextState
             else { throw JSError.type("Expected a BaseAudioContext") }
             if let cached = state.worklet { return .object(cached) }
-            let worklet = context.makeHostObject(prototype: prototype)
-            worklet.hostState = ScriptAudioWorklet(state)
+            let worklet = bridge.context.makeHostObject(prototype: prototype)
+            worklet.hostState = try ScriptAudioWorklet(state, in: bridge)
             state.worklet = worklet
             return .object(worklet)
         }

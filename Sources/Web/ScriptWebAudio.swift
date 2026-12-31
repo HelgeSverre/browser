@@ -786,11 +786,12 @@ final class ScriptWebAudio {
             interface.method(name, length: 0) { [self] receiver, _ in
                 try promise { context, promise in
                     let (_, audio, live) = try Self.requireLive(receiver)
+                    // Interrupt the processor before waiting for the render lock.
+                    if state == "closed" { audio.workletHost?.close() }
                     guard live.currentState != "closed" else {
                         throw JSHostException("InvalidStateError", "The AudioContext is closed")
                     }
                     if state == "closed" {
-                        audio.workletHost?.close()
                         live.close()
                         audio.connectedInputs = [:]
                     } else {

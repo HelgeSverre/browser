@@ -26,10 +26,9 @@
             #expect(first.source.videoSettings?.width == 640)
         }
 
-        @Test(.timeLimit(.minutes(1))) func limitsGeneratedInputsToLoopbackAndEmitsBothMediaKinds()
-            async throws
-        {
-            let capture = BrowserTestMediaCapture(testing: true)
+        @Test(.timeLimit(.minutes(1)), arguments: [[], [Int16(123), -57, 0]])
+        func limitsGeneratedInputsToLoopbackAndEmitsBothMediaKinds(samples input: [Int16]) async throws {
+            let capture = BrowserTestMediaCapture(testing: true, samples: input)
             func page(_ origin: String) -> ScriptMediaRequester { .init(site: origin, origin: origin) }
             #expect(capture.permissionState(for: .video, requester: page("https://example.test")) == "denied")
             #expect(
@@ -66,7 +65,7 @@
 
             enum Sample: Sendable {
                 case video(width: Int)
-                case audio(rate: Int, hasSignal: Bool)
+                case audio(rate: Int, samples: [Int16])
             }
             let (samples, continuation) = AsyncStream<Sample>.makeStream()
             defer { continuation.finish() }
@@ -78,7 +77,7 @@
                         continuation.yield(.video(width: CVPixelBufferGetWidth(video.pixelBuffer)))
                     case .audio(let pcm, _):
                         continuation.yield(
-                            .audio(rate: Int(pcm.sampleRate), hasSignal: pcm.samples.contains { $0 != 0 })
+                            .audio(rate: Int(pcm.sampleRate), samples: Array(pcm.samples))
                         )
                     }
                 }
@@ -88,9 +87,12 @@
             for await sample in samples {
                 switch sample {
                 case .video(let value): width = value
-                case .audio(let value, let hasSignal):
+                case .audio(let value, let data):
                     rate = value
-                    #expect(hasSignal)
+                    #expect(data.contains { $0 != 0 })
+                    if !input.isEmpty {
+                        #expect(Array(data.prefix(input.count * 2)) == input + input)
+                    }
                 }
                 if width != nil, rate != nil { break }
             }
