@@ -430,7 +430,7 @@ enum IROp {
     case addI32Wrap(IRValue, IRValue)
     case subI32Wrap(IRValue, IRValue)
     case mulI32Wrap(IRValue, IRValue)
-    case remI32(IRValue, IRValue, deoptID: Int)
+    case remI32(IRValue, IRValue, deoptID: Int, ignoreNegZero: Bool = false)
     case negI32(IRValue, deoptID: Int)
     case bitAndI32(IRValue, IRValue)
     case bitOrI32(IRValue, IRValue)
@@ -870,7 +870,7 @@ extension IROp {
             .guardBounds(_, _, let id), .guardArrayIteratorIntact(let id),
             .guardPristineArrayIter(_, let id),
             .addI32(_, _, let id), .subI32(_, _, let id), .mulI32(_, _, let id),
-            .remI32(_, _, let id), .negI32(_, let id), .ushrI32(_, _, let id),
+            .remI32(_, _, let id, _), .negI32(_, let id), .ushrI32(_, _, let id),
             .genericAdd(_, _, let id), .genericSub(_, _, let id), .genericMul(_, _, let id),
             .genericDiv(_, _, let id), .genericRem(_, _, let id), .genericPow(_, _, let id),
             .genericNeg(_, let id), .genericBitOp(_, _, _, let id), .genericBitNot(_, let id),
@@ -938,7 +938,8 @@ extension IROp {
         case .addI32(let a, let b, _): self = .addI32(a, b, deoptID: newID)
         case .subI32(let a, let b, _): self = .subI32(a, b, deoptID: newID)
         case .mulI32(let a, let b, _): self = .mulI32(a, b, deoptID: newID)
-        case .remI32(let a, let b, _): self = .remI32(a, b, deoptID: newID)
+        case .remI32(let a, let b, _, let ignoreNegZero):
+            self = .remI32(a, b, deoptID: newID, ignoreNegZero: ignoreNegZero)
         case .negI32(let a, _): self = .negI32(a, deoptID: newID)
         case .ushrI32(let a, let b, _): self = .ushrI32(a, b, deoptID: newID)
         case .genericAdd(let a, let b, _): self = .genericAdd(a, b, deoptID: newID)
@@ -1218,7 +1219,7 @@ extension IROp {
         case .guardBounds(let a, let b, _),
             .addI32(let a, let b, _), .subI32(let a, let b, _), .mulI32(let a, let b, _),
             .addI32Wrap(let a, let b), .subI32Wrap(let a, let b), .mulI32Wrap(let a, let b),
-            .remI32(let a, let b, _),
+            .remI32(let a, let b, _, _),
             .bitAndI32(let a, let b), .bitOrI32(let a, let b), .bitXorI32(let a, let b),
             .shlI32(let a, let b), .shrI32(let a, let b), .ushrI32(let a, let b, _),
             .ushrI32Raw(let a, let b),
@@ -1411,7 +1412,13 @@ extension IROp {
         case .addI32Wrap(let a, let b): self = .addI32Wrap(transform(a), transform(b))
         case .subI32Wrap(let a, let b): self = .subI32Wrap(transform(a), transform(b))
         case .mulI32Wrap(let a, let b): self = .mulI32Wrap(transform(a), transform(b))
-        case .remI32(let a, let b, let id): self = .remI32(transform(a), transform(b), deoptID: id)
+        case .remI32(let a, let b, let id, let ignoreNegZero):
+            self = .remI32(
+                transform(a),
+                transform(b),
+                deoptID: id,
+                ignoreNegZero: ignoreNegZero
+            )
         case .negI32(let a, let id): self = .negI32(transform(a), deoptID: id)
         case .bitAndI32(let a, let b): self = .bitAndI32(transform(a), transform(b))
         case .bitOrI32(let a, let b): self = .bitOrI32(transform(a), transform(b))
@@ -1758,7 +1765,10 @@ extension IROp {
         case .addI32Wrap(let a, let b): return "add.i32.wrap \(a), \(b)"
         case .subI32Wrap(let a, let b): return "sub.i32.wrap \(a), \(b)"
         case .mulI32Wrap(let a, let b): return "mul.i32.wrap \(a), \(b)"
-        case .remI32(let a, let b, let d): return "rem.i32 \(a), \(b) deopt#\(d)"
+        case .remI32(let a, let b, let d, let ignoreNegZero):
+            return ignoreNegZero
+                ? "rem.i32.noNeg0 \(a), \(b) deopt#\(d)"
+                : "rem.i32 \(a), \(b) deopt#\(d)"
         case .negI32(let a, let d): return "neg.i32 \(a) deopt#\(d)"
         case .bitAndI32(let a, let b): return "and.i32 \(a), \(b)"
         case .bitOrI32(let a, let b): return "or.i32 \(a), \(b)"
@@ -2957,6 +2967,7 @@ enum Tier2IRBuilder {
         var allocArrayValIDs = Set<Int>()
         var iterInitValIDs = Set<Int>()
         var knownDenseArrayValIDs = Set<Int>()
+        var knownStringValIDs = Set<Int>()
         var knownArrayMethodValIDs: [Int: (isPush: Bool, directPtr: UInt64)] = [:]
         var entryEnv: [Int: IRValue] = [:]
 
@@ -3159,7 +3170,7 @@ enum Tier2IRBuilder {
                 let mask = feedback?.observedTypes(at: word) ?? []
                 switch kind {
                 case .add, .sub, .mul, .rem:
-                    if mask.isOnlyInt32 {
+                    if mask.isOnlyInt32 && !(kind == .rem && code.tier2DeoptCount > 0) {
                         _ = emit(.guardInt32(lhs, deoptID: deoptID), word: word)
                         _ = emit(.guardInt32(rhs, deoptID: deoptID), word: word)
                         let l = emitVal(.unboxInt32(lhs, deoptID: deoptID), type: .int32, word: word)
@@ -3372,7 +3383,7 @@ enum Tier2IRBuilder {
                     let src = readReg(regOf(ops[1].word))
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
                     let mask = feedback?.observedTypes(at: w) ?? []
-                    if mask.isOnlyInt32 {
+                    if mask.isOnlyInt32 && code.tier2DeoptCount == 0 {
                         _ = emit(.guardInt32(src, deoptID: deoptID), word: w)
                         let raw = emitVal(.unboxInt32(src, deoptID: deoptID), type: .int32, word: w)
                         let neg = emitVal(.negI32(raw, deoptID: deoptID), type: .int32, word: w)
@@ -4002,7 +4013,8 @@ enum Tier2IRBuilder {
                         _ = emit(.guardDenseArray(obj, deoptID: deoptID), word: w)
                         let len = emitVal(.loadArrayLength(array: obj), type: .int32, word: w)
                         env[dst] = emitVal(.boxInt32(len), type: .tagged, word: w)
-                    } else if mask.isOnlyString {
+                    } else if mask.isOnlyString || (mask.isEmpty && knownStringValIDs.contains(obj.id)) {
+                        knownStringValIDs.insert(obj.id)
                         _ = emit(.guardString(obj, deoptID: deoptID), word: w)
                         let len = emitVal(.stringLength(string: obj), type: .int32, word: w)
                         env[dst] = emitVal(.boxInt32(len), type: .tagged, word: w)
@@ -4223,7 +4235,8 @@ enum Tier2IRBuilder {
                             elemType == .int32
                             ? emitVal(.boxInt32(raw), type: .tagged, word: w)
                             : emitVal(.boxFloat64(raw), type: .tagged, word: w)
-                    } else if mask.isOnlyString {
+                    } else if mask.isOnlyString || (mask.isEmpty && knownStringValIDs.contains(obj.id)) {
+                        knownStringValIDs.insert(obj.id)
                         _ = emit(.guardString(obj, deoptID: deoptID), word: w)
                         _ = emit(.guardInt32(key, deoptID: deoptID), word: w)
                         let idx = emitVal(.unboxInt32(key, deoptID: deoptID), type: .int32, word: w)
@@ -4921,7 +4934,10 @@ enum Tier2IRBuilder {
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
                     let mask = feedback?.observedTypes(at: w) ?? []
 
-                    if propName == "charCodeAt", argc == 1, mask.isOnlyString {
+                    if propName == "charCodeAt", argc == 1,
+                        mask.isOnlyString || (mask.isEmpty && knownStringValIDs.contains(recv.id))
+                    {
+                        knownStringValIDs.insert(recv.id)
                         _ = emit(.guardString(recv, deoptID: deoptID), word: w)
                         _ = emit(.guardInt32(args[0], deoptID: deoptID), word: w)
                         let idx = emitVal(.unboxInt32(args[0], deoptID: deoptID), type: .int32, word: w)
@@ -4934,9 +4950,10 @@ enum Tier2IRBuilder {
                             word: w
                         )
                         env[dst] = emitVal(.boxInt32(ch), type: .tagged, word: w)
-                    } else if mask.isOnlyString,
+                    } else if mask.isOnlyString || (mask.isEmpty && knownStringValIDs.contains(recv.id)),
                         let strDirect = feedback?.stringPrototypeDirect(named: propName)
                     {
+                        knownStringValIDs.insert(recv.id)
                         _ = emit(.guardString(recv, deoptID: deoptID), word: w)
                         _ = emit(
                             .guardStringProtoDirect(
@@ -7171,7 +7188,7 @@ enum IRVerifier {
             try expectObjectOperand(arr, "guardPristineArrayIter array")
         case .addI32(let a, let b, _), .subI32(let a, let b, _), .mulI32(let a, let b, _),
             .addI32Wrap(let a, let b), .subI32Wrap(let a, let b), .mulI32Wrap(let a, let b),
-            .remI32(let a, let b, _),
+            .remI32(let a, let b, _, _),
             .bitAndI32(let a, let b), .bitOrI32(let a, let b), .bitXorI32(let a, let b),
             .shlI32(let a, let b), .shrI32(let a, let b), .ushrI32(let a, let b, _),
             .ushrI32Raw(let a, let b):

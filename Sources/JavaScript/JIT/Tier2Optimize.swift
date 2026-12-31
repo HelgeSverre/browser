@@ -2350,7 +2350,9 @@ enum Tier2Optimizer {
                     let ka = knownScalar(of: a, defs: defs)
                     let kb = knownScalar(of: b, defs: defs)
                     let mask = maskFor(deoptID)
-                    if (ka.isInt32 && kb.isInt32) || mask.isOnlyInt32 {
+                    if fn.rootCode.tier2DeoptCount == 0,
+                        (ka.isInt32 && kb.isInt32) || mask.isOnlyInt32
+                    {
                         let la = unboxToI32(a, deoptID: deoptID)
                         let lb = unboxToI32(b, deoptID: deoptID)
                         let raw = fn.allocateValue(type: .int32)
@@ -2394,7 +2396,7 @@ enum Tier2Optimizer {
                 case .genericNeg(let a, let deoptID):
                     let ka = knownScalar(of: a, defs: defs)
                     let mask = maskFor(deoptID)
-                    if ka.isInt32 || mask.isOnlyInt32 {
+                    if fn.rootCode.tier2DeoptCount == 0, ka.isInt32 || mask.isOnlyInt32 {
                         let la = unboxToI32(a, deoptID: deoptID)
                         let raw = fn.allocateValue(type: .int32)
                         newInsns.append(
@@ -2969,7 +2971,7 @@ enum Tier2Optimizer {
                             rewriteOp = .constInt32(prod)
                         }
                     }
-                case .remI32(let a, let b, _):
+                case .remI32(let a, let b, _, _):
                     if case .constInt32(let ca) = defOp(of: a), case .constInt32(let cb) = defOp(of: b),
                         cb != 0, !(ca == .min && cb == -1)
                     {
@@ -7870,6 +7872,139 @@ enum Tier2Optimizer {
                     for wb in fn.deoptSnapshots[id].slotWritebacks {
                         snapshotVals.insert(wb.object.id)
                         snapshotVals.insert(wb.value.id)
+                    }
+                }
+            }
+        }
+        // 5. Mark `remI32(a, b)` as `ignoreNegZero` when `-0.0` is mathematically unobservable
+        //    (e.g., feeds only bitwise/Int32-truncating ops, or passes through `mulI32` with a
+        //    positive constant into `addI32`/`subI32` with a provably non-zero, non-Int32.min rhs).
+        do {
+            var bitOrDef: [Int: (IRValue, IRValue)] = [:]
+            for blk in fn.blocks {
+                for inst in blk.instructions {
+                    if let res = inst.result, case .bitOrI32(let a, let b) = inst.op {
+                        bitOrDef[res.id] = (a, b)
+                    }
+                }
+            }
+            func isProvablyNonZeroNotMin(_ v: IRValue, depth: Int = 0) -> Bool {
+                guard depth <= 4 else { return false }
+                if let c = constI32[v.id] { return c != 0 && c != .min }
+                if let (a, b) = bitOrDef[v.id] {
+                    if let c = constI32[b.id], c != 0, c > 0 { return true }
+                    if let c = constI32[a.id], c != 0, c > 0 { return true }
+                }
+                if let loc = defLoc[v.id],
+                    case .phi(let edges) = fn.blocks[loc.bIdx].instructions[loc.iIdx].op
+                {
+                    return !edges.isEmpty
+                        && edges.allSatisfy { isProvablyNonZeroNotMin($0.value, depth: depth + 1) }
+                }
+                return false
+            }
+            // Build per-value instruction use list (with owning instruction) and snapshot membership.
+            var useInsts: [Int: [IRInstruction]] = [:]
+            for blk in fn.blocks {
+                for inst in blk.instructions {
+                    for opnd in inst.op.operands {
+                        useInsts[opnd.id, default: []].append(inst)
+                    }
+                }
+            }
+            var liveSnapOwners: [Int: [IRInstruction]] = [:]
+            for blk in fn.blocks {
+                for inst in blk.instructions {
+                    if let dID = inst.op.deoptID {
+                        liveSnapOwners[dID, default: []].append(inst)
+                    }
+                }
+            }
+            var valSnapshots: [Int: Set<Int>] = [:]
+            for id in liveSnapIDs {
+                for (_, v) in fn.deoptSnapshots[id].liveRegisters {
+                    valSnapshots[v.id, default: []].insert(id)
+                }
+                for wb in fn.deoptSnapshots[id].slotWritebacks {
+                    valSnapshots[wb.object.id, default: []].insert(id)
+                    valSnapshots[wb.value.id, default: []].insert(id)
+                }
+            }
+            func cannotDeoptWhenOperandIsZero(_ inst: IRInstruction, zeroValID: Int) -> Bool {
+                switch inst.op {
+                case .mulI32(let a, let b, _):
+                    if a.id == zeroValID, let c = constI32[b.id], c > 0 { return true }
+                    if b.id == zeroValID, let c = constI32[a.id], c > 0 { return true }
+                    return false
+                case .addI32(let a, let b, _), .subI32(let a, let b, _):
+                    if a.id == zeroValID { return isProvablyNonZeroNotMin(b) }
+                    if b.id == zeroValID { return isProvablyNonZeroNotMin(a) }
+                    return false
+                default:
+                    return false
+                }
+            }
+            func isNegZeroUnobservable(_ valID: Int, depth: Int = 0) -> Bool {
+                guard depth <= 4 else { return false }
+                let uses = useInsts[valID] ?? []
+                guard !uses.isEmpty else { return false }
+                // Every live snapshot containing `valID` may only belong to pure arithmetic uses
+                // of `valID` that provably cannot deopt when `valID == 0`.
+                if let snaps = valSnapshots[valID] {
+                    for sID in snaps {
+                        guard let owners = liveSnapOwners[sID], !owners.isEmpty else { return false }
+                        if !owners.allSatisfy({ cannotDeoptWhenOperandIsZero($0, zeroValID: valID) }) {
+                            return false
+                        }
+                    }
+                }
+                for uInst in uses {
+                    switch uInst.op {
+                    case .bitAndI32, .bitOrI32, .bitXorI32, .bitNotI32,
+                        .shlI32, .shrI32, .ushrI32, .ushrI32Raw,
+                        .mathImul, .mathClz32,
+                        .addI32Wrap, .subI32Wrap, .mulI32Wrap,
+                        .cmpI32, .toBool, .logicalNot, .branch, .switchI32:
+                        continue
+                    case .storeTypedElem(_, _, let v, let kind):
+                        guard v.id == valID else { return false }
+                        switch kind {
+                        case .int8, .uint8, .int16, .uint16, .int32, .uint32: continue
+                        default: return false
+                        }
+                    case .addI32(let a, let b, _), .subI32(let a, let b, _):
+                        if a.id == valID && isProvablyNonZeroNotMin(b) { continue }
+                        if b.id == valID && isProvablyNonZeroNotMin(a) { continue }
+                        return false
+                    case .mulI32(let a, let b, _):
+                        guard let uRes = uInst.result else { return false }
+                        let posOther =
+                            (a.id == valID && (constI32[b.id].map { $0 > 0 } ?? false))
+                            || (b.id == valID && (constI32[a.id].map { $0 > 0 } ?? false))
+                        guard posOther, isNegZeroUnobservable(uRes.id, depth: depth + 1) else {
+                            return false
+                        }
+                    default:
+                        return false
+                    }
+                }
+                return true
+            }
+            for bIdx in fn.blocks.indices {
+                for iIdx in fn.blocks[bIdx].instructions.indices {
+                    let inst = fn.blocks[bIdx].instructions[iIdx]
+                    if case .remI32(let a, let b, let dID, false) = inst.op,
+                        let res = inst.result,
+                        let d = constI32[b.id], d > 0,
+                        isNegZeroUnobservable(res.id)
+                    {
+                        fn.blocks[bIdx].instructions[iIdx].op = .remI32(
+                            a,
+                            b,
+                            deoptID: dID,
+                            ignoreNegZero: true
+                        )
+                        loweredAny = true
                     }
                 }
             }
