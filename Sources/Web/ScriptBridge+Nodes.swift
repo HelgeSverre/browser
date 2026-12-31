@@ -47,8 +47,8 @@ extension ScriptBridge {
     }
 
     private func reconnectMediaPresentation(in roots: [Node]) {
-        let checkVideo = !mediaPresentation.isEmpty
-        if !checkVideo {
+        let checkStreams = mediaPresentation.hasBoundStreams
+        if !checkStreams {
             var hasTrack = false
             for root in roots {
                 if (root.namespace == .html && root.tag == "track") || !root.children.isEmpty {
@@ -60,7 +60,7 @@ extension ScriptBridge {
         }
         var pending = roots
         while let node = pending.popLast() {
-            if checkVideo, node.namespace == .html, node.tag == "video",
+            if checkStreams, node.namespace == .html, node.tag == "video" || node.tag == "audio",
                 let element = cachedWrapper(for: node)
             {
                 mediaPresentation.reconnect(node: node, element: element)
@@ -73,9 +73,9 @@ extension ScriptBridge {
     }
 
     private func reconnectMediaPresentation(inSingle root: Node) {
-        let checkVideo = !mediaPresentation.isEmpty
+        let checkStreams = mediaPresentation.hasBoundStreams
         if root.children.isEmpty {
-            if checkVideo, root.namespace == .html, root.tag == "video",
+            if checkStreams, root.namespace == .html, root.tag == "video" || root.tag == "audio",
                 let element = cachedWrapper(for: root)
             {
                 mediaPresentation.reconnect(node: root, element: element)
@@ -86,7 +86,7 @@ extension ScriptBridge {
             return
         }
         if root.children.count == 1, !root.children[0].isElement {
-            if checkVideo, root.namespace == .html, root.tag == "video",
+            if checkStreams, root.namespace == .html, root.tag == "video" || root.tag == "audio",
                 let element = cachedWrapper(for: root)
             {
                 mediaPresentation.reconnect(node: root, element: element)

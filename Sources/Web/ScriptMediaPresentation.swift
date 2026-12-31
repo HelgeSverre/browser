@@ -76,7 +76,44 @@ private final class ScriptVideoPresentationSurface: @unchecked Sendable {
     }
 }
 
-/// Keeps `HTMLVideoElement.srcObject` bindings and presents decoded remote and
+/// Codec queues can feed PCM without reading DOM playback state. Each
+/// element independently controls its playback, gain and output device.
+private final class StreamAudioSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gain: Float = 0
+    private var received = false
+    private let notify: @Sendable () -> Void
+    let output: any DocumentWebAudioOutput
+
+    init(output: any DocumentWebAudioOutput, notify: @escaping @Sendable () -> Void) {
+        self.output = output
+        self.notify = notify
+    }
+
+    func updateGain(_ value: Float) {
+        let finish = lock.withLock {
+            defer { gain = value }
+            return value == 0 && gain != 0
+        }
+        if finish { output.finish() }
+    }
+
+    func receive(_ pcm: RTCPCMFrame) {
+        let (first, volume) = lock.withLock {
+            defer { received = true }
+            return (!received, gain)
+        }
+        if first { notify() }
+        guard volume > 0 else { return }
+        output.enqueue(
+            samples: pcm.samples.map { Float($0) / 32768 * volume },
+            sampleRate: Double(pcm.sampleRate),
+            channelCount: pcm.channelCount
+        )
+    }
+}
+
+/// Keeps `HTMLMediaElement.srcObject` bindings and presents decoded remote and
 /// locally-produced video without allowing a media callback to access
 /// JavaScript or the DOM.
 final class ScriptMediaPresentation: @unchecked Sendable {
@@ -85,7 +122,10 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         private weak var stream: ScriptMediaStream?
         private var trackRevision: Int?
         private(set) var tracks: [ScriptMediaTrack] = []
-        private(set) var hasAudio = false
+        var hasAudio: Bool { audioSink != nil }
+        private(set) var audioSink: StreamAudioSink?
+        private let audio: DocumentAudio
+        private let notifyAudio: @Sendable () -> Void
         let surface: ScriptVideoPresentationSurface
         var metadataLoaded = false
         var playbackStartedAt: ContinuousClock.Instant?
@@ -94,7 +134,15 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         var canAutoplay = true
         var playPromises: [JSHostPromise] = []
 
-        init(node: Node, stream: ScriptMediaStream, surface: ScriptVideoPresentationSurface) {
+        init(
+            node: Node,
+            stream: ScriptMediaStream,
+            surface: ScriptVideoPresentationSurface,
+            audio: DocumentAudio,
+            notifyAudio: @escaping @Sendable () -> Void
+        ) {
+            self.audio = audio
+            self.notifyAudio = notifyAudio
             self.node = node
             self.stream = stream
             self.surface = surface
@@ -103,24 +151,53 @@ final class ScriptMediaPresentation: @unchecked Sendable {
 
         // A bound stream can gain or lose tracks without a new srcObject.
         func reconcileTracks() {
-            guard let stream, trackRevision != stream.trackRevision else { return }
+            guard let stream, trackRevision != stream.trackRevision || tracks.contains(where: \.ended) else {
+                return
+            }
             trackRevision = stream.trackRevision
             let allTracks = stream.tracks.compactMap { $0.hostState as? ScriptMediaTrack }
-            hasAudio = allTracks.contains { $0.kind == .audio }
-            let video = allTracks.filter { $0.kind == .video }
-            for track in tracks where !video.contains(where: { $0 === track }) {
+            let selected = allTracks.filter { !$0.ended && ($0.kind == .audio || node.tag == "video") }
+            let needsAudio = selected.contains { $0.kind == .audio }
+            if needsAudio && audioSink == nil {
+                audioSink = StreamAudioSink(output: audio.makeWebAudioLiveOutput(), notify: notifyAudio)
+            } else if !needsAudio {
+                detachAudio()
+            }
+            for track in tracks where !selected.contains(where: { $0 === track }) {
                 track.removePresentationFrameHandler(for: self)
             }
-            for track in video where !tracks.contains(where: { $0 === track }) {
-                track.addPresentationFrameHandler(for: self) { [weak surface] frame in
-                    surface?.receive(frame)
+            for track in selected where !tracks.contains(where: { $0 === track }) {
+                if track.kind == .audio {
+                    track.addPresentationFrameHandler(for: self) { [weak audioSink] frame in
+                        if case .audio(let pcm, _) = frame { audioSink?.receive(pcm) }
+                    }
+                } else {
+                    track.addPresentationFrameHandler(for: self) { [weak surface] frame in
+                        surface?.receive(frame)
+                    }
                 }
             }
-            tracks = video
+            tracks = selected
+        }
+
+        func updateAudio(_ element: VideoElement) {
+            audioSink?.updateGain(element.paused || element.muted ? 0 : Float(element.volume))
+        }
+
+        private func detachAudio() {
+            if let audioSink { audio.detachLiveOutput(audioSink.output) }
+            audioSink = nil
+        }
+
+        func close() {
+            for track in tracks { track.removePresentationFrameHandler(for: self) }
+            detachAudio()
+            surface.close()
         }
     }
 
     private enum Notification: Sendable {
+        case audio(ObjectIdentifier)
         case frame(ObjectIdentifier)
         case event(ObjectIdentifier, String)
     }
@@ -130,7 +207,12 @@ final class ScriptMediaPresentation: @unchecked Sendable {
     private var inbox = DocumentInbox<Notification>()
     private var bindings: [ObjectIdentifier: Binding] = [:]
 
-    init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
+    private let audio: DocumentAudio
+    private let boundNodes = NSHashTable<Node>.weakObjects()
+    var hasBoundStreams: Bool { boundNodes.anyObject != nil }
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant, audio: DocumentAudio) {
+        self.audio = audio
         self.now = now
     }
 
@@ -148,20 +230,28 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         inbox.observe(wake)
     }
 
-    func bind(node: Node, element: JSObject, to streamValue: JSValue) throws {
+    fileprivate func bind(node: Node, element: JSObject, to streamValue: JSValue, in context: JSContext?)
+        throws
+    {
         guard case .object(let streamObject) = streamValue,
             let stream = streamObject.hostState as? ScriptMediaStream
         else {
             throw JSError.type("HTMLMediaElement.srcObject must be a MediaStream or null")
         }
 
+        if let context { try interruptPlayback(for: node, in: context) }
         detach(node: node)
         let nodeID = ObjectIdentifier(node)
         let surface = ScriptVideoPresentationSurface { [weak self] in
             guard let self else { return }
             self.inbox.post(.frame(nodeID), at: self.now())
         }
-        bindings[nodeID] = Binding(node: node, stream: stream, surface: surface)
+        bindings[nodeID] = Binding(node: node, stream: stream, surface: surface, audio: audio) {
+            [weak self] in
+            guard let self else { return }
+            self.inbox.post(.audio(nodeID), at: self.now())
+        }
+        boundNodes.add(node)
         sourceObjectSlot[element] = .object(streamObject)
     }
 
@@ -171,20 +261,21 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         guard bindings[ObjectIdentifier(node)] == nil,
             let stream = sourceObjectSlot[element]
         else { return }
-        try? bind(node: node, element: element, to: stream)
+        try? bind(node: node, element: element, to: stream, in: nil)
     }
 
     func detach(node: Node, element: JSObject? = nil) {
         let nodeID = ObjectIdentifier(node)
+        if element != nil { boundNodes.remove(node) }
         guard let binding = bindings.removeValue(forKey: nodeID) else {
             if let element { sourceObjectSlot[element] = nil }
             return
         }
-        for track in binding.tracks { track.removePresentationFrameHandler(for: binding) }
-        binding.surface.close()
+        binding.close()
         inbox.removeAll {
             switch $0 {
-            case .frame(let pendingNodeID), .event(let pendingNodeID, _): pendingNodeID == nodeID
+            case .audio(let pendingNodeID), .frame(let pendingNodeID), .event(let pendingNodeID, _):
+                pendingNodeID == nodeID
             }
         }
         if let element { sourceObjectSlot[element] = nil }
@@ -210,6 +301,23 @@ final class ScriptMediaPresentation: @unchecked Sendable {
     }
 
     func isBound(to node: Node) -> Bool { bindings[ObjectIdentifier(node)] != nil }
+
+    fileprivate func interruptPlayback(for node: Node, in context: JSContext) throws {
+        guard let binding = bindings[ObjectIdentifier(node)] else { return }
+        try rejectPendingPlayPromises(for: binding, in: context)
+    }
+
+    func setAudioRoute(_ route: String?, for node: Node) throws {
+        try bindings[ObjectIdentifier(node)]?.audioSink?.output.setOutputDevice(route)
+    }
+
+    func applyVolume(_ element: VideoElement, in bridge: ScriptBridge) throws {
+        guard let binding = bindings[ObjectIdentifier(element.node)] else { return }
+        if !element.paused, !allowsAutoplay(for: binding, element: element, in: bridge) {
+            _ = try pause(node: element.node, in: bridge)
+        }
+        binding.updateAudio(element)
+    }
 
     func currentTime(for node: Node) -> Double? {
         guard let binding = bindings[ObjectIdentifier(node)] else { return nil }
@@ -256,6 +364,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         binding.timeUpdate = nil
         element.paused = true
         binding.surface.setPaused(true)
+        binding.updateAudio(element)
         try rejectPendingPlayPromises(for: binding, in: bridge.context)
         post(.event(ObjectIdentifier(node), "timeupdate"))
         post(.event(ObjectIdentifier(node), "pause"))
@@ -268,9 +377,16 @@ final class ScriptMediaPresentation: @unchecked Sendable {
     /// every document checkpoint.
     func reconcile(in bridge: ScriptBridge) throws {
         for binding in bindings.values {
+            let hadAudio = binding.hasAudio
             binding.reconcileTracks()
             let node = binding.node
             let element = bridge.video.element(for: node)
+            if !hadAudio && binding.hasAudio {
+                // A silent stream may have started without user activation.
+                try applyVolume(element, in: bridge)
+            } else {
+                binding.updateAudio(element)
+            }
             guard binding.canAutoplay,
                 element.paused,
                 node.root(composed: true) === bridge.document,
@@ -301,6 +417,12 @@ final class ScriptMediaPresentation: @unchecked Sendable {
             case .event(let nodeID, let name):
                 guard let binding = bindings[nodeID] else { continue }
                 try binding.node.dispatchEvent(DOMEvent(type: name))
+            case .audio(let nodeID):
+                guard let binding = bindings[nodeID], binding.hasAudio,
+                    !binding.tracks.contains(where: { $0.kind == .video })
+                else { continue }
+                let element = bridge.video.element(for: binding.node)
+                try mediaReady(binding, element: element, in: bridge)
             case .frame(let nodeID):
                 guard let binding = bindings[nodeID] else { continue }
                 didPresent = true
@@ -313,15 +435,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
                     element.naturalSize = image.naturalSize
                     sizeChanged = true
                 }
-                if !binding.metadataLoaded {
-                    binding.metadataLoaded = true
-                    element.networkState = 1
-                    element.readyState = 4
-                    for event in ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
-                        post(.event(nodeID, event))
-                    }
-                }
-                try startTimelineIfPossible(for: binding, element: element, in: bridge)
+                try mediaReady(binding, element: element, in: bridge)
                 let current = elapsedTime(for: binding, at: self.now())
                 try bridge.textTracks.updateActiveCues(
                     for: binding.node,
@@ -339,8 +453,17 @@ final class ScriptMediaPresentation: @unchecked Sendable {
             }
         }
         let now = self.now()
+        // When a document turn takes longer than the update interval, every
+        // player can be overdue. Service the oldest one, or dictionary order
+        // can leave a stale deadline ahead of every later frame and input.
+        let cutoff = min(deadline ?? now, now)
+        var oldest: Binding?
         for binding in bindings.values {
-            guard let timeUpdate = binding.timeUpdate, timeUpdate <= now else { continue }
+            guard let due = binding.timeUpdate, due <= cutoff else { continue }
+            if let previous = oldest?.timeUpdate, previous <= due { continue }
+            oldest = binding
+        }
+        if let binding = oldest {
             binding.timeUpdate = now + .milliseconds(250)
             try bridge.textTracks.updateActiveCues(
                 for: binding.node,
@@ -348,15 +471,13 @@ final class ScriptMediaPresentation: @unchecked Sendable {
                 in: bridge
             )
             try binding.node.dispatchEvent(DOMEvent(type: "timeupdate"))
-            break
         }
         return (didPresent, sizeChanged)
     }
 
     func close() {
         for binding in bindings.values {
-            for track in binding.tracks { track.removePresentationFrameHandler(for: binding) }
-            binding.surface.close()
+            binding.close()
         }
         bindings.removeAll()
         inbox = DocumentInbox()
@@ -366,6 +487,18 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         inbox.post(notification, at: now())
     }
 
+    private func mediaReady(_ binding: Binding, element: VideoElement, in bridge: ScriptBridge) throws {
+        if !binding.metadataLoaded {
+            binding.metadataLoaded = true
+            element.networkState = 1
+            element.readyState = 4
+            for event in ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
+                post(.event(ObjectIdentifier(binding.node), event))
+            }
+        }
+        try startTimelineIfPossible(for: binding, element: element, in: bridge)
+    }
+
     private func startTimelineIfPossible(
         for binding: Binding,
         element: VideoElement,
@@ -373,6 +506,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
     ) throws {
         guard !element.paused, element.readyState >= 2, binding.playbackStartedAt == nil else { return }
         binding.surface.setPaused(false)
+        binding.updateAudio(element)
         binding.playbackStartedAt = now()
         binding.timeUpdate = now() + .milliseconds(250)
         post(.event(ObjectIdentifier(binding.node), "playing"))
@@ -411,24 +545,38 @@ final class ScriptMediaPresentation: @unchecked Sendable {
 }
 
 extension ScriptBridge {
-    /// Only the video pipeline presents a stream, so `audio` lacks this member.
     func installSourceObject(on prototype: JSHostInterface) {
         prototype.accessor(
             "srcObject",
             get: { [weak self] receiver in
-                _ = try self?.wrappedElement(receiver, as: .webHTMLVideoElement)
+                _ = try self?.wrappedElement(receiver, as: .webHTMLMediaElement)
                 guard let self, case .object(let object) = receiver else { return .null }
                 return mediaPresentation.sourceObject(for: object)
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
-                let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
+                let node = try wrappedElement(receiver, as: .webHTMLMediaElement)
                 guard case .object(let object) = receiver else { return }
+                let wasBound = mediaPresentation.isBound(to: node)
                 switch value {
                 case .null, .undefined:
+                    if case .null = mediaPresentation.sourceObject(for: object) { return }
+                    try mediaPresentation.interruptPlayback(for: node, in: context)
                     mediaPresentation.detach(node: node, element: object)
                 default:
-                    try mediaPresentation.bind(node: node, element: object, to: value)
+                    try mediaPresentation.bind(node: node, element: object, to: value, in: context)
+                }
+                if node.htmlInterface == .webHTMLAudioElement {
+                    let previous = audio.element(for: node)
+                    if !mediaPresentation.isBound(to: node) {
+                        previous.muted = video.element(for: node).muted
+                        video.discard(node)
+                        previous.syncPseudoState()
+                        return
+                    }
+                    try audio.resetForStream(previous, in: context)
+                    if !wasBound { video.element(for: node).muted = previous.muted }
+                    try mediaPresentation.setAudioRoute(previous.outputRoutingID, for: node)
                 }
                 try video.load(video.element(for: node), in: self)
                 needsLayout = true

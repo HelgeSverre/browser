@@ -29,6 +29,7 @@ package struct ICEConsentTiming: Sendable {
     package let interval: Duration
     package let retransmissionInterval: Duration?
     package let maximumRetransmissions: Int
+    var expiry: Duration = .seconds(30)
 
     package init(
         interval: Duration,
@@ -40,10 +41,15 @@ package struct ICEConsentTiming: Sendable {
         self.maximumRetransmissions = maximumRetransmissions
     }
 
-    package static let standard = ICEConsentTiming(
-        interval: .seconds(30),
-        maximumRetransmissions: 7
-    )
+    // RFC 7675 §5.1 uses a randomized five-second probe interval. The
+    // 30-second expiry is not the interval between probes. Report a
+    // recoverable disconnect after three unanswered requests.
+    package static let standard = ICEConsentTiming(interval: .seconds(5), maximumRetransmissions: 2)
+
+    func nextProbeDelay() -> Duration {
+        if retransmissionInterval != nil { return interval }
+        return interval * Double.random(in: 0.8...1.2)
+    }
 }
 
 /// RFC 8445 ICE agent. The agent owns UDP bindings and candidate-pair state;
@@ -75,6 +81,8 @@ public actor ICEAgent {
     /// agents select different pairs.
     private var nominatingPair: ICECandidatePair?
     private var consentTask: Task<Void, Never>?
+    private var consentExpiryTask: Task<Void, Never>?
+    private var consentExpired = false
     private var remoteGatheringComplete = false
     private var turnGatheringPending = false
     private var permittedRelayPeers: [ICECandidate: Set<ICEEndpoint>] = [:]
@@ -203,6 +211,9 @@ public actor ICEAgent {
         remoteCandidates.removeAll()
         remoteGatheringComplete = false
         cancelChecks()
+        consentExpired = false
+        consentExpiryTask?.cancel()
+        consentExpiryTask = nil
         consentTask?.cancel()
         consentTask = nil
         for candidate in permittedRelayPeers.keys { permittedRelayPeers[candidate] = [] }
@@ -267,6 +278,8 @@ public actor ICEAgent {
         receiverTasks.removeAll()
         cancelChecks()
         cancelServerGathering()
+        consentExpiryTask?.cancel()
+        consentExpiryTask = nil
         consentTask?.cancel()
         consentTask = nil
         await turnState.close()
@@ -461,7 +474,7 @@ public actor ICEAgent {
     }
 
     private func scheduleNextCheck() {
-        guard selectedPair == nil, !isClosed else { return }
+        guard selectedPair == nil, !isClosed, !consentExpired else { return }
 
         if startNextNomination() { return }
 
@@ -542,9 +555,14 @@ public actor ICEAgent {
             } catch let error as ICETransportError {
                 await self?.transportDidFail(error, candidate: pair.local)
             } catch {
-                await self?.checkDidFail(pair, purpose: purpose)
+                await self?.checkSendFailed(transactionID)
             }
         }
+    }
+
+    private func checkSendFailed(_ id: STUNTransactionID) {
+        guard let transaction = transactions.removeValue(forKey: id) else { return }
+        checkDidFail(transaction.pair, purpose: transaction.purpose)
     }
 
     private func scheduleRetransmission(
@@ -554,11 +572,12 @@ public actor ICEAgent {
         attempt: Int
     ) {
         guard transactions[transactionID] != nil, !isClosed else { return }
-        let consentRetransmissionInterval = consentTiming.retransmissionInterval
+        let timing = consentTiming
         let task = Task { [weak self] in
             let delay: Duration
-            if purpose == .consent, let interval = consentRetransmissionInterval {
-                delay = interval
+            if purpose == .consent {
+                // Each follow-up uses a fresh transaction ID in startCheck.
+                delay = timing.retransmissionInterval ?? timing.nextProbeDelay()
             } else {
                 // RFC 8445's initial RTO is 500 ms. The maximum of seven
                 // retries is the protocol's retransmission bound, not a
@@ -681,6 +700,7 @@ public actor ICEAgent {
             checks[transaction.pair]?.nominated = true
             select(transaction.pair)
         case .consent:
+            refreshConsent(for: transaction.pair)
             if connectionState == .disconnected { transitionConnection(to: .connected) }
         }
     }
@@ -831,6 +851,7 @@ public actor ICEAgent {
     }
 
     private func select(_ pair: ICECandidatePair) {
+        guard !consentExpired else { return }
         if let selectedPair {
             // RFC 8445 requires a regular controlling agent to nominate only
             // one pair. Legacy peers can still nominate more than one; a
@@ -842,17 +863,43 @@ public actor ICEAgent {
         cancelChecks()
         transitionConnection(to: .connected)
         emit(.selectedPair(pair))
+        refreshConsent(for: pair)
         startConsentChecks(for: pair)
         transitionToCompletedIfPossible()
     }
 
+    // Only selection or an authenticated response to our own probe extends
+    // the deadline. Unsolicited inbound traffic cannot keep a dead call alive.
+    private func refreshConsent(for pair: ICECandidatePair) {
+        consentExpiryTask?.cancel()
+        let deadline = ContinuousClock.now.advanced(by: consentTiming.expiry)
+        consentExpiryTask = Task { [weak self] in
+            do {
+                try await Task.sleep(until: deadline, clock: .continuous)
+            } catch { return }
+            await self?.expireConsent(for: pair)
+        }
+    }
+
+    private func expireConsent(for pair: ICECandidatePair) {
+        guard !Task.isCancelled, selectedPair == pair, !isClosed else { return }
+        consentExpired = true
+        selectedPair = nil
+        consentTask?.cancel()
+        consentTask = nil
+        consentExpiryTask = nil
+        cancelChecks()
+        transitionConnection(to: .failed)
+    }
+
     private func startConsentChecks(for pair: ICECandidatePair) {
         consentTask?.cancel()
-        let interval = consentTiming.interval
+        let timing = consentTiming
         consentTask = Task { [weak self] in
-            // RFC 7675 permits a consent check at least every 30 seconds.
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
+                do {
+                    try await Task.sleep(for: timing.nextProbeDelay())
+                } catch { return }
                 await self?.startConsentCheck(for: pair)
             }
         }

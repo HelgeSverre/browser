@@ -188,10 +188,9 @@ struct CodecTests {
         #expect(assembler.discardPartialAccessUnit() == nil)
     }
 
-    @Test("VideoToolbox encodes and decodes a synthetic H.264 frame")
-    func h264SyntheticRoundTrip() async throws {
+    private func syntheticKeyFrame(width: Int) async throws -> RTCH264AccessUnit {
         let configuration = try RTCH264EncoderConfiguration(
-            width: 64,
+            width: width,
             height: 64,
             averageBitRate: 128_000,
             frameRate: 30
@@ -212,6 +211,39 @@ struct CodecTests {
                 continuation.resume(throwing: error)
             }
         }
+        return accessUnit
+    }
+
+    @Test func trackDecoderFollowsInBandResolutionChanges() async throws {
+        let first = try await syntheticKeyFrame(width: 64)
+        let resized = try await syntheticKeyFrame(width: 128)
+        let decoder = try RTCTrackDecoder(h264ParameterSets: first.parameterSets)
+        defer { decoder.close() }
+        for (unit, expected) in [(first, 64), (resized, 128), (first, 64)] {
+            let width: Int = try await withCheckedThrowingContinuation { continuation in
+                do {
+                    try decoder.decode(.h264(unit)) { result in
+                        switch result {
+                        case .success(.video(let frame)):
+                            continuation.resume(returning: CVPixelBufferGetWidth(frame.pixelBuffer))
+                        case .success(.audio):
+                            continuation.resume(returning: 0)
+                        case .failure(let error):
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                    try decoder.finish()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+            #expect(width == expected)
+        }
+    }
+
+    @Test("VideoToolbox encodes and decodes a synthetic H.264 frame")
+    func h264SyntheticRoundTrip() async throws {
+        let accessUnit = try await syntheticKeyFrame(width: 64)
         #expect(accessUnit.isKeyFrame)
         #expect(!accessUnit.nalUnits.isEmpty)
         #expect(accessUnit.parameterSets.count >= 2)

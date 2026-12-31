@@ -1461,18 +1461,32 @@ private actor HeadlessTarget {
             }
         }
         var iterator = signals.makeAsyncIterator()
+        var nextPresentation = ContinuousClock.now
 
         while !Task.isCancelled, generation == documentTaskPumpGeneration {
             guard let current = page else { return }
-            // Collect geometry before reading deadlines. The paint queues observer
-            // callbacks as document tasks and never enters script from layout.
-            if !runsDocumentTask, current.automationNeedsPresentation {
-                let layout = current.makeLayout(viewport: viewport, scale: scale)
-                scrollOffset =
-                    current.takeRequestedScroll(in: layout, preserving: scrollOffset) ?? scrollOffset
-                _ = layout.paint(scroll: scrollOffset)
+            // A burst of messages can mutate styles faster than layout can
+            // paint them. Keep each task and its microtask checkpoint, but
+            // share a rendering opportunity across already due tasks. Always
+            // sample geometry and install wakeups before going to sleep.
+            let deadline: ContinuousClock.Instant?
+            let fetching: Bool
+            let now = ContinuousClock.now
+            if !runsDocumentTask, now < nextPresentation,
+                let due = current.nextTaskDeadline, due <= now
+            {
+                deadline = due
+                fetching = false
+            } else {
+                if !runsDocumentTask, current.automationNeedsPresentation {
+                    let layout = current.makeLayout(viewport: viewport, scale: scale)
+                    scrollOffset =
+                        current.takeRequestedScroll(in: layout, preserving: scrollOffset) ?? scrollOffset
+                    _ = layout.paint(scroll: scrollOffset)
+                }
+                (deadline, fetching) = current.observeTasks(wake)
+                nextPresentation = .now + .seconds(1.0 / 60)
             }
-            let (deadline, fetching) = current.observeTasks(wake)
             if let deadline, deadline <= .now {
                 do {
                     await beginDocumentTask()

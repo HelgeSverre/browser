@@ -404,8 +404,6 @@ final class ScriptMediaTrack: ScriptEventTarget {
         bridge.webAudio.permissionChanged()
         sourceLease.observeEnd(in: bridge)
     }
-    private var remoteAudioOutput: RemoteAudioOutput?
-    private weak var documentAudio: DocumentAudio?
     private var incomingFrameSink: ScriptMediaIncomingFrameSink?
     private var incomingFrameHandlers: [ObjectIdentifier: (RTCTrackRawFrame) -> Void] = [:]
     private let presentationLock = NSLock()
@@ -418,7 +416,6 @@ final class ScriptMediaTrack: ScriptEventTarget {
         device: ScriptMediaDevice? = nil,
         constraints: MediaConstraints = .init(),
         source: (any ScriptMediaCaptureSource)? = nil,
-        documentAudio: DocumentAudio? = nil,
         events: EventInterfaces
     ) {
         self.kind = kind
@@ -426,11 +423,6 @@ final class ScriptMediaTrack: ScriptEventTarget {
         self.device = device
         self.constraints = constraints
         sourceLease = source.map(ScriptMediaCaptureLease.init)
-        if kind == .audio, let documentAudio {
-            let output = documentAudio.makeLiveOutput()
-            remoteAudioOutput = output
-            self.documentAudio = documentAudio
-        }
         listeners = events.listeners.forSingleTarget()
         sourceLease?.acquire(self)
     }
@@ -460,7 +452,6 @@ final class ScriptMediaTrack: ScriptEventTarget {
         incomingFrameSink?.close()
         incomingFrameSink = nil
         presentationLock.withLock { incomingFrameHandlers.removeAll() }
-        stopRemoteAudioOutput()
         removeOutgoingFrameHandlers()
         sourceLease?.release(id)
         sourceLease = nil
@@ -566,11 +557,8 @@ final class ScriptMediaTrack: ScriptEventTarget {
             guard let self else { return }
             if case .audio(let pcm, _) = frame { audioStatistics?.record(pcm: pcm) }
             guard let frame = self.outputGate.output(frame) else { return }
-            let state = self.presentationLock.withLock {
-                (self.remoteAudioOutput, Array(self.incomingFrameHandlers.values))
-            }
-            if case .audio(let pcm, _) = frame { state.0?.enqueue(pcm) }
-            for handler in state.1 { handler(frame) }
+            let handlers = self.presentationLock.withLock { Array(self.incomingFrameHandlers.values) }
+            for handler in handlers { handler(frame) }
         }
     }
 
@@ -588,7 +576,6 @@ final class ScriptMediaTrack: ScriptEventTarget {
     func removeIncomingFrameSink() {
         incomingFrameSink?.close()
         incomingFrameSink = nil
-        presentationLock.withLock { incomingFrameHandlers.removeAll() }
     }
 
     func apply(_ requested: MediaConstraints) throws {
@@ -641,24 +628,10 @@ final class ScriptMediaTrack: ScriptEventTarget {
         guard !ended else { return }
         ended = true
         removeIncomingFrameSink()
+        presentationLock.withLock { incomingFrameHandlers.removeAll() }
         removeOutgoingFrameHandlers()
         sourceLease?.release(id)
         sourceLease = nil
-        stopRemoteAudioOutput()
-    }
-
-    func setAudioOutputRoute(_ routingID: String?) throws {
-        let output = presentationLock.withLock { remoteAudioOutput }
-        try output?.setOutputDevice(routingID)
-    }
-
-    private func stopRemoteAudioOutput() {
-        let remoteAudioOutput = presentationLock.withLock {
-            defer { self.remoteAudioOutput = nil }
-            return self.remoteAudioOutput
-        }
-        guard let remoteAudioOutput else { return }
-        documentAudio?.detachLiveOutput(remoteAudioOutput)
     }
 
     static func require(_ value: JSValue) throws -> (JSObject, ScriptMediaTrack) {
@@ -847,7 +820,6 @@ enum ScriptMedia {
         source: (any ScriptMediaCaptureSource)? = nil,
         prototype: JSObject,
         context: JSContext,
-        documentAudio: DocumentAudio? = nil,
         events: EventInterfaces
     ) -> JSObject {
         let track = ScriptMediaTrack(
@@ -856,7 +828,6 @@ enum ScriptMedia {
             device: device,
             constraints: constraints,
             source: source,
-            documentAudio: documentAudio,
             events: events
         )
         return makeTrack(track, prototype: prototype, context: context)
@@ -928,7 +899,6 @@ enum ScriptMedia {
             kind: kind,
             prototype: prototype,
             context: bridge.context,
-            documentAudio: bridge.audio,
             events: bridge.events
         )
     }

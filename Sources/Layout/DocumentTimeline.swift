@@ -1099,6 +1099,7 @@ package final class DocumentTimeline {
 
     private let clock: @Sendable () -> Instant
     private var scriptInstant: Instant?
+    var isRunningScript: Bool { scriptInstant != nil }
     let origin: Instant
     var states = [Target: State]()
     var animatedTargets: Set<Target> = []

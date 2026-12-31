@@ -1172,6 +1172,49 @@ struct HeadlessBrowserHostTests {
         #expect(try await reports("true,false,true/40,60") == .string("true,false,true/40,60"))
     }
 
+    @Test func burstOfStyleChangesPreservesMicrotasksAndPresentsFinalGeometry() async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "https://parent.example.test/observers",
+            width: 400,
+            height: 300,
+            userContextId: nil
+        )
+        func evaluate(_ script: String) async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: script,
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        _ = try await evaluate(
+            """
+            window.completed = 0;
+            window.ordered = true;
+            for (let i = 0; i < 64; ++i) {
+              setTimeout(() => {
+                if (window.completed !== i) window.ordered = false;
+                box.style.width = (41 + i) + "px";
+                Promise.resolve().then(() => ++window.completed);
+              }, 0);
+            }
+            """
+        )
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            if try await evaluate("widths[widths.length - 1] === 104") == .bool(true) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        #expect(
+            try await evaluate("[window.ordered,window.completed,widths[widths.length-1]].join()")
+                == .string("true,64,104")
+        )
+    }
+
     @Test func servicesDynamicFramesAndDescendantTimersAfterEvaluation() async throws {
         let host = frameHost()
         defer { Task { await host.closeBrowser() } }

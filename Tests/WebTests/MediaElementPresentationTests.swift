@@ -9,6 +9,7 @@ import WebRTC
 
 @Suite("Media element stream presentation")
 struct MediaElementPresentationTests {
+
     private final class LocalVideoSource: ScriptMediaRawFrameSource, @unchecked Sendable {
         private let lock = NSLock()
         private var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
@@ -68,6 +69,121 @@ struct MediaElementPresentationTests {
 
         #expect(page.title == "true,true")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func slowDocumentTurnsDoNotStarveOtherPlayers() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: "<script>void 0;</script><audio muted autoplay></audio><audio muted autoplay></audio>",
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession(), now: { clock.withLock { $0 } })
+        let bridge = try #require(page.scripts)
+        let audio = try ScriptMedia.makeRemoteTrack(kind: .audio, in: bridge)
+        let stream = try ScriptMedia.makeStream(tracks: [audio], in: bridge.context, events: bridge.events)
+        bridge.context.setHostFunction("remoteStream") { _ in .object(stream) }
+        _ = try bridge.context.evaluate(
+            """
+            const updated = new Set();
+            for (const player of document.querySelectorAll('audio')) {
+                player.addEventListener('timeupdate', () => updated.add(player));
+                player.srcObject = remoteStream();
+            }
+            """
+        )
+        bridge.checkpoint()
+        let track = try #require(audio.hostState as? ScriptMediaTrack)
+        let pcm = try RTCPCMFrame(samples: [0], sampleRate: 48000, channelCount: 1)
+        track.makeIncomingFrameSink().deliver(.audio(pcm, timestamp: 0))
+        let presentation = bridge.mediaPresentation
+        _ = try presentation.deliver(before: nil, in: bridge)
+        // Both timers are overdue on each turn. The oldest deadline must
+        // advance so later frame notifications get a turn as well.
+        for _ in 0..<2 {
+            clock.withLock { $0 += .seconds(1) }
+            let deadline = try #require(presentation.nextDeadline)
+            _ = try presentation.deliver(before: deadline, in: bridge)
+        }
+        #expect(try bridge.context.evaluate("updated.size").description == "2")
+    }
+
+    @Test func addingAnAudibleTrackRechecksPlaybackPermission() async throws {
+        let page = Page(
+            html: "<script>void 0;</script><video autoplay></video>",
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        let video = try ScriptMedia.makeRemoteTrack(kind: .video, in: bridge)
+        let audio = try ScriptMedia.makeRemoteTrack(kind: .audio, in: bridge)
+        let stream = try ScriptMedia.makeStream(tracks: [video], in: bridge.context, events: bridge.events)
+        bridge.context.setHostFunction("remoteStream") { _ in .object(stream) }
+        bridge.context.setHostFunction("remoteAudio") { _ in .object(audio) }
+        _ = try bridge.context.evaluate(
+            "const player = document.querySelector('video'); player.srcObject = remoteStream()"
+        )
+        bridge.checkpoint()
+        #expect(try bridge.context.evaluate("player.paused").description == "false")
+        _ = try bridge.context.evaluate("remoteStream().addTrack(remoteAudio())")
+        bridge.checkpoint()
+        #expect(try bridge.context.evaluate("player.paused").description == "true")
+    }
+
+    @Test(arguments: ["audio", "video"])
+    func audioOnlyStreamStartsOnPCMAndPauses(tag: String) async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: "<script>void 0;</script><\(tag) muted></\(tag)>",
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession(), now: { clock.withLock { $0 } })
+        let bridge = try #require(page.scripts)
+        let output = TestWebAudioOutput()
+        bridge.audio.makeWebAudioOutput = { _ in output }
+        let object = try ScriptMedia.makeRemoteTrack(kind: .audio, in: bridge)
+        let stream = try ScriptMedia.makeStream(tracks: [object], in: bridge.context, events: bridge.events)
+        let track = try #require(object.hostState as? ScriptMediaTrack)
+        let sink = track.makeIncomingFrameSink()
+        bridge.context.setHostFunction("remoteStream") { _ in .object(stream) }
+        _ = try bridge.context.evaluate(
+            """
+            const player = document.querySelector('audio,video');
+            player.srcObject = remoteStream();
+            player.play().then(() => document.title = 'playing', e => document.title = e.name);
+            """
+        )
+        bridge.checkpoint()
+        let pcm = try RTCPCMFrame(samples: [16384, -16384], sampleRate: 48000, channelCount: 1)
+        sink.deliver(.audio(pcm, timestamp: 0))
+        _ = try bridge.mediaPresentation.deliver(before: nil, in: bridge)
+        bridge.checkpoint()
+        #expect(page.title == "playing")
+        clock.withLock { $0 += .seconds(1) }
+        let state = try bridge.context.evaluate(
+            "[player.srcObject === remoteStream(), player.paused, player.readyState, player.currentTime].join()"
+        )
+        #expect(state.description == "true,false,4,1")
+        #expect(output.frames.isEmpty)
+        bridge.audio.activated = true
+        _ = try bridge.context.evaluate("player.volume = 0.5; player.muted = false")
+        sink.deliver(.audio(pcm, timestamp: 1))
+        #expect(output.frames.first?.samples == [0.25, -0.25])
+        _ = try bridge.context.evaluate("player.pause()")
+        sink.deliver(.audio(pcm, timestamp: 2))
+        #expect(output.frames.count == 1)
+        clock.withLock { $0 += .seconds(1) }
+        #expect(
+            try bridge.context.evaluate("[player.paused,player.currentTime].join()").description == "true,1"
+        )
+        _ = try bridge.context.evaluate("player.srcObject = null")
+        #expect(output.stopped)
+        #expect(
+            try bridge.context.evaluate("[player.srcObject === null,player.readyState].join()").description
+                == "true,0"
+        )
     }
 
     @Test(arguments: [false, true])

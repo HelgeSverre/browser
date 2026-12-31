@@ -1,6 +1,7 @@
 import Foundation
 import JavaScript
 import Networking
+import Synchronization
 import Testing
 import WebRTC
 
@@ -8,6 +9,32 @@ import WebRTC
 
 @Suite("WebRTC RTP binding state")
 struct ScriptRTCRTPTests {
+    @Test func queuedMessagesRunInOrderWithCheckpointsAndYieldToOtherSources() {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let queue = ScriptRTCEventQueue { clock.withLock { $0 } }
+        let channel = UUID()
+        for i in 1...3 {
+            queue.inbox.post(.init(identifier: i, event: .message(channel, Data(), binary: true)), at: start)
+        }
+        queue.inbox.post(.init(identifier: 4, event: .bufferedAmountDrained(channel, bytes: 1)), at: start)
+        queue.inbox.post(.init(identifier: 5, event: .channelClosed(channel)), at: start)
+        var order: [Int] = []
+        func turn(_ deadline: ContinuousClock.Instant) -> Bool {
+            queue.deliver(before: deadline, checkpoint: { order.append(0) }) { reply in
+                order.append(reply.identifier)
+                if reply.identifier == 2 { clock.withLock { $0 += .milliseconds(50) } }
+            }
+        }
+        #expect(turn(start))
+        #expect(order == [1, 0, 2])
+        #expect(!turn(start + .milliseconds(10)))
+        #expect(turn(start + .milliseconds(50)))
+        #expect(order == [1, 0, 2, 3, 0, 4])
+        #expect(turn(start + .milliseconds(50)))
+        #expect(order == [1, 0, 2, 3, 0, 4, 5])
+    }
+
     private final class FrameSource: ScriptMediaRawFrameSource {
         private(set) var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
 
@@ -424,13 +451,47 @@ struct ScriptRTCRTPTests {
         let peer = ScriptRTCRtpPeerState()
         peer.addTransceiver(transceiver)
 
-        peer.removeSender(sender)
+        #expect(try !peer.removeSender(sender))
 
         #expect(peer.senders().count == 1)
         #expect(peer.receivers().count == 1)
         #expect(sender.trackObject == nil)
         #expect(transceiver.stopped == false)
         #expect(transceiver.direction == "sendrecv")
+    }
+
+    @Test func removingOneOfTwoVideoSendersOnlyStopsSendingOnItsOwnSection() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const pc = new RTCPeerConnection();
+                  const camera = pc.addTransceiver("video");
+                  const display = pc.addTransceiver("video", { direction: "sendonly" });
+                  await camera.sender.replaceTrack(display.receiver.track);
+                  await display.sender.replaceTrack(camera.receiver.track);
+                  const other = new RTCPeerConnection();
+                  other.removeTrack(camera.sender);
+                  pc.removeTrack(display.sender);
+                  const sections = (await pc.createOffer()).sdp.split("m=video");
+                  const keptCamera = camera.sender.track === display.receiver.track;
+                  pc.removeTrack(camera.sender);
+                  document.title = [
+                    keptCamera, sections[1].includes("a=sendrecv"),
+                    sections[2].includes("a=inactive"), display.sender.track === null,
+                    camera.direction === "recvonly", pc.getSenders().length === 2
+                  ].join(",");
+                  pc.close();
+                  other.close();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func transceiverDirectionRequiresValidLiveDirection() throws {
@@ -497,6 +558,75 @@ struct ScriptRTCRTPTests {
 
         #expect(changes == 3)
         #expect(mutations == 0)
+    }
+
+    @Test func incomingAudioKeepsDecodingAcrossSenderChangesWithoutDocumentTasks() async throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let track = ScriptMediaTrack(kind: .audio, events: events)
+        guard case .object(let object) = try context.evaluate("({})") else {
+            Issue.record("Expected track object")
+            return
+        }
+        object.hostState = track
+        let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: object)
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        let identity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let transport = PeerTransport(identity: identity, interfacePolicy: .loopbackOnly)
+        let bridge = ScriptRTCMediaBridge(transport: transport)
+        // The transport acquires this callback before SDP configures a receiver.
+        let receive = bridge.receiveFrame
+        defer {
+            bridge.remove(mid: "0", sender: sender, receiver: receiver)
+            transport.close()
+            context.invalidate()
+        }
+        let samples = Mutex(0)
+        let resume = DispatchSemaphore(value: 0)
+        track.addIncomingFrameHandler(for: receiver) { frame in
+            guard case .audio(let pcm, _) = frame else { return }
+            let first = samples.withLock { total in
+                defer { total += pcm.samples.count }
+                return total == 0
+            }
+            if first { _ = resume.wait(timeout: .now() + 2) }
+        }
+        bridge.configure(
+            mid: "0",
+            codec: .pcmu,
+            remoteSSRC: 42,
+            sender: sender,
+            receiver: receiver,
+            sends: false,
+            receives: true
+        )
+        let frame = RTPFrame(timestamp: 0, payload: Data(repeating: 0xff, count: 160))
+        receive("unknown", frame)
+        receive("0", frame)
+        for _ in 0..<100 {
+            if samples.withLock({ $0 > 0 }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(samples.withLock { $0 } == 160)
+        // Leave the second frame queued on the serial decoder while the
+        // sender starts. Its receiver and SSRC have not changed.
+        receive("0", RTPFrame(timestamp: 160, payload: frame.payload))
+        try sender.replaceTrack(object, kind: "audio")
+        bridge.configure(
+            mid: "0",
+            codec: .pcmu,
+            remoteSSRC: 42,
+            sender: sender,
+            receiver: receiver,
+            sends: true,
+            receives: true
+        )
+        resume.signal()
+        for _ in 0..<100 {
+            if samples.withLock({ $0 >= 320 }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(samples.withLock { $0 } == 320)
     }
 
     @Test func mediaBridgeBindsOnlyNegotiatedSendAndReceiveDirections() throws {

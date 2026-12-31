@@ -10,13 +10,11 @@ extension StyleSheet {
         var roots = [(document, self)]
         while let (root, sheet) = roots.popLast() {
             let host = root.documentFragmentHost
+            let rules = sheet.userActionRules(width: viewportWidth, height: viewportHeight)
             func collect(_ element: Node) {
                 var ancestors = AncestorCheck(element, shadowHost: host)
-                sheet.forEachCandidateIncludingPseudoElements(for: element) { rule in
-                    guard !rule.selector.userActions.isEmpty,
-                        rule.mediaMatches(viewportWidth, height: viewportHeight),
-                        ancestors.mayMatch(rule.selector)
-                    else { return }
+                rules.forEachCandidate(for: element) { rule in
+                    guard ancestors.mayMatch(rule.selector) else { return }
                     candidates.append(.init(node: element, selector: rule.selector, host: host))
                 }
                 sheet.userStyles?.forEachCandidate(for: element) { rule in

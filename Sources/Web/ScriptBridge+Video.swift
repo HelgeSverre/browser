@@ -341,9 +341,11 @@ extension ScriptBridge {
         try wrappedElement(receiver, as: .webHTMLMediaElement)
     }
 
-    private func videoElementIfVideo(_ receiver: JSValue) throws -> VideoElement? {
+    private func timelineElement(_ receiver: JSValue) throws -> VideoElement? {
         let node = try mediaNode(receiver)
-        guard node.htmlInterface == .webHTMLVideoElement else { return nil }
+        guard node.htmlInterface == .webHTMLVideoElement || mediaPresentation.isBound(to: node) else {
+            return nil
+        }
         return video.element(for: node)
     }
 
@@ -359,7 +361,7 @@ extension ScriptBridge {
         for name in ["paused", "ended", "seeking"] {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                guard let element = try videoElementIfVideo(receiver) else {
+                guard let element = try timelineElement(receiver) else {
                     let element = audio.element(for: try mediaNode(receiver))
                     switch name {
                     case "paused": return .boolean(element.paused)
@@ -377,13 +379,13 @@ extension ScriptBridge {
         for name in ["networkState", "readyState"] {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                guard let element = try videoElementIfVideo(receiver) else { return .number(0) }
+                guard let element = try timelineElement(receiver) else { return .number(0) }
                 return .number(Double(name == "networkState" ? element.networkState : element.readyState))
             }
         }
         prototype.getter("currentSrc") { [weak self] receiver in
             guard let self else { return .undefined }
-            guard let element = try videoElementIfVideo(receiver) else {
+            guard let element = try timelineElement(receiver) else {
                 let node = try mediaNode(receiver)
                 return reflectedURL(node["src"], of: node)
             }
@@ -391,14 +393,14 @@ extension ScriptBridge {
         }
         prototype.getter("duration") { [weak self] receiver in
             guard let self else { return .undefined }
-            let duration = try videoElementIfVideo(receiver).map(\.duration) ?? Double.nan
+            let duration = try timelineElement(receiver).map(\.duration) ?? Double.nan
             return .number(duration)
         }
         prototype.getter("error") { [weak self] receiver in
             guard let self else { return .undefined }
             let code: Int
             let message: String
-            if let element = try videoElementIfVideo(receiver) {
+            if let element = try timelineElement(receiver) {
                 guard let errCode = element.errorCode else { return .null }
                 code = errCode
                 message = element.errorMessage
@@ -415,7 +417,7 @@ extension ScriptBridge {
         for name in ["buffered", "played", "seekable"] {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                guard let element = try videoElementIfVideo(receiver) else {
+                guard let element = try timelineElement(receiver) else {
                     return makeTimeRanges([])
                 }
                 let ranges: [ClosedRange<Double>]
@@ -488,12 +490,12 @@ extension ScriptBridge {
             "muted",
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                if let element = try videoElementIfVideo(receiver) { return .boolean(element.muted) }
+                if let element = try timelineElement(receiver) { return .boolean(element.muted) }
                 return .boolean(audio.element(for: try mediaNode(receiver)).muted)
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
-                if let element = try videoElementIfVideo(receiver) {
+                if let element = try timelineElement(receiver) {
                     element.muted = value.isTruthy
                     try video.applyVolume(element, in: self)
                 } else {
@@ -525,7 +527,7 @@ extension ScriptBridge {
                 name,
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
-                    guard let element = try videoElementIfVideo(receiver) else {
+                    guard let element = try timelineElement(receiver) else {
                         return .number(1)
                     }
                     switch name {
@@ -540,7 +542,7 @@ extension ScriptBridge {
                     guard number.isFinite else {
                         throw JSError.type("Expected a finite media rate or volume")
                     }
-                    guard let element = try videoElementIfVideo(receiver) else {
+                    guard let element = try timelineElement(receiver) else {
                         if name == "volume", !(0...1).contains(number) {
                             throw JSHostException("IndexSizeError", "Volume must be between zero and one")
                         }
@@ -579,12 +581,12 @@ extension ScriptBridge {
             "preservesPitch",
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                let preservesPitch = try videoElementIfVideo(receiver).map(\.preservesPitch) ?? true
+                let preservesPitch = try timelineElement(receiver).map(\.preservesPitch) ?? true
                 return .boolean(preservesPitch)
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
-                if let element = try videoElementIfVideo(receiver) {
+                if let element = try timelineElement(receiver) {
                     element.preservesPitch = value.isTruthy
                 }
             }
@@ -594,7 +596,7 @@ extension ScriptBridge {
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
                 let currentTime =
-                    try videoElementIfVideo(receiver).flatMap {
+                    try timelineElement(receiver).flatMap {
                         mediaPresentation.currentTime(for: $0.node) ?? $0.currentTime
                     } ?? 0
                 return .number(currentTime)
@@ -603,21 +605,21 @@ extension ScriptBridge {
                 guard let self else { return }
                 let time = try context.number(value)
                 guard time.isFinite else { throw JSError.type("Expected a finite media time") }
-                if let element = try videoElementIfVideo(receiver) {
+                if let element = try timelineElement(receiver) {
                     try video.seek(element, to: time, in: self)
                 }
             }
         )
         prototype.method("load", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
-            if let element = try videoElementIfVideo(receiver) {
+            if let element = try timelineElement(receiver) {
                 try video.load(element, in: self)
             }
             return .undefined
         }
         prototype.method("play", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
-            guard let element = try videoElementIfVideo(receiver) else {
+            guard let element = try timelineElement(receiver) else {
                 return try audio.play(audio.element(for: mediaNode(receiver)), in: self)
             }
             if let promise = try mediaPresentation.play(node: element.node, in: self) { return promise }
@@ -625,7 +627,7 @@ extension ScriptBridge {
         }
         prototype.method("pause", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
-            if let element = try videoElementIfVideo(receiver) {
+            if let element = try timelineElement(receiver) {
                 if !(try mediaPresentation.pause(node: element.node, in: self)) {
                     try video.pause(element, in: self)
                 }
@@ -638,7 +640,7 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let time = try context.number(arguments.first ?? .undefined)
             guard time.isFinite else { throw JSError.type("Expected a finite media time") }
-            if let element = try videoElementIfVideo(receiver) {
+            if let element = try timelineElement(receiver) {
                 try video.seek(element, to: time, in: self)
             }
             return .undefined
@@ -650,6 +652,7 @@ extension ScriptBridge {
         }
         reflectString("preload", on: prototype, kind: .webHTMLMediaElement)
         textTracks.installMediaElementMembers(on: prototype, in: self)
+        installSourceObject(on: prototype)
         ScriptAudioOutput.installMediaElement(on: prototype, in: self)
     }
 
@@ -769,6 +772,5 @@ extension ScriptBridge {
             try context.resolve(promise, with: .object(winObj))
             return promise.value
         }
-        installSourceObject(on: prototype)
     }
 }

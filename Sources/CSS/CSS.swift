@@ -3372,11 +3372,17 @@ public struct StyleSheet: Sendable {
         return registrations
     }
 
-    func forEachCandidateIncludingPseudoElements(for node: Node, _ visit: (SelectorRule) -> Void) {
-        rules.forEachCandidate(for: node, visit)
-        for buckets in pseudoElementRules.values {
-            buckets.forEachCandidate(for: node, visit)
+    /// A user-action snapshot visits every element. Index just the dynamic
+    /// selectors once, including pseudo-elements, before walking the tree.
+    func userActionRules(width: Double, height: Double?) -> RuleBuckets {
+        var actions = RuleBuckets()
+        func collect(_ rule: SelectorRule) {
+            guard !rule.selector.userActions.isEmpty, rule.mediaMatches(width, height: height) else { return }
+            actions.append(rule)
         }
+        rules.forEachRule(collect)
+        for buckets in pseudoElementRules.values { buckets.forEachRule(collect) }
+        return actions
     }
 
     func forEachSlottedCandidateIncludingPseudoElements(

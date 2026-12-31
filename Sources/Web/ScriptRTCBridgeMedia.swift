@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Synchronization
 import WebRTC
 
 /// Connects document-owned media tracks to the encoded WebRTC transport without
@@ -51,6 +52,13 @@ final class ScriptRTCMediaBridge {
 
         func requestKeyFrame() {
             lock.withLock { needsKeyFrame = true }
+        }
+
+        func resetEncoder() {
+            lock.withLock {
+                encoder = nil
+                needsKeyFrame = true
+            }
         }
 
         func encode(_ raw: RTCTrackRawFrame) {
@@ -237,7 +245,20 @@ final class ScriptRTCMediaBridge {
     }
 
     private let transport: PeerTransport
-    private var endpoints: [String: Endpoint] = [:]
+    // The transport can enqueue frames directly on the serial decoder
+    // queues. Only the document executor modifies the negotiated mapping.
+    private final class Endpoints: Sendable {
+        private let values = Mutex<[String: Endpoint]>([:])
+
+        subscript(mid: String) -> Endpoint? {
+            get { values.withLock { $0[mid] } }
+            set { values.withLock { $0[mid] = newValue } }
+        }
+
+        func removeAll() { values.withLock { $0.removeAll() } }
+    }
+
+    private let endpoints = Endpoints()
     private var activeMids: Set<String> = []
     private var outgoingTracks: [String: (track: ScriptMediaTrack, owner: JSObject)] = [:]
 
@@ -256,13 +277,17 @@ final class ScriptRTCMediaBridge {
         let receiverTrack = receiver.trackObject?.hostState as? ScriptMediaTrack
         let receiverID = receives ? receiverTrack.map(ObjectIdentifier.init) : nil
         let sendingTrack = sends && codec.canEncode ? sender.trackObject?.hostState as? ScriptMediaTrack : nil
-        // Adding another MID should not discard an existing stream's reference
-        // pictures or interrupt capture on an unchanged transceiver.
+        // Replacing a camera may change the encoder dimensions. It must
+        // not discard the remote decoder's parameter sets or references.
         if let current = endpoints[mid], current.codec == codec, current.localSSRC == localSSRC,
             current.remoteSSRC == remoteSSRC, current.receiverID == receiverID,
-            outgoingTracks[mid]?.track === sendingTrack,
-            sendingTrack == nil || outgoingTracks[mid]?.owner === sender.wrapperObject
+            current.outboundVideo === sender.transceiver?.outboundVideo
         {
+            if outgoingTracks[mid]?.track !== sendingTrack
+                || (sendingTrack != nil && outgoingTracks[mid]?.owner !== sender.wrapperObject)
+            {
+                replaceCapture(mid: mid, track: sendingTrack, owner: sender.wrapperObject)
+            }
             return
         }
         receiver.setAudioSource(receives ? remoteSSRC : nil)
@@ -278,15 +303,20 @@ final class ScriptRTCMediaBridge {
             transport: transport,
             inboundSink: sink,
             receiverID: receiverID,
-            outboundVideo: sends ? sender.transceiver?.outboundVideo : nil,
+            outboundVideo: sender.transceiver?.outboundVideo,
             inboundVideo: receives ? sender.transceiver?.inboundVideo : nil
         )
         endpoints[mid] = endpoint
+        replaceCapture(mid: mid, track: sendingTrack, owner: sender.wrapperObject)
+    }
+
+    private func replaceCapture(mid: String, track: ScriptMediaTrack?, owner: JSObject?) {
         if let previous = outgoingTracks.removeValue(forKey: mid) {
             previous.track.removeOutgoingFrameHandler(for: previous.owner)
+            endpoints[mid]?.resetEncoder()
         }
-        if let senderObject = sender.wrapperObject, let sendingTrack {
-            outgoingTracks[mid] = (sendingTrack, senderObject)
+        if let track, let owner {
+            outgoingTracks[mid] = (track, owner)
             if activeMids.contains(mid) { startSending(mid: mid) }
         }
     }
@@ -314,9 +344,13 @@ final class ScriptRTCMediaBridge {
         }
     }
 
-    func receive(_ frame: RTPFrame, mid: String) { endpoints[mid]?.receive(frame) }
+    var receiveFrame: @Sendable (String, RTPFrame) -> Void {
+        { [endpoints] mid, frame in endpoints[mid]?.receive(frame) }
+    }
 
-    func requestKeyFrame(mid: String) { endpoints[mid]?.requestKeyFrame() }
+    var requestKeyFrame: @Sendable (String) -> Void {
+        { [endpoints] mid in endpoints[mid]?.requestKeyFrame() }
+    }
 
     func remove(mid: String, sender: ScriptRTCRtpSender?, receiver: ScriptRTCRtpReceiver?) {
         activeMids.remove(mid)
