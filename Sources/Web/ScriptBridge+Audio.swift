@@ -22,6 +22,7 @@ extension DocumentInput.Action {
         case .key(let key, let down):
             (down || key.code == "Space") && key.key != "Escape"
                 && !key.modifiers.metaKey && !key.modifiers.ctrlKey && !key.modifiers.altKey
+        case .media: true
         default: false
         }
     }

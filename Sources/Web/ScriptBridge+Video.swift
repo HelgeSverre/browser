@@ -278,7 +278,7 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)
             let promise = try context.makePromise()
-            guard owner === document, let element = pictureInPictureElement else {
+            guard owner === document, try leavePictureInPicture() else {
                 try context.reject(
                     promise,
                     because: JSHostException(
@@ -287,12 +287,6 @@ extension ScriptBridge {
                     )
                 )
                 return promise.value
-            }
-            let windowObj = pipWindowObject
-            pictureInPictureElement = nil
-            pipWindowObject = nil
-            if let windowObj, case .object(let targetObj) = wrap(element) {
-                try dispatchPiPEvent("leavepictureinpicture", windowObject: windowObj, on: targetObj)
             }
             try context.resolve(promise, with: .undefined)
             return promise.value
@@ -764,41 +758,63 @@ extension ScriptBridge {
         prototype.method("requestPictureInPicture", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
-            let element = video.element(for: node)
             let promise = try context.makePromise()
-            if node["disablepictureinpicture"] != nil {
-                try context.reject(
-                    promise,
-                    because: JSHostException(
-                        "InvalidStateError",
-                        "Picture-in-picture is disabled on this element"
-                    )
-                )
-                return promise.value
+            do {
+                try context.resolve(promise, with: .object(try enterPictureInPicture(node)))
+            } catch let error as JSHostException {
+                try context.reject(promise, because: error)
             }
-            guard element.readyState > 0 else {
-                try context.reject(
-                    promise,
-                    because: JSHostException("InvalidStateError", "Video metadata is not loaded")
-                )
-                return promise.value
-            }
-            if let previous = pictureInPictureElement, previous !== node, let prevWin = pipWindowObject,
-                case .object(let prevObj) = wrap(previous)
-            {
-                try dispatchPiPEvent("leavepictureinpicture", windowObject: prevWin, on: prevObj)
-            }
-            let width = element.naturalSize.width > 0 ? element.naturalSize.width : 300
-            let height = element.naturalSize.height > 0 ? element.naturalSize.height : 150
-            let winObj = context.makeHostObject(prototype: pipInterfaces.window)
-            winObj.hostState = ScriptPictureInPictureWindow(width: width, height: height, events: events)
-            pictureInPictureElement = node
-            pipWindowObject = winObj
-            if case .object(let targetObj) = wrap(node) {
-                try dispatchPiPEvent("enterpictureinpicture", windowObject: winObj, on: targetObj)
-            }
-            try context.resolve(promise, with: .object(winObj))
             return promise.value
         }
+    }
+
+    /// Whether a request to show a video in picture in picture would be granted now.
+    func canEnterPictureInPicture(_ node: Node) -> Bool {
+        !isClosed && node["disablepictureinpicture"] == nil && video.element(for: node).readyState > 0
+    }
+
+    /// Makes a video the document's picture-in-picture element, for script and for the host's
+    /// menu alike. The page reports the change to the host, which shows the picture.
+    @discardableResult
+    func enterPictureInPicture(_ node: Node) throws -> JSObject {
+        let element = video.element(for: node)
+        if node["disablepictureinpicture"] != nil {
+            throw JSHostException("InvalidStateError", "Picture-in-picture is disabled on this element")
+        }
+        guard element.readyState > 0 else {
+            throw JSHostException("InvalidStateError", "Video metadata is not loaded")
+        }
+        if pictureInPictureElement === node, let pipWindowObject { return pipWindowObject }
+        if let previous = pictureInPictureElement, previous !== node, let prevWin = pipWindowObject,
+            case .object(let prevObj) = wrap(previous)
+        {
+            try dispatchPiPEvent("leavepictureinpicture", windowObject: prevWin, on: prevObj)
+        }
+        let width = element.naturalSize.width > 0 ? element.naturalSize.width : 300
+        let height = element.naturalSize.height > 0 ? element.naturalSize.height : 150
+        let winObj = context.makeHostObject(prototype: pipInterfaces.window)
+        winObj.hostState = ScriptPictureInPictureWindow(width: width, height: height, events: events)
+        pictureInPictureElement = node
+        pipWindowObject = winObj
+        if case .object(let targetObj) = wrap(node) {
+            try dispatchPiPEvent("enterpictureinpicture", windowObject: winObj, on: targetObj)
+        }
+        return winObj
+    }
+
+    /// Ends picture in picture, for script and for the host alike. False when no element was in it.
+    @discardableResult
+    func leavePictureInPicture() throws -> Bool {
+        guard let element = pictureInPictureElement else {
+            pipWindowObject = nil
+            return false
+        }
+        let windowObj = pipWindowObject
+        pictureInPictureElement = nil
+        pipWindowObject = nil
+        if let windowObj, case .object(let targetObj) = wrap(element) {
+            try dispatchPiPEvent("leavepictureinpicture", windowObject: windowObj, on: targetObj)
+        }
+        return true
     }
 }

@@ -214,6 +214,8 @@ public final class Page {
         didSet { clientGeometry?.trace = forcedLayoutTrace }
     }
     var untrackedDownloads: [FrameDownload] = []
+    /// The picture-in-picture element and its decoder as last reported to the host.
+    private var reportedPictureInPicture: (node: ObjectIdentifier, decoder: ObjectIdentifier?)?
     /// A remote control command that has not started to wait for a promise yet ends too.
     var endsAutomationWaits = false
     let navigatorOverrides = NavigatorOverrides()
@@ -2698,6 +2700,12 @@ public final class Page {
         package var hasNonPassiveWheelListeners = false
         /// A file that a link in a frame led to, for the host to track.
         package var download: FrameDownload?
+        /// What the pointer asked for a context menu on, unless the page kept the menu closed.
+        package var contextMenu: ContextMenuTarget?
+        /// The PNG that `MediaCommand.captureFrame` answered with.
+        package var mediaFrame: Data?
+        /// The picture-in-picture element of this document or of a frame in it changed.
+        package var pictureInPicture: PictureInPictureChange?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -3227,7 +3235,9 @@ public final class Page {
     ) async throws -> TaskUpdate? {
         try Task.checkCancellation()
         return try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
-            try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
+            reportingPictureInPicture(
+                try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
+            )
         }
     }
 
@@ -3239,8 +3249,22 @@ public final class Page {
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
         try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
-            try await dispatchTask(session: session, input: input, isolation: isolation)
+            reportingPictureInPicture(
+                try await dispatchTask(session: session, input: input, isolation: isolation)
+            )
         }
+    }
+
+    /// Adds to a task's update what the host has not been told yet about this document's
+    /// picture-in-picture element. A change in a frame has already been added by that frame.
+    private func reportingPictureInPicture(_ update: TaskUpdate?) -> TaskUpdate? {
+        guard var update, update.pictureInPicture == nil else { return update }
+        let current = scripts?.pictureInPictureSource()
+        let reported = reportedPictureInPicture
+        if current?.source.nodeID == reported?.node, current?.decoder == reported?.decoder { return update }
+        reportedPictureInPicture = current.map { ($0.source.nodeID, $0.decoder) }
+        update.pictureInPicture = current.map { .entered($0.source) } ?? .left(ObjectIdentifier(document))
+        return update
     }
 
     private func dispatchTask(
@@ -3651,7 +3675,9 @@ public final class Page {
             history: revision == history.revision ? nil : history,
             hasWheelListeners: hasWheelListeners,
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
-            download: download
+            download: download,
+            contextMenu: outcome.contextMenu,
+            mediaFrame: outcome.mediaFrame
         )
     }
 
@@ -3692,7 +3718,10 @@ public final class Page {
             link: update.link,
             hasWheelListeners: hasWheelListeners,
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
-            download: update.download
+            download: update.download,
+            contextMenu: update.contextMenu,
+            mediaFrame: update.mediaFrame,
+            pictureInPicture: update.pictureInPicture
         )
     }
 

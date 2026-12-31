@@ -69,6 +69,8 @@ package struct DocumentInput: Sendable {
         /// A browser-owned menu command for the exact video it identified.
         /// The document revalidates this identity before performing it.
         case fullscreenVideo(ObjectIdentifier)
+        /// A command from the context menu of a media element, for the element it named.
+        case media(MediaCommand, target: ObjectIdentifier)
         case key(KeyboardEventDetails, down: Bool)
     }
 
@@ -194,6 +196,11 @@ final class DocumentInteraction {
     /// Browser chrome can offer fullscreen for a directly identified video
     /// without requiring the page to opt into the native `controls` surface.
     var videoFullscreenAction: ((Node) throws -> Bool)?
+    /// The page describes what a context menu would be for. Input dispatch only decides whether
+    /// the page let the menu open.
+    var contextMenuTarget: ((Node, CGPoint) -> ContextMenuTarget?)?
+    /// Runs a context menu command on a media element and returns the data it answers with.
+    var mediaCommand: ((Node, MediaCommand) throws -> Data?)?
     let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
@@ -260,6 +267,10 @@ final class DocumentInteraction {
         var selectPicker: SelectPicker?
         var clipboardText: String?
         var clipboardEntries: [DataTransfer.Entry] = []
+        /// What the host may open a context menu for.
+        var contextMenu: ContextMenuTarget?
+        /// The PNG that `MediaCommand.captureFrame` answered with.
+        var mediaFrame: Data?
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -328,6 +339,12 @@ final class DocumentInteraction {
             // standard fullscreen request algorithm.
             notifyActivation?(action)
             _ = try videoFullscreenAction?(target)
+        case .media(let command, let id):
+            // The element is found again by identity, so a command for one that has left the
+            // document does nothing. Choosing a menu item is trusted user input.
+            guard let target = element(id) else { break }
+            notifyActivation?(action)
+            result.mediaFrame = try mediaCommand?(target, command)
         case .edit(let command, let id):
             guard let field = focus.focused, ObjectIdentifier(field) == id else { break }
             if case .selectAll = command, field.isListBox {
@@ -676,7 +693,14 @@ final class DocumentInteraction {
                 if let target, mouse.asksForContextMenu {
                     var menu = mouse
                     menu.detail = 0
-                    try sendClick("contextmenu", to: target, mouse: menu, byPointer: true)
+                    let allowed = try sendClick("contextmenu", to: target, mouse: menu, byPointer: true)
+                    // The page answers first. Shift opens the menu even when the page cancels.
+                    if allowed || mouse.modifiers.shiftKey {
+                        result.contextMenu = contextMenuTarget?(
+                            target,
+                            CGPoint(x: mouse.clientX, y: mouse.clientY)
+                        )
+                    }
                 }
             case .up:
                 let original = press
@@ -1246,7 +1270,7 @@ extension DocumentInput.Action {
         case .key(let key, down: true): key.key != "Escape"
         // DocumentInput currently delivers mouse pointers only.
         case .pointer(.down, _, _, _): true
-        case .fullscreenVideo: true
+        case .fullscreenVideo, .media: true
         default: false
         }
     }
