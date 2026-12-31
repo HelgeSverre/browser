@@ -49,6 +49,69 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test(arguments: ["pause", "replace", "fail"])
+    func pendingAudioStartKeepsInputResponsive(_ action: String) async throws {
+        let page = Page(
+            html: """
+                <title>ready/</title><audio src="/clip.wav"></audio>
+                <script>
+                const sound = document.querySelector("audio");
+                sound.onplaying = () => document.title += "playing/";
+                sound.onerror = () => document.title += "error/";
+                document.addEventListener("keydown", () => {
+                  if (sound.paused) {
+                    sound.play().then(() => document.title += "started/",
+                                      e => document.title += e.name + "/");
+                  } else {
+                    document.title += "input/";
+                    if ("\(action)" === "replace") sound.src = "/other.wav";
+                    else if ("\(action)" === "pause") sound.pause();
+                  }
+                });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = makeSession()
+        let output = TestOutput()
+        output.delayStart = true
+        page.audio.makeOutput = { _, finished in
+            output.finished = finished
+            return output
+        }
+        try await page.prepare(session: session)
+        try await pressKey(page, session)
+        try await drainAudioTasks(page, session, until: { !output.pending.isEmpty })
+        #expect(!page.isPlayingAudio)
+        #expect(page.title == "ready/")
+        try await pressKey(page, session)
+        let first = try #require(output.pending.first)
+        let finishFirst = try #require(output.finished)
+        if action == "fail" {
+            #expect(page.title == "ready/input/")
+            first(false)
+            try await drainAudioTasks(page, session)
+            #expect(page.title == "ready/input/error/NotSupportedError/")
+            #expect(!page.isPlayingAudio && !output.playing)
+            return
+        }
+        #expect(page.title == "ready/input/AbortError/")
+        #expect(!output.playing)
+        try await pressKey(page, session)
+        try await drainAudioTasks(page, session, until: { output.pending.count == 2 })
+        first(true)
+        finishFirst(true)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "ready/input/AbortError/")
+        #expect(!page.isPlayingAudio)
+        let second = try #require(output.pending.dropFirst().first)
+        second(true)
+        try await drainAudioTasks(page, session)
+        #expect(page.title == "ready/input/AbortError/playing/started/")
+        #expect(page.isPlayingAudio && output.playing)
+    }
+
     @Test func playbackTracksThePlayerAndReleasesItOnClose() async throws {
         let page = Page(
             html: """
@@ -283,7 +346,9 @@ import Testing
         _ = try await page.runDueTask(session: session, input: input)
     }
 
-    private func drainAudioTasks(_ page: Page, _ session: BrowserSession) async throws {
+    private func drainAudioTasks(_ page: Page, _ session: BrowserSession, until ready: () -> Bool = { false })
+        async throws
+    {
         let (signals, wake) = AsyncStream<Void>.makeStream()
         let timeout = Task {
             try await Task.sleep(for: eventWaitLimit)
@@ -294,7 +359,7 @@ import Testing
             wake.finish()
         }
         var iterator = signals.makeAsyncIterator()
-        while true {
+        while !ready() {
             let (deadline, pending) = page.observeTasks(wake)
             if deadline == nil {
                 guard pending && !page.isPlayingAudio else { break }
@@ -311,10 +376,17 @@ private final class TestOutput: AudioOutput {
     var playing = false
     var finished: (@Sendable (Bool) -> Void)?
     func setOutputDevice(_ routingID: String?) throws {}
-    func play() -> Bool {
+    var delayStart = false
+    var pending: [@Sendable (Bool) -> Void] = []
+    func play(started: @escaping @Sendable (Bool) -> Void) {
         playing = true
-        return true
+        if delayStart {
+            pending.append(started)
+        } else {
+            started(true)
+        }
     }
+    func setMuted(_ muted: Bool) { self.muted = muted }
     func pause() { playing = false }
     func stop() { playing = false }
 }

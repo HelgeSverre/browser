@@ -3,11 +3,10 @@ import CoreAudio
 import Foundation
 
 protocol AudioOutput: AnyObject {
-    var playing: Bool { get }
-    var muted: Bool { get set }
+    func setMuted(_ muted: Bool)
     /// A nil route asks the system to choose the default output device.
     func setOutputDevice(_ routingID: String?) throws
-    func play() -> Bool
+    func play(started: @escaping @Sendable (Bool) -> Void)
     func pause()
     func stop()
 }
@@ -59,7 +58,10 @@ enum AudioOutputDevice {
 /// Decode only in-memory files already fetched and checked by the document.
 /// AVAudioPlayer streams the decoded samples, without allocating a buffer
 /// containing the entire uncompressed recording.
-final class SystemAudioOutput: NSObject, AudioOutput, AVAudioPlayerDelegate {
+/// After initialization only the serial queue touches the player. Starting
+/// the output device may wait for an I/O cycle even on the default route.
+final class SystemAudioOutput: NSObject, AudioOutput, AVAudioPlayerDelegate, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "Browser.Media.AudioPlayer")
     private let player: AVAudioPlayer
     private let finished: @Sendable (Bool) -> Void
 
@@ -71,33 +73,40 @@ final class SystemAudioOutput: NSObject, AudioOutput, AVAudioPlayerDelegate {
         player.delegate = self
     }
 
-    var muted: Bool {
-        get { player.volume == 0 }
-        set { player.volume = newValue ? 0 : 1 }
+    func setMuted(_ muted: Bool) {
+        queue.async { [self] in player.volume = muted ? 0 : 1 }
     }
 
-    var playing: Bool { player.isPlaying }
-
     func setOutputDevice(_ routingID: String?) throws {
-        player.currentDevice = routingID
-        guard routingID == nil || player.currentDevice == routingID else {
-            throw ScriptAudioOutputError.notReadable
+        try queue.sync {
+            player.currentDevice = routingID
+            guard routingID == nil || player.currentDevice == routingID else {
+                throw ScriptAudioOutputError.notReadable
+            }
         }
     }
 
-    func play() -> Bool { player.play() }
-    func pause() { player.pause() }
-
-    func stop() {
-        player.delegate = nil
-        player.stop()
+    func play(started: @escaping @Sendable (Bool) -> Void) {
+        queue.async { [self] in started(player.play()) }
     }
 
+    func pause() {
+        queue.async { [self] in player.pause() }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            player.delegate = nil
+            player.stop()
+        }
+    }
+
+    // Deliver even a very short clip's completion after its start result.
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        finished(flag)
+        queue.async { [finished] in finished(flag) }
     }
 
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
-        finished(false)
+        queue.async { [finished] in finished(false) }
     }
 }
