@@ -194,18 +194,13 @@ struct AudioParamTimeline: Sendable {
     func value(at time: Double) -> Double {
         if head < pending.count, pending[head].automation.isRamp {
             let next = pending[head]
-            let origin: Double
-            switch active.automation {
-            // An approach followed by a ramp never begins: the ramp replaces it.
-            case .target: origin = startValue
-            case .curve(_, _, let end) where time < end: return curveValue(at: time)
-            default: origin = governingValue(at: time)
-            }
+            if let end = active.curveEnd, time < end { return curveValue(at: time) }
+            let origin = rampOrigin(at: time)
             let progress =
                 next.time > active.time ? min((time - active.time) / (next.time - active.time), 1) : 1
             switch next.automation {
             case .linearRamp(let target):
-                return progress < 1 ? origin + (target - origin) * progress : target
+                return Self.linearValue(from: origin, to: target, progress: progress)
             case .exponentialRamp(let target):
                 if progress >= 1 { return target }
                 guard origin != 0, (origin > 0) == (target > 0) else { return origin }
@@ -214,6 +209,16 @@ struct AudioParamTimeline: Sendable {
             }
         }
         return governingValue(at: time)
+    }
+
+    private func rampOrigin(at time: Double) -> Double {
+        // An approach followed by a ramp never begins: the ramp replaces it.
+        if case .target = active.automation { return startValue }
+        return governingValue(at: time)
+    }
+
+    private static func linearValue(from origin: Double, to target: Double, progress: Double) -> Double {
+        progress < 1 ? origin + (target - origin) * progress : target
     }
 
     private func governingValue(at time: Double) -> Double {
@@ -255,10 +260,25 @@ struct AudioParamTimeline: Sendable {
             return AudioGraph.Signal(first)
         }
         var output = [Float](repeating: first, count: count)
-        for offset in 1..<count {
-            let time = Double(frame + offset) / sampleRate
-            advance(to: time)
-            output[offset] = Float(value(at: time))
+        // Within one linear segment the origin and duration are fixed. Leave
+        // curves and blocks containing an event to the per-sample evaluator.
+        if active.curveEnd == nil, head < pending.count,
+            case .linearRamp(let target) = pending[head].automation,
+            pending[head].time > Double(frame + count - 1) / sampleRate
+        {
+            let origin = rampOrigin(at: start)
+            let duration = pending[head].time - active.time
+            for offset in 1..<count {
+                let time = Double(frame + offset) / sampleRate
+                let progress = (time - active.time) / duration
+                output[offset] = Float(Self.linearValue(from: origin, to: target, progress: progress))
+            }
+        } else {
+            for offset in 1..<count {
+                let time = Double(frame + offset) / sampleRate
+                advance(to: time)
+                output[offset] = Float(value(at: time))
+            }
         }
         return AudioGraph.Signal(varying: output)
     }

@@ -417,6 +417,15 @@ struct AudioGraph: Sendable {
             current = initial ?? defaultValue
             timeline = AudioParamTimeline(value: current)
         }
+
+        mutating func render(from frame: Int, sampleRate: Double, input: AudioBus) -> Signal {
+            let count = isAudioRate ? AudioGraph.quantum : 1
+            var signal = timeline.render(from: frame, count: count, sampleRate: sampleRate)
+            current = signal[0]
+            if input.isActive { signal.add(input, count: count) }
+            signal.sanitize(defaultValue: defaultValue, range: range, isCompound: isCompound)
+            return signal
+        }
     }
 
     /// One block of a parameter. A constant block stores a single value.
@@ -753,7 +762,7 @@ struct AudioGraph: Sendable {
                 withEffect(id, as: AudioDelay.self) { $0.write(input) }
                 continue
             }
-            let params = nodes[id]!.params.indices.map { signal(for: ParamID(node: id, index: $0)) }
+            let params = signals(for: id)
             let wasPlaying = nodes[id]!.schedule?.isPlaying == true
             var output = AudioBus.silence
             if step == .readDelay {
@@ -920,22 +929,13 @@ struct AudioGraph: Sendable {
         }
     }
 
-    private mutating func signal(for id: ParamID) -> Signal {
-        let count = nodes[id.node]!.params[id.index].isAudioRate ? Self.quantum : 1
-        var signal = nodes[id.node]!.params[id.index].timeline.render(
-            from: frame,
-            count: count,
-            sampleRate: sampleRate
-        )
-        nodes[id.node]!.params[id.index].current = signal[0]
-        let input = mix(
-            nodes[id.node]!.paramInputs[id.index],
-            as: Channels(count: 1, mode: .explicit)
-        )
-        if input.isActive { signal.add(input, count: count) }
-        let param = nodes[id.node]!.params[id.index]
-        signal.sanitize(defaultValue: param.defaultValue, range: param.range, isCompound: param.isCompound)
-        return signal
+    private mutating func signals(for id: NodeID) -> [Signal] {
+        let inputs = nodes[id]!.paramInputs
+        return inputs.indices.map { index in
+            let sources = inputs[index]
+            let input = sources.isEmpty ? .silence : mix(sources, as: Channels(count: 1, mode: .explicit))
+            return nodes[id]!.params[index].render(from: frame, sampleRate: sampleRate, input: input)
+        }
     }
 
     /// Every node after the nodes it depends on. A delay on a cycle breaks it: the

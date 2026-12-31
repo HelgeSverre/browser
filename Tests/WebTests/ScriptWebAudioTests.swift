@@ -409,6 +409,12 @@ struct ScriptWebAudioTests {
             const results = [
               matches(await render(p => p.setValueAtTime(0, at(100)).linearRampToValueAtTime(1, at(356)),
                                    p => p.value = 0), linear),
+              matches(await render(p => p.setValueCurveAtTime([1, 3], 0, at(96))
+                                         .linearRampToValueAtTime(-1, at(383)).setValueAtTime(2, at(383))),
+                      f => f < 96 ? 1 + 2 * f / 96 : f < 383 ? 3 - 4 * (f - 96) / 287 : 2),
+              matches(await render(p => p.setTargetAtTime(7, at(32), at(16))
+                                         .linearRampToValueAtTime(2, at(320.5))),
+                      f => f < 32 ? 1 : f < 320.5 ? 1 + (f - 32) / 288.5 : 2),
               matches(await render(p => p.setValueAtTime(1, 0).exponentialRampToValueAtTime(4, at(256))),
                       f => f < 256 ? 4 ** (f / 256) : 4),
               matches(await render(p => p.setTargetAtTime(0, at(64), at(32))),
@@ -438,7 +444,7 @@ struct ScriptWebAudioTests {
             """
         )
         #expect(
-            title == "true|true|true|true|true|true|true|true|true|"
+            title == "true|true|true|true|true|true|true|true|true|true|true|"
                 + "RangeError|RangeError|InvalidStateError|NotSupportedError|TypeError"
         )
     }
