@@ -227,7 +227,10 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
         super.init(sampleRate: sampleRate)
     }
 
-    deinit { timer?.cancel() }
+    deinit {
+        timer?.setEventHandler {}
+        timer?.cancel()
+    }
 
     var sink: AudioContextSink { lock.withLock { currentSink } }
 
@@ -402,7 +405,9 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
             if current.isBusy, automaticallyRenders, timer == nil {
                 let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
                 timer.schedule(deadline: .now(), repeating: .milliseconds(10))
-                timer.setEventHandler { [weak self] in self?.render() }
+                timer.setEventHandler { [weak self] in
+                    self?.render(ticks: timer.data)
+                }
                 self.timer = timer
                 timer.resume()
             } else if !current.isBusy {
@@ -472,9 +477,18 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
         }
     }
 
-    /// Render the next ten milliseconds for every stream being read, or
-    /// whatever the clock calls for when there is none.
-    func render() {
+    /// Dispatch may coalesce timer events while a processor is running.
+    /// Each tick owes a stream consumer ten milliseconds with its own RTP
+    /// timestamp. Silent graphs already use elapsed time and speakers pull
+    /// from their own queue, so only catch up while a stream is being read.
+    func render(ticks: UInt = 1) {
+        for tick in 0..<ticks {
+            if tick > 0, !lock.withLock({ isRunning && hasConsumer }) { return }
+            renderBlock()
+        }
+    }
+
+    private func renderBlock() {
         if let ended = lock.withLock({ renderSilently() }) {
             if !ended.isEmpty { lock.withLock { observer }?(.ended(ended)) }
             if !isBusy { updateRendering() }

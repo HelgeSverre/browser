@@ -1158,9 +1158,11 @@ struct ScriptWebAudioTests {
         let frames = FrameStore()
         let subscription = destination.addRawFrameHandler { frames.append($0) }
         #expect(context.currentState == "running")
-        for _ in 0..<5 { context.render() }
-        let samples = frames.frames.map { frame -> [Int16] in
-            guard case .audio(let pcm, _) = frame else { return [] }
+        context.render(ticks: 2)
+        context.render(ticks: 3)
+        let samples = frames.frames.enumerated().map { index, frame -> [Int16] in
+            guard case .audio(let pcm, let timestamp) = frame else { return [] }
+            #expect(timestamp == UInt32(index * 480))
             return pcm.samples
         }
         #expect(samples == Array(repeating: Array(repeating: 8192, count: 480), count: 5))
