@@ -211,6 +211,7 @@ final class BrowserTab: Hashable {
         viewport.onDownload = { [downloads, id] in
             downloads.add($0.transfer, from: id, frameID: $0.automationID)
         }
+        viewport.mediaMenuHooks.save = { [weak self] in self?.saveResource($0) }
         permissions.onChange = { [weak self] in
             guard let self else { return }
             host?.tab(self, changed: .permissions)
@@ -916,6 +917,17 @@ final class BrowserTab: Hashable {
             )
         } else {
             open(url)
+        }
+    }
+
+    /// Saves a resource of the shown document to the download folder because the user asked for
+    /// the file, whatever type the server gives it.
+    func saveResource(_ url: URL) {
+        let folder = downloadFolder
+        Task { [session, downloads, id, current] in
+            if let download = try? await session.download(url, to: folder, from: current) {
+                downloads.add(download, from: id)
+            }
         }
     }
 

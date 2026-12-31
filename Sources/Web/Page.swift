@@ -2694,6 +2694,10 @@ public final class Page {
         package var hasNonPassiveWheelListeners = false
         /// A file that a link in a frame led to, for the host to track.
         package var download: FrameDownload?
+        /// What the pointer asked for a context menu on, unless the page kept the menu closed.
+        package var contextMenu: ContextMenuTarget?
+        /// The PNG that `MediaCommand.captureFrame` answered with.
+        package var mediaFrame: Data?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -3647,7 +3651,9 @@ public final class Page {
             history: revision == history.revision ? nil : history,
             hasWheelListeners: hasWheelListeners,
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
-            download: download
+            download: download,
+            contextMenu: outcome.contextMenu,
+            mediaFrame: outcome.mediaFrame
         )
     }
 
@@ -3688,7 +3694,9 @@ public final class Page {
             link: update.link,
             hasWheelListeners: hasWheelListeners,
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
-            download: update.download
+            download: update.download,
+            contextMenu: update.contextMenu,
+            mediaFrame: update.mediaFrame
         )
     }
 

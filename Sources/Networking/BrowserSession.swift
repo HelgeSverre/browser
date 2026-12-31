@@ -660,6 +660,30 @@ public actor BrowserSession {
         ).response
     }
 
+    /// Fetches a resource of a document because the user asked to keep it, and saves a successful
+    /// response to `folder` whatever its media type. Nil when the server answered with no file.
+    public func download(
+        _ url: URL,
+        to folder: URL,
+        from document: URL? = nil,
+        inspector: NetworkLog.Source? = nil
+    ) async throws -> Download? {
+        try await request(
+            url,
+            options: RequestOptions(
+                site: document ?? url,
+                secureContext: nil,
+                kind: .navigation,
+                referrer: document.map { RequestReferrer($0, policy: .strictOriginWhenCrossOrigin) },
+                destination: .document,
+                initiator: document,
+                downloadFolder: folder,
+                savesResponse: true,
+                inspector: inspector
+            )
+        ).response.download
+    }
+
     /// Loads a top-level document with the request context established by its source.
     /// A download folder opts in to handing off attachments after the headers pass policy.
     /// Use `.initiatedBy` for a form submission to identify the submitting document.
@@ -924,6 +948,8 @@ public actor BrowserSession {
         var opaqueInitiator = false
         var opaqueImport: Bool = false
         var downloadFolder: URL? = nil
+        /// The user asked to keep the resource, so its response becomes a file whatever its type.
+        var savesResponse: Bool = false
         var streaming: Bool = false
         var maxBytes: Int = .max
         var inspector: NetworkLog.Source? = nil
@@ -1016,6 +1042,7 @@ public actor BrowserSession {
         let requestHeaders = options.requestHeaders
         let opaqueImport = options.opaqueImport
         let downloadFolder = options.downloadFolder
+        let savesResponse = options.savesResponse
         let streaming = options.streaming
         let maxBytes = options.maxBytes
         let inspector = options.inspector
@@ -1181,6 +1208,7 @@ public actor BrowserSession {
                 let collector = ResponseCollector(
                     limit: max(0, maxBytes),
                     downloadFolder: downloadFolder,
+                    savesResponse: savesResponse,
                     transfers: downloadTransfers,
                     hop: hop,
                     streaming: streaming,

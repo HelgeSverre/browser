@@ -61,6 +61,12 @@ private final class VideoSurface: Sendable {
         }
     }
 
+    /// Whether a decoded picture is ready to show, without converting it to a bitmap.
+    var hasPicture: Bool {
+        poll()
+        return state.withLock { $0.image != nil || $0.frame != nil }
+    }
+
     static let placeholder: CGImage? = {
         let context = CGContext(
             data: nil,
@@ -158,6 +164,20 @@ final class DocumentVideo {
         image.videoFrame = { _ in surface.sample() }
         return image
     }
+
+    /// The surface of a video that shows a decoded picture instead of its poster or nothing.
+    private func pictureSurface(for node: Node) -> VideoSurface? {
+        guard let track = tracks[ObjectIdentifier(node)], let surface = track.surface,
+            track.element.naturalSize.width > 0, track.element.naturalSize.height > 0,
+            !(track.showingPoster && track.element.paused)
+        else { return nil }
+        return surface
+    }
+
+    func hasFrame(for node: Node) -> Bool { pictureSurface(for: node)?.hasPicture == true }
+
+    /// The decoded picture a video shows now.
+    func frame(for node: Node) -> CGImage? { pictureSurface(for: node)?.sample().0 }
 
     func observeTasks(_ wake: AsyncStream<Void>.Continuation) -> Bool {
         inbox.observe { wake.yield() }

@@ -50,6 +50,12 @@ final class Viewport: NSView, NSMenuItemValidation {
     var downloadFolder: () -> URL? = { nil }
     var onDownload: (Page.FrameDownload) -> Void = { $0.transfer.cancel() }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
+    /// What the commands of a media element's context menu use outside the document.
+    var mediaMenuHooks = MediaMenu.Hooks()
+    /// The menu last opened for a media element. It is the target of the menu's items.
+    private(set) var mediaMenu: MediaMenu?
+    /// Where the last press that asks for a context menu landed.
+    private var contextMenuPoint: CGPoint?
     var onFullscreenChange: (Bool) -> Void = { _ in }
     var changingFullscreen = false {
         didSet {
@@ -487,6 +493,12 @@ final class Viewport: NSView, NSMenuItemValidation {
                         writeSelectionToPasteboard(text)
                     }
                     apply(update, documentID: input?.documentID)
+                    if let target = update.contextMenu, let input {
+                        openContextMenu(for: target, in: input.documentID)
+                    }
+                    if case .media(.captureFrame, _) = input?.action {
+                        mediaMenu?.finishFrame(update.mediaFrame)
+                    }
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let token = event?.textUpdate, token == pendingText?.id {
                         await drawing?.value
@@ -1063,6 +1075,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if event.isControlClick { contextMenuPoint = convert(event.locationInWindow, from: nil) }
         track(event, phase: .down)
     }
 
@@ -1070,7 +1083,32 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        contextMenuPoint = convert(event.locationInWindow, from: nil)
         track(event, phase: .down)
+    }
+
+    /// Opens the menu for what the page reported under a press, once the page has let it open.
+    /// Targets without commands of their own open none.
+    private func openContextMenu(for target: ContextMenuTarget, in documentID: ObjectIdentifier) {
+        guard let point = contextMenuPoint else { return }
+        contextMenuPoint = nil
+        switch target.kind {
+        case .media(let media):
+            let menu = MediaMenu(media, hooks: mediaMenuHooks) { [weak self] command in
+                guard let self else { return }
+                switch command {
+                case .media(let command):
+                    enqueue(.media(command, target: target.nodeID), documentID: documentID)
+                case .fullscreen:
+                    enqueue(.fullscreenVideo(target.nodeID), documentID: documentID)
+                case .open(let url):
+                    onLink(url, .newTab, nil)
+                }
+            }
+            menu.window = window
+            mediaMenu = menu
+            KitMenu.popUp(menu.menu(), named: menu.name, at: point, in: self)
+        }
     }
 
     override func rightMouseDragged(with event: NSEvent) { track(event, phase: .move) }

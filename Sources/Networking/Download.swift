@@ -74,8 +74,11 @@ public struct Download: Sendable {
 }
 
 extension HTTPURLResponse {
+    /// A successful response that carries the whole resource, so its body can become a file.
+    var hasWholeBody: Bool { (200..<300).contains(statusCode) && ![204, 205, 206].contains(statusCode) }
+
     var isDownload: Bool {
-        guard (200..<300).contains(statusCode), ![204, 205, 206].contains(statusCode) else { return false }
+        guard hasWholeBody else { return false }
         let disposition = value(forHTTPHeaderField: "Content-Disposition")?
             .prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
         let type = value(forHTTPHeaderField: "Content-Type").flatMap { Response.mediaTypeEssence([$0]) }
