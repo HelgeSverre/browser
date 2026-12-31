@@ -40,6 +40,7 @@ final class JSRealm {
     private let scopes = JSRegistry<JSScope>()
     private var finalizationRegistries: [FinalizationReference] = []
     private var finalizationRegistryCompactionThreshold = 64
+    private var deferredFinalizationSweep = false
     /// The registrations since the last cycle pass, and a quarter of the allocations, in quarters.
     private var quartersSinceCollection = 0
     /// The number of objects to create before the next search for dead entries.
@@ -1061,7 +1062,7 @@ final class JSRealm {
         scopes.append(.passRetained(scope))
     }
 
-    func finishRegistration() {
+    func finishRegistration(queuedJobsRemain: Bool = false) {
         clearRecentClassPairs()
         clearClassPlans()
         if hasRegistrationsSinceDrop || !finalizationRegistries.isEmpty || hasWeakRefs {
@@ -1070,11 +1071,20 @@ final class JSRealm {
         clearObjectPools()
         if !finalizationRegistries.isEmpty {
             compactFinalizationRegistries()
-            if !finalizationRegistries.isEmpty {
-                objects.compact()
-                scopes.compact()
-            }
+            // The next ordinary job can observe a WeakRef, but cleanup callbacks
+            // wait for the queue to drain. Keep dropping recent allocations above.
+            deferredFinalizationSweep = queuedJobsRemain && !hasWeakRefs
+            if !deferredFinalizationSweep { sweepForFinalization() }
         }
+    }
+
+    private func sweepForFinalization() {
+        deferredFinalizationSweep = false
+        guard !finalizationRegistries.isEmpty,
+            hasWeakRefs || finalizationRegistries.contains(where: { $0.value?.hasRegistrations == true })
+        else { return }
+        objects.compact()
+        scopes.compact()
     }
 
     func registerFinalizationRegistry(_ registry: JSFinalizationRegistry) {
@@ -1086,6 +1096,8 @@ final class JSRealm {
 
     var pendingFinalizationCount: Int {
         guard !finalizationRegistries.isEmpty else { return 0 }
+        // A limited or reentrant checkpoint can ask before the queue drains.
+        if deferredFinalizationSweep { sweepForFinalization() }
         var count = 0
         for entry in finalizationRegistries {
             if let registry = entry.value, registry.cleanupCallback != nil {
