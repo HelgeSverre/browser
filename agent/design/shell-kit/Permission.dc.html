@@ -313,7 +313,7 @@ class Component extends DCLogic {
           subs: ['You chose it in the macOS picker. The site sees nothing else on your screen.'],
           sources: [{ name: 'Quarterly plan', kind: 'Window in Slides' }],
           factsLabel: 'Sound', facts: sound(),
-          mid: [button('Stop Sharing', 'danger')],
+          mid: [button('Stop Sharing', 'danger'), button('Share Something Else')],
         }),
       },
       'share-choose': {
@@ -344,7 +344,7 @@ class Component extends DCLogic {
           subs: ['You chose it in the macOS picker. The site sees everything on that screen, notifications included.'],
           sources: [{ name: 'Entire screen', kind: 'Everything on one display' }],
           factsLabel: 'Sound', facts: sound('Conference room ceiling microphone array'),
-          mid: [button('Stop Sharing', 'danger'), button('Stop Microphone')],
+          mid: [button('Stop Sharing', 'danger'), button('Share Something Else'), button('Stop Microphone')],
         }),
       },
       'share-leftover': {

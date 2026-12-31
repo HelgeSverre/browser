@@ -117,17 +117,9 @@
         /// What the user picks when asked to share something else. Nil cancels.
         let swap = Mutex<SharedSurface?>(nil)
 
-        @MainActor func change(
-            _ source: any SharedSurfaceSource,
-            completion: @escaping @Sendable (Bool) -> Void
-        ) -> Bool {
+        @MainActor func change(_ source: any SharedSurfaceSource) -> Bool {
             guard let source = source as? Surface else { return false }
-            if let picked = swap.withLock({ $0 }) {
-                source.show(picked)
-                completion(true)
-            } else {
-                completion(false)
-            }
+            if let picked = swap.withLock({ $0 }) { source.show(picked) }
             return true
         }
 
@@ -148,7 +140,14 @@
 
         init(_ surface: SharedSurface) { shown = Mutex(surface) }
 
-        func show(_ surface: SharedSurface) { shown.withLock { $0 = surface } }
+        private let changed = Mutex<(@Sendable () -> Void)?>(nil)
+
+        func show(_ surface: SharedSurface) {
+            shown.withLock { $0 = surface }
+            changed.withLock { $0 }?()
+        }
+
+        func onSurfaceChange(_ handler: @escaping @Sendable () -> Void) { changed.withLock { $0 = handler } }
 
         func stop() {
             let ended = handlers.withLock { handlers -> [@Sendable () -> Void] in

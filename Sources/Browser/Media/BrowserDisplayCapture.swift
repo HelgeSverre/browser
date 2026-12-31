@@ -12,15 +12,16 @@ protocol DisplaySurfacePicker: AnyObject, Sendable {
     @MainActor func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool
     @MainActor func cancel(id: UUID)
     /// Opens the picker so the user can swap what `source` shares, without the page asking again.
-    /// Returns false when it cannot open now. `completion` runs once, on any thread, with whether
-    /// the source now shows something else.
-    @MainActor func change(_ source: any SharedSurfaceSource, completion: @escaping @Sendable (Bool) -> Void)
-        -> Bool
+    /// Returns false when it cannot open now. The source tells its surface handler when it shows
+    /// something else.
+    @MainActor func change(_ source: any SharedSurfaceSource) -> Bool
 }
 
 /// A capture source that can say what the user picked.
 protocol SharedSurfaceSource: ScriptMediaCaptureSource {
     var surface: SharedSurface { get }
+    /// Sets the handler that runs, on any thread, after the source came to show another surface.
+    func onSurfaceChange(_ handler: @escaping @Sendable () -> Void)
 }
 
 /// Coordinates a fresh system picker request. ScreenCaptureKit owns one picker
@@ -69,9 +70,7 @@ final class BrowserDisplayCapture: @unchecked Sendable {
     @MainActor func changeShared() {
         let source = lock.withLock { sources.count == 1 && request == nil ? sources[0].source : nil }
         guard let source else { return }
-        _ = picker.change(source) { [permissions] changed in
-            if changed { permissions.captureChanged() }
-        }
+        _ = picker.change(source)
     }
 
     /// Ends every shared surface. A picker that is still open stays open.
@@ -212,6 +211,8 @@ final class BrowserDisplayCapture: @unchecked Sendable {
         if let source {
             let site = request.site
             permissions.began(.screen, origin: site)
+            // The user may swap what the source shows, from the site panel or from the system menu.
+            source.source.onSurfaceChange { [permissions] in permissions.captureChanged() }
             let id = source.id
             _ = source.source.addEndHandler { [weak self] in
                 self?.remove(id, site: site)
@@ -233,7 +234,7 @@ final class BrowserDisplayCapture: @unchecked Sendable {
 /// The calls the broker makes on the system picker. Tests put their own in its place.
 @MainActor protocol SystemSharingPicker: AnyObject {
     /// Makes the picker report to `observer` and opens it. Opening an open picker keeps it open.
-    /// With a stream, the picker changes what that stream shows.
+    /// With a stream, the picker goes straight to choosing what that stream shows instead.
     func open(reportingTo observer: any SCContentSharingPickerObserver, changing stream: SCStream?)
     /// Stops the reports and takes the browser out of the system's sharing menu.
     func release(_ observer: any SCContentSharingPickerObserver)
@@ -249,7 +250,9 @@ final class BrowserDisplayCapture: @unchecked Sendable {
             observing = true
         }
         picker.isActive = true
-        if let stream { picker.present(for: stream) } else { picker.present() }
+        // Without a content style the picker for a stream opens the system's sharing menu, where
+        // choosing takes one more press.
+        if let stream { picker.present(for: stream, using: .window) } else { picker.present() }
     }
 
     func release(_ observer: any SCContentSharingPickerObserver) {
@@ -270,6 +273,10 @@ final class BrowserDisplayCapture: @unchecked Sendable {
 /// reload, the picker is left open with nobody to answer. The broker keeps listening until the user
 /// closes it, so the windows can say that it is still there, and a choice made in it shares nothing.
 /// macOS was seen to close the picker without a report, so the user can also dismiss that notice.
+///
+/// While something is shared the broker keeps listening too: the user can swap what a stream shows
+/// from the site panel or from the system's own sharing menu, and either way the new choice arrives
+/// here and is applied to that stream.
 final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver, DisplaySurfacePicker,
     @unchecked Sendable
 {
@@ -283,9 +290,13 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
         let completion: BrowserDisplayCapture.Completion
     }
 
+    private struct Live {
+        weak var source: BrowserDisplayCaptureSource?
+    }
+
     private var request: Request?
-    /// The source whose surface the user is swapping, with who to tell.
-    private var changing: (source: BrowserDisplayCaptureSource, completion: @Sendable (Bool) -> Void)?
+    /// The streams that share something now.
+    private var live: [Live] = []
     private var system: (any SystemSharingPicker)?
     private var leftOpen = false
 
@@ -312,30 +323,20 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
     /// the user asked to share again, and the window names the page that gets the choice.
     @MainActor
     func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool {
-        guard request == nil, changing == nil else { return false }
+        guard request == nil else { return false }
         request = Request(id: id, completion: completion)
         setLeftOpen(false)
         picker.open(reportingTo: self, changing: nil)
         return true
     }
 
+    /// Opens the picker for a running share. What the user picks arrives as an update for that
+    /// stream; closing the picker changes nothing.
     @MainActor
-    func change(_ source: any SharedSurfaceSource, completion: @escaping @Sendable (Bool) -> Void) -> Bool {
-        guard request == nil, changing == nil, let source = source as? BrowserDisplayCaptureSource else {
-            return false
-        }
-        changing = (source, completion)
+    func change(_ source: any SharedSurfaceSource) -> Bool {
+        guard request == nil, let source = source as? BrowserDisplayCaptureSource else { return false }
         setLeftOpen(false)
         picker.open(reportingTo: self, changing: source.pickerStream)
-        // The share may end while the picker is open: then the picker has nobody to answer.
-        _ = source.addEndHandler { [weak self, weak source] in
-            Task { @MainActor in
-                guard let self, let source, self.changing?.source === source else { return }
-                self.changing = nil
-                completion(false)
-                self.setLeftOpen(true)
-            }
-        }
         return true
     }
 
@@ -381,9 +382,9 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
         for stream: SCStream?
     ) {
         _ = picker
-        _ = stream
+        let changed = stream.map(ObjectIdentifier.init)
         Task { @MainActor [weak self] in
-            self?.didUpdate(with: filter)
+            self?.didUpdate(with: filter, for: changed)
         }
     }
 
@@ -395,11 +396,15 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
     }
 
     @MainActor
-    private func didUpdate(with filter: SCContentFilter) {
-        if let changing {
-            self.changing = nil
-            finishPickerCycle()
-            changing.source.show(filter, completion: changing.completion)
+    private func didUpdate(with filter: SCContentFilter, for stream: ObjectIdentifier?) {
+        // A choice for a running stream changes what that stream shows. The page keeps its track.
+        if let stream,
+            let source = live.lazy.compactMap(\.source).first(where: {
+                ObjectIdentifier($0.pickerStream) == stream
+            })
+        {
+            setLeftOpen(false)
+            source.show(filter)
             return
         }
         guard let request else {
@@ -407,8 +412,12 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
             return
         }
         self.request = nil
-        finishPickerCycle()
         let source = BrowserDisplayCaptureSource(filter: filter)
+        live.append(Live(source: source))
+        _ = source.addEndHandler { [weak self] in
+            Task { @MainActor in self?.sourceEnded() }
+        }
+        finishPickerCycle()
         source.start { result in
             request.completion(
                 result.map {
@@ -419,14 +428,13 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
     }
 
     @MainActor
+    private func sourceEnded() {
+        live.removeAll { $0.source?.isLive != true }
+        if request == nil, !leftOpen { finishPickerCycle() }
+    }
+
+    @MainActor
     private func complete(_ result: Result<ScriptDisplayCaptureResult, any Error>) {
-        if let changing {
-            // The picker closed without a choice: the share goes on as it was.
-            self.changing = nil
-            finishPickerCycle()
-            changing.completion(false)
-            return
-        }
         guard let request else {
             finishPickerCycle()
             return
@@ -436,10 +444,12 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
         request.completion(result)
     }
 
-    /// The picker closed, with or without a choice.
+    /// The picker closed, with or without a choice. The broker goes on listening while a stream
+    /// shares something, so a later change to it arrives.
     @MainActor
     private func finishPickerCycle() {
-        picker.release(self)
+        live.removeAll { $0.source?.isLive != true }
+        if live.isEmpty { picker.release(self) }
         setLeftOpen(false)
     }
 }
@@ -450,6 +460,7 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, Sh
     @unchecked Sendable
 {
     private var currentSurface: SharedSurface
+    private var surfaceHandler: (@Sendable () -> Void)?
     var surface: SharedSurface { lock.withLock { currentSurface } }
     /// The stream the system picker changes when the user swaps what is shared.
     var pickerStream: SCStream { stream }
@@ -515,14 +526,24 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, Sh
 
     /// Shows what `filter` selects from now on. The frames keep going to the same handlers, so the
     /// page's track stays live and its size follows the new surface.
-    func show(_ filter: SCContentFilter, completion: @escaping @Sendable (Bool) -> Void) {
+    func show(_ filter: SCContentFilter) {
         stream.updateContentFilter(filter) { [weak self] error in
-            guard let self, error == nil else { return completion(false) }
+            guard let self, error == nil else { return }
             let surface = Self.surface(of: filter)
-            self.lock.withLock { self.currentSurface = surface }
-            completion(true)
+            let handler = self.lock.withLock { () -> (@Sendable () -> Void)? in
+                self.currentSurface = surface
+                return self.surfaceHandler
+            }
+            handler?()
         }
     }
+
+    func onSurfaceChange(_ handler: @escaping @Sendable () -> Void) {
+        lock.withLock { surfaceHandler = handler }
+    }
+
+    /// Whether the stream still runs.
+    var isLive: Bool { lock.withLock { !stopped } }
 
     var videoSettings: ScriptVideoSettings? { lock.withLock { currentSettings } }
 
