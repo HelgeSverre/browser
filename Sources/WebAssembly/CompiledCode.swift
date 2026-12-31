@@ -78,6 +78,7 @@ enum CompiledOpcode: UInt16 {
     case callReference
 
     // Variables & constants
+    case binaryLocals
     case localGet
     case localSet
     case localTee
@@ -447,7 +448,24 @@ final class CompiledFunction: @unchecked Sendable {
             case .wideArithmetic(let opcode):
                 compiled = CompiledInstruction(.wideArithmetic, a: opcode)
             case .numeric(let opcode):
-                compiled = CompiledInstruction(CompiledOpcode.numeric(opcode))
+                let operation = CompiledOpcode.numeric(opcode)
+                compiled = CompiledInstruction(operation)
+                // Keep the original indices for branches and fuel. The second
+                // get and arithmetic instruction also serve as the slow path.
+                switch operation {
+                case .i32Add, .i32Sub, .i32Mul, .f32Add, .f32Sub, .f32Mul:
+                    if i >= 2, buffer[i - 2].opcode == CompiledOpcode.localGet.rawValue,
+                        buffer[i - 1].opcode == CompiledOpcode.localGet.rawValue
+                    {
+                        buffer[i - 2] = CompiledInstruction(
+                            .binaryLocals,
+                            aux: operation.rawValue,
+                            a: buffer[i - 2].a,
+                            b: UInt64(buffer[i - 1].a)
+                        )
+                    }
+                default: break
+                }
             case .memoryAccess(let opcode, let offset, let memory):
                 let wide: UInt16 = memories[Int(memory)].limits.uses64BitAddresses ? 1 : 0
                 compiled = CompiledInstruction(

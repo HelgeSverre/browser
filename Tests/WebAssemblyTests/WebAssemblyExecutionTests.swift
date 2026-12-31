@@ -497,6 +497,44 @@ struct WebAssemblyExecutionTests {
         }
     }
 
+    @Test("Arithmetic on two locals preserves operand order, rounding and execution limits")
+    func arithmeticOnLocals() throws {
+        let subtract = try function(
+            signature: [0x60, 2, 0x7f, 0x7f, 1, 0x7f],
+            body: [0, 0x20, 0, 0x20, 1, 0x6b, 0x0b]
+        )
+        let args: [WebAssemblyValue] = [.i32(.min), .i32(1)]
+        let enough = try WebAssemblyInstance(module: subtract, limits: .init(maximumStackValues: 4, fuel: 4))
+        #expect(try enough.call("f", arguments: args) == [.i32(.max)])
+        #expect(throws: WebAssemblyTrap.stackOverflow) {
+            try WebAssemblyInstance(module: subtract, limits: .init(maximumStackValues: 3))
+                .call("f", arguments: args)
+        }
+        #expect(throws: WebAssemblyTrap.fuelExhausted) {
+            try WebAssemblyInstance(module: subtract, limits: .init(fuel: 3)).call("f", arguments: args)
+        }
+
+        // Round the product to f32 before subtracting 1. (1 + 2^-23) * (1 - 2^-23) rounds to 1.
+        let product = try function(
+            signature: [0x60, 2, 0x7d, 0x7d, 1, 0x7d],
+            body: [0, 0x20, 0, 0x20, 1, 0x94, 0x43, 0, 0, 0x80, 0x3f, 0x93, 0x0b]
+        )
+        let instance = try WebAssemblyInstance(module: product)
+        #expect(try instance.call("f", arguments: [.f32(0x3f80_0001), .f32(0x3f7f_fffe)]) == [.f32(0)])
+
+        let mixed = try function(
+            signature: [0x60, 3, 0x70, 0x7d, 0x7d, 2, 0x70, 0x7d],
+            body: [0, 0x20, 0, 0x20, 1, 0x20, 2, 0x93, 0x0b]
+        )
+        let negativeZero = WebAssemblyValue.f32(0x8000_0000)
+        let ref = WebAssemblyValue.function(nil)
+        let values = try WebAssemblyInstance(module: mixed).call(
+            "f",
+            arguments: [ref, negativeZero, .f32(0)]
+        )
+        #expect(values == [ref, negativeZero])
+    }
+
     @Test("batched fuel traps before side effects or later arithmetic traps")
     func batchedFuelExactness() throws {
         // global.set after scalar work must not mutate the global if fuel runs out first.
