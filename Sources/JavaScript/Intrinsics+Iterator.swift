@@ -1412,18 +1412,22 @@ extension JSInterpreter {
 
             func completeAll() {
                 state.target = nil
-                // Complete from outer to inner so intermediate `sourceObject`s lose their parent
-                // reference before we check uniqueness and recycle them.
+                // Complete from outer to inner, deferring each recycle by one iteration so
+                // `stages[idx - 1]`'s wrapper and `JSIteratorHelper` stay strongly retained until
+                // after its `complete()` finishes.
+                var nextToRecycle: JSObject? = nil
                 var idx = stageCount
                 while idx > 0 {
                     idx &-= 1
-                    var sourceObj: JSObject? = stages[idx].helper._withUnsafeGuaranteedRef { helper in
-                        let src = helper.sourceObject
+                    let src = stages[idx].helper._withUnsafeGuaranteedRef { helper -> JSObject? in
+                        let s = helper.sourceObject
                         helper.complete()
-                        return src
+                        return s
                     }
-                    recycleIntermediateSource(&sourceObj)
+                    recycleIntermediateSource(&nextToRecycle)
+                    nextToRecycle = src
                 }
+                recycleIntermediateSource(&nextToRecycle)
             }
 
             if takeZero {
