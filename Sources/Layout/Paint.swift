@@ -195,7 +195,7 @@ final class PaintPass {
             } : nil
         self.retained = retained
         collecting = canReuse && retained == nil
-        let delta = (retained?.scroll.y ?? scroll) - scroll
+        let delta = (retained.map { Double($0.scroll.y) } ?? scroll) - scroll
         self.delta = delta
         // Snapping either edge can cross the viewport boundary by one device pixel.
         visible = canvas.offsetBy(dx: 0, dy: -delta).insetBy(dx: 0, dy: -1 / scale)
