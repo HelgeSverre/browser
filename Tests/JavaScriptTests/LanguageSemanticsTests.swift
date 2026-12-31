@@ -1384,25 +1384,41 @@ struct LanguageSemanticsTests {
                 report.errors = sum === 6 && errs.join(",") === "err1,err3,err5";
             }
 
-            // 4. Promise chains with mixed handlers, throws, and thenables.
+            // 4. Promise chains with mixed handlers, throws, retained links, reused callbacks, and thenables.
             async function checkChains() {
                 let p = Promise.resolve(0);
+                let retainedLink = null;
+                const sharedAdd = x => x + 1;
                 for (let i = 1; i <= 50; i++) {
                     if (i % 10 === 0) {
-                        p = p.then(x => Promise.resolve(x + i));
+                        p = p.then(x => ({ then(resolve) { resolve(x + i); } }));
                     } else if (i % 7 === 0) {
                         p = p.then(null).then(function () { return arguments[0] + i; });
+                    } else if (i === 1) {
+                        p = p.then(sharedAdd);
                     } else {
                         p = p.then(x => x + i);
                     }
+                    if (i === 25) retainedLink = p;
                 }
                 const chainVal = await p;
+                const retainedVal = await retainedLink;
+                const reusedCall = sharedAdd(41);
+                // Subclass with custom Symbol.species and microtask ordering with already-resolved .then.
+                class SubPromise extends Promise {}
+                const subOut = SubPromise.resolve(10).then(x => x + 5);
+                const subVal = await subOut;
                 const combo = await Promise.all([
                     Promise.race([3, 4]),
                     Promise.allSettled([Promise.reject(1), 2]).then(r => r.map(e => e.status).join(":")),
                     Promise.any([Promise.reject(0), 8]),
                 ]);
-                report.chains = chainVal === 1275 && combo.join("|") === "3|rejected:fulfilled|8";
+                report.chains = chainVal === 1275
+                    && retainedVal === 325
+                    && reusedCall === 42
+                    && (subOut instanceof SubPromise)
+                    && subVal === 15
+                    && combo.join("|") === "3|rejected:fulfilled|8";
             }
 
             // 5. Async generator direct handoff vs retained next() promise + Object.prototype.then.
