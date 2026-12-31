@@ -81,6 +81,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     private let limit: Int
     private let downloadFolder: URL?
+    private let savedFilename: String?
     private let transfers: DownloadTransfers
     private let hop: NetworkLog.Hop?
     private let streaming: Bool
@@ -93,6 +94,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     init(
         limit: Int,
         downloadFolder: URL?,
+        savedFilename: String? = nil,
         transfers: DownloadTransfers,
         hop: NetworkLog.Hop?,
         streaming: Bool,
@@ -102,6 +104,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         bodySent: (@Sendable (Int) -> Void)? = nil
     ) {
         self.downloadFolder = downloadFolder
+        self.savedFilename = savedFilename
         self.transfers = transfers
         self.hop = hop
         self.limit = limit
@@ -228,11 +231,18 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         // earlier report would also announce the end of an upload whose connection then fails.
         bodySent?(Int(dataTask.countOfBytesSent))
         var pending: PendingDownload?
-        if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {
+        if let downloadFolder, let http = response as? HTTPURLResponse,
+            http.isDownload || savedFilename != nil && http.hasWholeBody
+        {
             // Attachments stream to disk outside any caller's in-memory size limit.
             // No file is opened and no writer is installed until the session accepts.
             let updates = AsyncStream<Download.State>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            let writer = DownloadWriter(folder: downloadFolder, response: http, updates: updates.continuation)
+            let writer = DownloadWriter(
+                folder: downloadFolder,
+                response: http,
+                savedAs: savedFilename,
+                updates: updates.continuation
+            )
             let download = Download(
                 filename: writer.filename,
                 total: writer.total,

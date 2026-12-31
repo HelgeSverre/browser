@@ -214,6 +214,8 @@ public final class Page {
         didSet { clientGeometry?.trace = forcedLayoutTrace }
     }
     var untrackedDownloads: [FrameDownload] = []
+    /// The picture-in-picture element and its decoder as last reported to the host.
+    private var reportedPictureInPicture: (node: ObjectIdentifier, decoder: ObjectIdentifier?)?
     /// A remote control command that has not started to wait for a promise yet ends too.
     var endsAutomationWaits = false
     let navigatorOverrides = NavigatorOverrides()
@@ -1134,7 +1136,9 @@ public final class Page {
     private var videoControlsProvider: LayoutEngine.VideoControlsProvider {
         { [weak self] node in
             guard let bridge = self?.scripts else { return nil }
-            return bridge.video.controlsState(for: node, in: bridge)
+            return node.tag == "audio"
+                ? bridge.audio.controlsState(for: node, in: bridge)
+                : bridge.video.controlsState(for: node, in: bridge)
         }
     }
 
@@ -1837,6 +1841,8 @@ public final class Page {
                 || elements.contains {
                     ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
                         || ($0.tag == "video" && $0.namespace == .html)
+                        // An audio element with a control bar plays without any script on the page.
+                        || $0.hasNativeVideoControls
                 })
         var policy =
             policies.inheritedPolicy
@@ -2697,6 +2703,13 @@ public final class Page {
         package var hasNonPassiveWheelListeners = false
         /// A file that a link in a frame led to, for the host to track.
         package var download: FrameDownload?
+        /// What the pointer asked for a context menu on, unless the page kept the menu closed.
+        package var contextMenu: ContextMenuTarget?
+        /// The PNG that `MediaCommand.captureFrame` answered with.
+        package var mediaFrame: Data?
+        /// The picture-in-picture element of this document or of a frame in it changed. The host
+        /// sets this from `takePictureInPictureChange()`.
+        package var pictureInPicture: PictureInPictureChange?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -3242,6 +3255,41 @@ public final class Page {
         }
     }
 
+    /// What the host has not been told yet about the picture-in-picture element of this document
+    /// or of a frame in it. The host that shows the picture asks after a task; other callers of
+    /// tasks leave the answer for it.
+    package func takePictureInPictureChange() -> PictureInPictureChange? {
+        let current = scripts?.pictureInPictureSource()
+        let reported = reportedPictureInPicture
+        if current?.source.nodeID != reported?.node || current?.decoder != reported?.decoder {
+            reportedPictureInPicture = current.map { ($0.source.nodeID, $0.decoder) }
+            return current.map { .entered($0.source) } ?? .left(ObjectIdentifier(document))
+        }
+        for frame in inlineFrames.values {
+            if let change = frame.page.takePictureInPictureChange() { return change }
+        }
+        return nil
+    }
+
+    /// An update for a host that has something to hear while no task was due.
+    package func idleUpdate() -> TaskUpdate {
+        TaskUpdate(
+            needsLayout: false,
+            styleAttributesChanged: false,
+            userActions: [],
+            focus: nil,
+            canceled: false,
+            handledKeyboardActivation: false,
+            selectPicker: nil,
+            clipboardText: nil,
+            title: nil,
+            navigation: nil,
+            link: nil,
+            hasWheelListeners: hasWheelListeners,
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
+        )
+    }
+
     private func dispatchTask(
         session: BrowserSession,
         input: DocumentInput?,
@@ -3650,7 +3698,9 @@ public final class Page {
             history: revision == history.revision ? nil : history,
             hasWheelListeners: hasWheelListeners,
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
-            download: download
+            download: download,
+            contextMenu: outcome.contextMenu,
+            mediaFrame: outcome.mediaFrame
         )
     }
 
@@ -3691,7 +3741,9 @@ public final class Page {
             link: update.link,
             hasWheelListeners: hasWheelListeners,
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
-            download: update.download
+            download: update.download,
+            contextMenu: update.contextMenu,
+            mediaFrame: update.mediaFrame
         )
     }
 

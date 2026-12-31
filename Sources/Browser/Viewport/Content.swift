@@ -479,6 +479,7 @@ actor Content {
             var update = try await current.evaluateConsole(source, in: console, session: session),
             page === current
         else { return nil }
+        update.pictureInPicture = current.takePictureInPictureChange()
         applyDocumentChanges(to: &update)
         return update
     }
@@ -523,7 +524,13 @@ actor Content {
                 selectionChange = .finish(nil)
             }
         }
-        guard var update = try await current.runDueTask(session: session, input: input) else { return nil }
+        var ran = try await current.runDueTask(session: session, input: input)
+        // A script run for a remote control client can change the picture while no task is due.
+        if page === current, let change = current.takePictureInPictureChange() {
+            if ran == nil { ran = current.idleUpdate() }
+            ran?.pictureInPicture = change
+        }
+        guard var update = ran else { return nil }
         guard page === current, !Task.isCancelled else {
             update.download?.transfer.cancel()
             try Task.checkCancellation()

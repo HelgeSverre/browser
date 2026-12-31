@@ -69,6 +69,8 @@ package struct DocumentInput: Sendable {
         /// A browser-owned menu command for the exact video it identified.
         /// The document revalidates this identity before performing it.
         case fullscreenVideo(ObjectIdentifier)
+        /// A command from the context menu of a media element, for the element it named.
+        case media(MediaCommand, target: ObjectIdentifier)
         case key(KeyboardEventDetails, down: Bool)
     }
 
@@ -112,8 +114,10 @@ package struct DocumentHitRegion: Sendable {
     let linkBase: URL?
     let boundary: Boundary?
     let containingFrameBoundaries: [Boundary]
+    /// A playing video whose control bar hid takes the pointer's cursor with it.
+    var hidesCursor = false
 
-    package var cursor: String { boundary?.region.cursor ?? "auto" }
+    package var cursor: String { hidesCursor ? "none" : boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
     /// The element whose scroll containers a wheel event moves before its viewport.
     package var wheelTarget: ObjectIdentifier? { hasWheelTarget ? nodeID : nil }
@@ -134,7 +138,8 @@ package struct DocumentHitRegion: Sendable {
             viewportOrigin: viewportOrigin,
             linkBase: linkBase,
             boundary: boundary.map { Boundary(region: $0.region, origin: CGPoint(x: 0, y: dy)) },
-            containingFrameBoundaries: containingFrameBoundaries
+            containingFrameBoundaries: containingFrameBoundaries,
+            hidesCursor: hidesCursor
         )
     }
 
@@ -180,9 +185,22 @@ final class DocumentInteraction {
     /// still sends the normal composed pointer and click events first.
     var videoControlAction: ((Node, CGPoint) throws -> Bool)?
     var videoControlKey: ((Node, KeyboardEventDetails) throws -> Bool)?
+    /// Pointer steps over an element with native controls, at a viewport point.
+    /// A press that returns true begins a drag, which then owns the pointer until release.
+    var videoControlPointer: ((Node, VideoControlPointer, CGPoint) throws -> Bool)?
+    var videoControlDoubleClick: ((Node, CGPoint) throws -> Bool)?
+    private weak var videoUnderPointer: Node?
+    private weak var videoDrag: Node?
+    /// The release that ended a drag has done its work, so its click does no more.
+    private var videoDragReleased = false
     /// Browser chrome can offer fullscreen for a directly identified video
     /// without requiring the page to opt into the native `controls` surface.
     var videoFullscreenAction: ((Node) throws -> Bool)?
+    /// The page describes what a context menu would be for. Input dispatch only decides whether
+    /// the page let the menu open.
+    var contextMenuTarget: ((Node, CGPoint) -> ContextMenuTarget?)?
+    /// Runs a context menu command on a media element and returns the data it answers with.
+    var mediaCommand: ((Node, MediaCommand) throws -> Data?)?
     let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
@@ -249,6 +267,10 @@ final class DocumentInteraction {
         var selectPicker: SelectPicker?
         var clipboardText: String?
         var clipboardEntries: [DataTransfer.Entry] = []
+        /// What the host may open a context menu for.
+        var contextMenu: ContextMenuTarget?
+        /// The PNG that `MediaCommand.captureFrame` answered with.
+        var mediaFrame: Data?
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -317,6 +339,12 @@ final class DocumentInteraction {
             // standard fullscreen request algorithm.
             notifyActivation?(action)
             _ = try videoFullscreenAction?(target)
+        case .media(let command, let id):
+            // The element is found again by identity, so a command for one that has left the
+            // document does nothing. Choosing a menu item is trusted user input.
+            guard let target = element(id) else { break }
+            if command.isUserChoice { notifyActivation?(action) }
+            result.mediaFrame = try mediaCommand?(target, command)
         case .edit(let command, let id):
             guard let field = focus.focused, ObjectIdentifier(field) == id else { break }
             if case .selectAll = command, field.isListBox {
@@ -425,7 +453,7 @@ final class DocumentInteraction {
                 result.handledKeyboardActivation = true
                 break
             }
-            if down, let focused, focused.tag == "video", focused["controls"] != nil,
+            if down, let focused, focused.hasNativeVideoControls,
                 try videoControlKey?(focused, details) == true
             {
                 result.handledKeyboardActivation = true
@@ -554,6 +582,7 @@ final class DocumentInteraction {
                 try transition(to: path, mouse: mouse)
                 result.changes.insert(.hover)
             }
+            try followVideoControls(phase, target: target, mouse: mouse)
             switch phase {
             case .move:
                 if let active = drag, !active.external {
@@ -654,10 +683,24 @@ final class DocumentInteraction {
                         dragCandidate = (source, CGPoint(x: mouse.clientX, y: mouse.clientY))
                     }
                 }
+                if allowed, mouse.button == 0, !mouse.asksForContextMenu, let target,
+                    target.hasNativeVideoControls,
+                    try videoControlPointer?(target, .down, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                        == true
+                {
+                    videoDrag = target
+                }
                 if let target, mouse.asksForContextMenu {
                     var menu = mouse
                     menu.detail = 0
-                    try sendClick("contextmenu", to: target, mouse: menu, byPointer: true)
+                    let allowed = try sendClick("contextmenu", to: target, mouse: menu, byPointer: true)
+                    // The page answers first. Shift opens the menu even when the page cancels.
+                    if allowed || mouse.modifiers.shiftKey {
+                        result.contextMenu = contextMenuTarget?(
+                            target,
+                            CGPoint(x: mouse.clientX, y: mouse.clientY)
+                        )
+                    }
                 }
             case .up:
                 let original = press
@@ -706,14 +749,21 @@ final class DocumentInteraction {
                     } else {
                         let activation = try click(common, mouse: mouse, byPointer: true)
                         let usedVideoControl =
-                            try activation.allowed && common.tag == "video" && mouse.button != 2
-                            && videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
-                                == true
+                            try activation.allowed && (common.tag == "video" || common.hasNativeVideoControls)
+                            && mouse.button != 2
+                            && (videoDragReleased
+                                || videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                                    == true)
                         if !usedVideoControl { result.link = activation.link }
                     }
                     // UI Events §3.5. The second click of a pair comes before its dblclick.
-                    if mouse.button == 0, mouse.detail == 2 {
-                        try send("dblclick", to: common, mouse: mouse)
+                    if mouse.button == 0, mouse.detail == 2,
+                        try send("dblclick", to: common, mouse: mouse), common.hasNativeVideoControls
+                    {
+                        _ = try videoControlDoubleClick?(
+                            common,
+                            CGPoint(x: mouse.clientX, y: mouse.clientY)
+                        )
                     }
                 }
             case .cancel:
@@ -819,6 +869,38 @@ final class DocumentInteraction {
 
     private func activate(_ node: Node, mouse: MouseEventDetails) throws -> ActivatedLink? {
         try click(node, mouse: mouse, byPointer: false).link
+    }
+
+    /// Keeps the native control bar of the video under the pointer informed. A press is
+    /// reported later, once the page has had its `mousedown`.
+    private func followVideoControls(
+        _ phase: DocumentInput.PointerPhase,
+        target: Node?,
+        mouse: MouseEventDetails
+    ) throws {
+        guard let videoControlPointer else { return }
+        let point = CGPoint(x: mouse.clientX, y: mouse.clientY)
+        if phase == .down { videoDragReleased = false }
+        if let dragged = videoDrag {
+            switch phase {
+            case .move:
+                _ = try videoControlPointer(dragged, .drag, point)
+            case .up, .cancel:
+                videoDrag = nil
+                videoDragReleased = phase == .up
+                _ = try videoControlPointer(dragged, .up, point)
+            case .down, .boundary:
+                break
+            }
+            return
+        }
+        let video = target.flatMap { $0.hasNativeVideoControls ? $0 : nil }
+        if let previous = videoUnderPointer, previous !== video || phase == .cancel {
+            _ = try videoControlPointer(previous, .leave, point)
+        }
+        videoUnderPointer = phase == .cancel ? nil : video
+        guard let video, phase == .move || phase == .up else { return }
+        _ = try videoControlPointer(video, phase == .up ? .up : .hover, point)
     }
 
     private func releasePress(cancelRange: Bool = true) {
@@ -1189,6 +1271,7 @@ extension DocumentInput.Action {
         // DocumentInput currently delivers mouse pointers only.
         case .pointer(.down, _, _, _): true
         case .fullscreenVideo: true
+        case .media(let command, _): command.isUserChoice
         default: false
         }
     }

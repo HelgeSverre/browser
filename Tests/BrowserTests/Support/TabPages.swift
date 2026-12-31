@@ -38,6 +38,10 @@ final class TabPages: URLProtocol, @unchecked Sendable {
             respond(data: Data([0, 1, 127, 255]), status: 201, contentType: "application/octet-stream")
             return
         }
+        if url.path == "/clip.mp4" {
+            respond(data: Data([0, 0, 0, 24, 102, 116, 121, 112]), status: 200, contentType: "video/mp4")
+            return
+        }
         if url.path == "/slow" {
             Self.held.withLock { $0 = Pending(request: self) }
             return
@@ -59,6 +63,28 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
             case "/fixed-text":
                 "<b style='position:fixed;top:20px;right:32px'>word</b>"
+            case "/media-menu":
+                """
+                <style>
+                body { margin:0; position:relative }
+                video { display:block; position:absolute; top:0 }
+                #clip { left:0; width:200px; height:120px }
+                #own { left:210px; width:100px; height:60px }
+                </style>
+                <video id=clip src="clip.mp4" preload=none></video>
+                <video id=own src="clip.mp4" preload=none loop></video>
+                <script>
+                const clip = document.getElementById("clip");
+                const show = () => {
+                  document.title = [clip.loop, clip.controls, clip.playbackRate].join(" ");
+                };
+                new MutationObserver(show).observe(clip, { attributes: true });
+                clip.addEventListener("ratechange", show);
+                document.getElementById("own").addEventListener("contextmenu", event => {
+                  event.preventDefault();
+                });
+                </script>
+                """
             case "/fullscreen-video":
                 """
                 <style>

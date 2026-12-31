@@ -220,6 +220,8 @@ final class BrowserTab: Hashable {
         viewport.onDownload = { [downloads, id] in
             downloads.add($0.transfer, from: id, frameID: $0.automationID)
         }
+        viewport.mediaMenuHooks.save = { [weak self] in self?.saveResource($0, to: $1) }
+        viewport.mediaMenuHooks.saveFolder = { [weak self] in self?.downloadFolder }
         permissions.onChange = { [weak self] in
             guard let self else { return }
             host?.tab(self, changed: .permissions)
@@ -926,6 +928,86 @@ final class BrowserTab: Hashable {
         } else {
             open(url)
         }
+    }
+
+    /// Saves a resource of the shown document as the file the user chose, whatever type the server
+    /// gives it. The transfer is in the downloads list from the start, so a request that fails
+    /// before any response shows there as failed and can be tried again.
+    func saveResource(_ url: URL, to file: URL) {
+        queueTransfer(makeSaveTransfer(of: url, to: file))
+    }
+
+    private func makeSaveTransfer(of url: URL, to file: URL) -> ManagedFileTransfer {
+        let (stream, continuation) = AsyncStream<FileTransferState>.makeStream()
+        let folder = file.deletingLastPathComponent().lastPathComponent
+        let task = Task { [session, current] in
+            defer { continuation.finish() }
+            if url.isFileURL {
+                // A local file is copied; there is no server to wait for.
+                do {
+                    let files = FileManager.default
+                    if files.fileExists(atPath: file.path) { try files.removeItem(at: file) }
+                    try files.copyItem(at: url, to: file)
+                    continuation.yield(.completed(destination: file, bytes: nil, summary: "Saved"))
+                } catch {
+                    continuation.yield(.failed(error.localizedDescription))
+                }
+                return
+            }
+            continuation.yield(.waiting(detail: "Waiting for \(url.host() ?? url.absoluteString)"))
+            do {
+                guard let download = try await session.download(url, to: file, from: current) else {
+                    continuation.yield(.failed("The server sent no file"))
+                    return
+                }
+                await withTaskCancellationHandler {
+                    for await state in download.updates {
+                        switch state {
+                        case .receiving(let bytes, let total):
+                            continuation.yield(
+                                .active(bytes: bytes, total: total, itemsDone: 0, itemsTotal: 1, detail: nil)
+                            )
+                        case .saved(let saved):
+                            continuation.yield(.completed(destination: saved, bytes: nil, summary: "Saved"))
+                        case .cancelled:
+                            continuation.yield(.cancelled(summary: "Cancelled"))
+                        case .failed(let message):
+                            continuation.yield(.failed(message))
+                        }
+                    }
+                } onCancel: {
+                    download.cancel()
+                }
+            } catch  where error is CancellationError || (error as? URLError)?.code == .cancelled {
+                continuation.yield(.cancelled(summary: "Cancelled"))
+            } catch {
+                continuation.yield(.failed(error.localizedDescription))
+            }
+        }
+        return ManagedFileTransfer(
+            kind: .download,
+            title: file.lastPathComponent,
+            destinationLabel: folder,
+            url: url,
+            tab: id,
+            updates: stream,
+            cancel: { task.cancel() },
+            retry: { [weak self, id] in
+                if let self { return makeSaveTransfer(of: url, to: file) }
+                let (stream, continuation) = AsyncStream<FileTransferState>.makeStream()
+                continuation.yield(.cancelled(summary: "Cancelled"))
+                continuation.finish()
+                return ManagedFileTransfer(
+                    kind: .download,
+                    title: file.lastPathComponent,
+                    destinationLabel: folder,
+                    url: url,
+                    tab: id,
+                    updates: stream,
+                    cancel: {}
+                )
+            }
+        )
     }
 
     func downloadFolderEntries(_ urls: [URL]) {

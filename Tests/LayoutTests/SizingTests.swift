@@ -466,6 +466,28 @@ import Testing
         #expect(rendered.frames[ObjectIdentifier(video)]?.size == CGSize(width: 240, height: 100))
     }
 
+    @Test func audioIsABoxOnlyForItsControlBar() throws {
+        let document = HTMLParser.parse(
+            "<audio controls id=bar></audio><audio id=silent></audio><audio controls id=sized></audio>"
+        )
+        func node(_ id: String) throws -> Node { try #require(document.descendants.first { $0["id"] == id }) }
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } audio { display:block } #sized { width:200px }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(result.frames[ObjectIdentifier(try node("bar"))]?.size == CGSize(width: 300, height: 44))
+        #expect(result.frames[ObjectIdentifier(try node("sized"))]?.size == CGSize(width: 200, height: 44))
+        // Without controls there is nothing to show, whatever display the page asks for.
+        let plain = LayoutEngine.render(
+            document,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(plain.frames[ObjectIdentifier(try node("silent"))] == nil)
+        #expect(plain.frames[ObjectIdentifier(try node("bar"))]?.size == CGSize(width: 300, height: 44))
+    }
+
     @Test func iframeUsesReplacedFallbackAndContentBoxGeometry() throws {
         let document = HTMLParser.parse(
             """

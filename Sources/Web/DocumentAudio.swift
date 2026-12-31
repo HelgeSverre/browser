@@ -13,7 +13,22 @@ final class AudioElement {
     var paused = true { didSet { if paused != oldValue { syncPseudoState() } } }
     var buffering = false { didSet { if buffering != oldValue { syncPseudoState() } } }
     var stalled = false { didSet { if stalled != oldValue { syncPseudoState() } } }
+    var seeking = false { didSet { if seeking != oldValue { syncPseudoState() } } }
     var volumeLocked = false { didSet { if volumeLocked != oldValue { syncPseudoState() } } }
+    var volume = 1.0
+    var playbackRate = 1.0
+    /// NaN until an output has opened the file.
+    var duration = Double.nan
+    /// The target of a seek that the output has not confirmed yet.
+    var pendingSeek: Double?
+    /// Pointer and keyboard state of the native control bar.
+    var controls = VideoControlsInteraction()
+    /// The source whose file was asked for ahead of playback.
+    var preloadedSource: String?
+    /// The position while no output exists, such as before playback and after the end.
+    var restingTime = 0.0
+    /// Owned by the document's track, which releases it when playback ends.
+    var player: (any AudioOutput)?
     var errorCode: Int?
     var errorMessage = ""
 
@@ -31,10 +46,32 @@ final class AudioElement {
         } else {
             state.insert(.paused)
         }
+        if seeking { state.insert(.seeking) }
         if stalled { state.insert(.stalled) }
         if muted { state.insert(.muted) }
         if volumeLocked { state.insert(.volumeLocked) }
         node.mediaPlaybackState = state
+    }
+
+    var currentTime: Double { pendingSeek ?? player?.currentTime ?? restingTime }
+
+    /// An output holds its whole file, so everything it can play is buffered.
+    var buffered: [ClosedRange<Double>] {
+        player != nil && duration.isFinite && duration > 0 ? [0...duration] : []
+    }
+
+    /// A seek without an output only moves the resting position, so every
+    /// position of a known duration can be reached.
+    var seekable: [ClosedRange<Double>] {
+        duration.isFinite && duration > 0 ? [0...duration] : []
+    }
+
+    /// A replaced source starts again without a duration or a position.
+    func resetTimeline() {
+        seeking = false
+        pendingSeek = nil
+        restingTime = 0
+        duration = .nan
     }
 
     var source: String {
@@ -53,8 +90,13 @@ final class DocumentAudio {
         let source: String
         var promises: [JSHostPromise] = []
         var load: Task<Void, Never>?
-        var player: (any AudioOutput)?
+        var player: (any AudioOutput)? {
+            get { element.player }
+            set { element.player = newValue }
+        }
         var pendingStart: Int?
+        var pendingSeek: Int?
+        var timeUpdate: ContinuousClock.Instant?
 
         init(id: Int, element: AudioElement) {
             self.id = id
@@ -62,22 +104,41 @@ final class DocumentAudio {
             source = element.source
         }
 
+        /// The element keeps the position its output had reached.
         func stop() {
             load?.cancel()
-            player?.stop()
+            timeUpdate = nil
+            guard let player else { return }
+            element.restingTime = element.currentTime
+            element.pendingSeek = nil
+            element.seeking = false
+            player.stop()
+            self.player = nil
         }
     }
 
     private enum Event: Sendable {
         case play, pause
+        /// Fetch and open the file ahead of playback, to learn its length.
+        case preload
         case loaded(Data?)
         case started(Int, Bool)
+        case seeked(Int)
         case finished(Bool)
+        /// An event for the element in `eventTargets` under the message's ID.
+        case dispatch(String)
     }
+
+    /// Script hears of the playback position this often while audio plays,
+    /// the same interval as for video.
+    private static let timeUpdateInterval = Duration.milliseconds(250)
 
     private var inbox = DocumentInbox<(id: Int, event: Event)>()
     private var liveInbox = DocumentInbox<Void>()
     private var tracks: [Int: Track] = [:]
+    /// An element can receive an event while it has no track, such as a
+    /// volume change before playback. The element stays here until delivery.
+    private var eventTargets: [Int: AudioElement] = [:]
     private var liveOutputs: [ObjectIdentifier: any DocumentLiveAudioOutput] = [:]
     private let elements = NSMapTable<Node, AudioElement>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -99,11 +160,15 @@ final class DocumentAudio {
     var makeWebAudioOutput: (@escaping @Sendable () -> Void) -> any DocumentWebAudioOutput = RemoteAudioOutput
         .init
     var nextDeadline: ContinuousClock.Instant? {
-        switch (inbox.nextDeadline, liveInbox.nextDeadline) {
-        case (let left?, let right?): min(left, right)
-        case (let deadline?, nil), (nil, let deadline?): deadline
-        case (nil, nil): nil
+        var deadline = inbox.nextDeadline
+        if let event = liveInbox.nextDeadline { deadline = min(deadline ?? event, event) }
+        for track in tracks.values {
+            if let update = track.timeUpdate { deadline = min(deadline ?? update, update) }
         }
+        for case let element as AudioElement in elements.objectEnumerator()?.allObjects ?? [] {
+            if let wake = element.controls.wake { deadline = min(deadline ?? wake, wake) }
+        }
+        return deadline
     }
 
     /// The wrapper and a borrowed HTMLMediaElement method share one player.
@@ -116,6 +181,7 @@ final class DocumentAudio {
 
     func visitActiveNodes(_ visit: (Node) -> Void) {
         for track in tracks.values { visit(track.element.node) }
+        for element in eventTargets.values { visit(element.node) }
     }
 
     func observe(_ changed: @escaping @Sendable (Bool, Bool) -> Void) {
@@ -167,6 +233,8 @@ final class DocumentAudio {
     func setTabMuted(_ muted: Bool) {
         let changed = self.muted != muted
         self.muted = muted
+        // The volume of each element stays as it is, for script to read and
+        // for the output to return to.
         for track in tracks.values { track.player?.setMuted(muted || track.element.muted) }
         for output in liveOutputs.values { output.muted = muted }
         video?.setTabMuted(muted)
@@ -192,6 +260,7 @@ final class DocumentAudio {
         element.ended = false
         element.buffering = false
         element.errorCode = nil
+        element.resetTimeline()
         updatePlaying()
     }
 
@@ -208,9 +277,52 @@ final class DocumentAudio {
         updatePlaying()
     }
 
-    func applyMute(to element: AudioElement) {
-        track(for: element)?.player?.setMuted(muted || element.muted)
+    /// Call after changing `element.volume` or `element.muted`.
+    func applyVolume(_ element: AudioElement, in bridge: ScriptBridge) {
+        if let player = element.player {
+            player.setMuted(muted || element.muted)
+            player.setVolume(element.volume)
+        }
         updatePlaying()
+        post("volumechange", to: element, in: bridge)
+    }
+
+    /// Call after changing `element.playbackRate`.
+    func applyRate(_ element: AudioElement, in bridge: ScriptBridge) {
+        element.player?.setPlaybackRate(element.playbackRate)
+        post("ratechange", to: element, in: bridge)
+    }
+
+    /// Moves playback to a time in seconds, limited to the known duration.
+    /// An element without an output takes the position at once and starts
+    /// its next playback there.
+    func seek(_ element: AudioElement, to time: Double, in bridge: ScriptBridge) throws {
+        try reconcile(in: bridge.context)
+        let target = max(0, element.duration.isFinite ? min(time, element.duration) : time)
+        element.ended = false
+        post("seeking", to: element, in: bridge)
+        guard let track = track(for: element), let player = track.player else {
+            element.restingTime = target
+            post("timeupdate", to: element, in: bridge)
+            post("seeked", to: element, in: bridge)
+            return
+        }
+        element.pendingSeek = target
+        element.seeking = true
+        nextID &+= 1
+        let request = nextID
+        track.pendingSeek = request
+        let id = track.id
+        let now = bridge.timers.now
+        player.seek(to: target) { [inbox] in
+            inbox.post((id, .seeked(request)), at: now())
+        }
+    }
+
+    private func post(_ type: String, to element: AudioElement, in bridge: ScriptBridge) {
+        nextID &+= 1
+        eventTargets[nextID] = element
+        inbox.post((nextID, .dispatch(type)), at: bridge.timers.now())
     }
 
     /// Route an element's resource playback. The caller has already checked
@@ -227,6 +339,7 @@ final class DocumentAudio {
             video?.hasAudibleTrack == true
             || tracks.values.contains {
                 $0.player != nil && !$0.element.paused && !$0.element.buffering && !$0.element.muted
+                    && $0.element.volume > 0
             } || descendants.values.contains { $0.playing }
             || liveOutputs.values.contains { $0.playing }
         guard active != playing else { return }
@@ -268,6 +381,8 @@ final class DocumentAudio {
             }
             return promise.value
         }
+        // Playback that reached the end starts again from the beginning.
+        if element.ended { try seek(element, to: 0, in: bridge) }
         element.paused = false
         element.ended = false
         element.buffering = true
@@ -283,9 +398,11 @@ final class DocumentAudio {
         element.paused = true
         element.buffering = false
         track.pendingStart = nil
+        track.timeUpdate = nil
         track.player?.pause()
         updatePlaying()
         try reject(track, in: bridge.context)
+        post("timeupdate", to: element, in: bridge)
         inbox.post((track.id, .pause), at: bridge.timers.now())
     }
 
@@ -304,19 +421,40 @@ final class DocumentAudio {
             track.element.paused = true
             track.element.ended = false
             track.element.buffering = false
+            track.element.resetTimeline()
             try reject(track, in: context)
         }
         updatePlaying()
     }
 
     func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
+        // A control bar repaints when it asked to, and with every event that may change what it shows.
+        let bars = (elements.objectEnumerator()?.allObjects ?? []).compactMap { $0 as? AudioElement }
+            .filter { $0.node["controls"] != nil }
+        let instant = bridge.timers.now()
+        for element in bars {
+            guard let due = element.controls.wake, due <= instant else { continue }
+            element.controls.wake = nil
+            bridge.needsPaint = true
+        }
+        if !bars.isEmpty, inbox.nextDeadline.map({ $0 <= instant }) == true { bridge.needsPaint = true }
         var stateChanged = false
         while liveInbox.take(before: nil) != nil { stateChanged = true }
         if stateChanged { updatePlaying() }
-        guard let (id, event) = inbox.take(before: nil)?.message, let track = tracks[id] else { return }
-        let element = track.element
         let now = bridge.timers.now
+        guard let (id, event) = inbox.take(before: nil)?.message else {
+            try dispatchTimeUpdate(at: now())
+            return
+        }
+        if case .dispatch(let type) = event {
+            try eventTargets.removeValue(forKey: id)?.node.dispatchEvent(DOMEvent(type: type))
+            return
+        }
+        guard let track = tracks[id] else { return }
+        let element = track.element
         switch event {
+        case .dispatch:
+            return
         case .pause:
             try element.node.dispatchEvent(DOMEvent(type: "pause"))
             return
@@ -324,24 +462,15 @@ final class DocumentAudio {
             try element.node.dispatchEvent(DOMEvent(type: "play"))
             guard !element.paused, !track.promises.isEmpty, track.load == nil else { return }
             if track.player == nil {
-                let source = track.source
-                let resources = Resources(
-                    base: bridge.location.url,
-                    session: session,
-                    network: bridge.policy.network
-                )
-                let policy = bridge.policy.audioPolicy
-                track.load = Task { [inbox] in
-                    let data = try? await resources.audio(source, policy: policy)
-                    guard !Task.isCancelled else { return }
-                    inbox.post((id, .loaded(data)), at: now())
-                }
+                load(track, in: bridge, session: session)
                 return
             }
+        case .preload:
+            if track.player == nil, track.load == nil { load(track, in: bridge, session: session) }
+            return
         case .loaded(let data):
             track.load = nil
-            guard !element.paused else { return }
-            if let data {
+            if let data, track.player == nil {
                 track.player = try? makeOutput(data) { [inbox] success in
                     inbox.post((id, .finished(success)), at: now())
                 }
@@ -352,7 +481,10 @@ final class DocumentAudio {
                         track.player = nil
                     }
                 }
+                if let player = track.player { open(player, for: element, in: bridge) }
             }
+            // A file fetched ahead of playback waits, opened, for the first play.
+            guard !element.paused else { return }
         case .started(let request, let success):
             guard track.pendingStart == request else { return }
             track.pendingStart = nil
@@ -361,11 +493,21 @@ final class DocumentAudio {
                 return
             }
             element.buffering = false
+            track.timeUpdate = now() + Self.timeUpdateInterval
             let pending = track.promises
             track.promises.removeAll()
             updatePlaying()
             try element.node.dispatchEvent(DOMEvent(type: "playing"))
             for promise in pending { try bridge.context.resolve(promise, with: .undefined) }
+            return
+        case .seeked(let request):
+            // Only the latest of several seeks ends the seeking state.
+            guard track.pendingSeek == request else { return }
+            track.pendingSeek = nil
+            element.pendingSeek = nil
+            element.seeking = false
+            post("timeupdate", to: element, in: bridge)
+            post("seeked", to: element, in: bridge)
             return
         case .finished(let success):
             // The player reports start before completion. While paused or
@@ -390,6 +532,60 @@ final class DocumentAudio {
         }
     }
 
+    /// Hand a new output the element's settings and learn the file's length.
+    private func load(_ track: Track, in bridge: ScriptBridge, session: BrowserSession) {
+        let id = track.id
+        let source = track.source
+        let now = bridge.timers.now
+        let resources = Resources(
+            base: bridge.location.url,
+            session: session,
+            network: bridge.policy.network
+        )
+        let policy = bridge.policy.audioPolicy
+        track.load = Task { [inbox] in
+            let data = try? await resources.audio(source, policy: policy)
+            guard !Task.isCancelled else { return }
+            inbox.post((id, .loaded(data)), at: now())
+        }
+    }
+
+    /// Fetches an element's file before it plays, so a control bar can show its length and
+    /// a scrubber. Asked once per source; `preload="none"` keeps the file unfetched.
+    func preload(_ element: AudioElement, in bridge: ScriptBridge) {
+        let source = element.source
+        guard !source.isEmpty, element.preloadedSource != source, element.node["preload"] != "none"
+        else { return }
+        element.preloadedSource = source
+        guard element.paused, track(for: element)?.player == nil else { return }
+        let track = reserve(element)
+        guard track.load == nil else { return }
+        inbox.post((track.id, .preload), at: bridge.timers.now())
+    }
+
+    private func open(_ player: any AudioOutput, for element: AudioElement, in bridge: ScriptBridge) {
+        player.setVolume(element.volume)
+        player.setPlaybackRate(element.playbackRate)
+        let duration = player.duration
+        if duration.isFinite, element.duration != duration {
+            element.duration = duration
+            post("durationchange", to: element, in: bridge)
+            post("loadedmetadata", to: element, in: bridge)
+        }
+        let start =
+            element.duration.isFinite ? min(element.restingTime, element.duration) : element.restingTime
+        if start > 0 { player.seek(to: start) {} }
+    }
+
+    private func dispatchTimeUpdate(at now: ContinuousClock.Instant) throws {
+        for track in tracks.values {
+            guard let due = track.timeUpdate, due <= now else { continue }
+            track.timeUpdate = now + Self.timeUpdateInterval
+            try track.element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
+            return
+        }
+    }
+
     private func finish(_ track: Track, success: Bool, in context: JSContext) throws {
         tracks.removeValue(forKey: track.id)
         track.stop()
@@ -401,6 +597,9 @@ final class DocumentAudio {
         if success {
             element.errorCode = nil
             element.errorMessage = ""
+            // The output is gone; the element stays at the end of its file.
+            if element.duration.isFinite { element.restingTime = element.duration }
+            try element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
             try element.node.dispatchEvent(DOMEvent(type: "pause"))
             try element.node.dispatchEvent(DOMEvent(type: "ended"))
         } else {
@@ -425,6 +624,7 @@ final class DocumentAudio {
         for track in tracks.values { track.stop() }
         for output in liveOutputs.values { output.stop() }
         tracks.removeAll()
+        eventTargets.removeAll()
         liveOutputs.removeAll()
         inbox = DocumentInbox()
         liveInbox = DocumentInbox()

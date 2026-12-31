@@ -951,6 +951,10 @@ extension Page {
     ) -> [DocumentHitRegion] {
         var regions: [DocumentHitRegion] = []
         lazy var base = linkBaseURL
+        lazy var videos = Dictionary(
+            document.flatTreeDescendants.filter(\.hasNativeVideoControls).map { (ObjectIdentifier($0), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         for region in result.hitRegions {
             let rect = region.rect.offsetBy(dx: origin.x, dy: origin.y).intersection(clip)
             guard !rect.isEmpty else { continue }
@@ -964,7 +968,9 @@ extension Page {
                     viewportOrigin: origin,
                     linkBase: region.linkHref == nil ? nil : base,
                     boundary: boundary,
-                    containingFrameBoundaries: containingFrameBoundaries
+                    containingFrameBoundaries: containingFrameBoundaries,
+                    hidesCursor: region.isVideo
+                        && videos[region.nodeID].map { scripts?.video.hidesCursor(over: $0) == true } == true
                 )
             )
             // Insert child hits where the child display list was painted, so a

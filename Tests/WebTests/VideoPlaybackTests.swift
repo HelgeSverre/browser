@@ -1,6 +1,7 @@
 import CoreGraphics
 import DOM
 import Foundation
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -375,6 +376,155 @@ import Testing
         #expect(!output.playing)
         #expect(!sample.needsFrame)
         #expect(sample.videoFrames.contains { $0 === Self.frame })
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func nativeControlBarSeeksWhileDraggedSetsVolumeWalksFocusAndHidesWhenIdle() async throws {
+        let page = Page(
+            html: """
+                <video controls src="a.mp4"></video>
+                <script>
+                const v = document.querySelector("video");
+                v.onvolumechange = () => document.title += v.volume + (v.muted ? "m" : "") + "/";
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let bridge = try #require(page.scripts)
+        let output = RecordingVideo()
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+        let node = try #require(page.document.descendants.first { $0.tag == "video" })
+        let element = bridge.video.element(for: node)
+        try bridge.video.load(element, in: bridge)
+        try await drain(page, session)
+        output.notify?(.ready(duration: 100, naturalSize: CGSize(width: 32, height: 24), hasAudio: true))
+        try await drain(page, session)
+
+        let rect = CGRect(x: 0, y: 0, width: 480, height: 270)
+        func geometry() throws -> VideoControlsGeometry {
+            let state = try #require(bridge.video.controlsState(for: node, in: bridge))
+            return try #require(VideoControlsGeometry(content: rect, state: state))
+        }
+        func pointer(_ phase: VideoControlPointer, _ point: CGPoint) throws -> Bool {
+            try bridge.video.controlPointer(phase, at: point, for: node, in: rect, bridge: bridge)
+        }
+        // Before anything played, the poster carries the large play button.
+        #expect(try geometry().state.started == false)
+
+        // A press on the scrubber seeks at once and begins a drag.
+        var bar = try geometry()
+        let track = try #require(bar.track)
+        #expect(try pointer(.down, CGPoint(x: track.minX + track.width * 0.25, y: bar.bar.midY)))
+        #expect(abs(output.currentTime - 25) < 0.000_001)
+        // The drag keeps seeking outside the element and clamps to the ends.
+        #expect(try pointer(.drag, CGPoint(x: track.minX + track.width * 0.5, y: -40)))
+        #expect(abs(output.currentTime - 50) < 0.000_001)
+        #expect(try geometry().state.pointerTime == 50)
+        #expect(try pointer(.up, CGPoint(x: rect.maxX + 300, y: -40)))
+        #expect(output.currentTime == 100)
+        #expect(element.controls.dragging == nil && element.controls.pressed == nil)
+        #expect(try pointer(.down, CGPoint(x: rect.midX, y: 40)) == false)
+        _ = try pointer(.up, CGPoint(x: rect.midX, y: 40))
+
+        // The slider opens while the pointer is on Mute, and a drag on it sets the level.
+        bar = try geometry()
+        #expect(bar.volumeTrack == nil)
+        let mute = try #require(bar.muteButton)
+        _ = try pointer(.hover, CGPoint(x: mute.midX, y: mute.midY))
+        bar = try geometry()
+        let slider = try #require(bar.volumeTrack)
+        element.muted = true
+        #expect(try pointer(.down, CGPoint(x: slider.minX + slider.width * 0.5, y: slider.midY)))
+        #expect(try pointer(.up, CGPoint(x: slider.minX + slider.width * 0.5, y: slider.midY)))
+        #expect(element.volume == 0.5 && !element.muted && output.volume == 0.5)
+        try await drain(page, session)
+        #expect(page.title == "0.5/")
+        _ = try pointer(.leave, .zero)
+        // The slider stays for a moment, so the pointer can cross a gap to it.
+        #expect(try geometry().volumeTrack != nil)
+        #expect(element.controls.wake == element.controls.volumeHeldUntil)
+        element.controls.volumeHeldUntil = bridge.timers.now() - .milliseconds(1)
+        #expect(try geometry().volumeTrack == nil)
+
+        // Tab walks the parts before focus leaves the element.
+        page.interaction.focus.focus(node, visible: true)
+        func key(_ code: String, shift: Bool = false) throws -> Bool {
+            var details = KeyboardEventDetails(key: code, code: code)
+            details.modifiers.shiftKey = shift
+            return try bridge.video.controlKey(details, for: node, in: rect, bridge: bridge)
+        }
+        var visited: [VideoControlPart] = []
+        while try key("Tab") { visited.append(try #require(element.controls.focused)) }
+        #expect(visited == (try geometry().focusOrder))
+        #expect(visited.starts(with: [.play, .scrubber, .mute]))
+        #expect(element.controls.focused == nil)
+        #expect(try key("Tab") && key("Tab") && key("Tab"))
+        #expect(element.controls.focused == .mute)
+        #expect(try key("Space") && element.muted)
+        #expect(try key("ArrowUp") && element.volume == 0.55 && !element.muted)
+        #expect(try key("Tab", shift: true) && element.controls.focused == .scrubber)
+        // The bar's focus ends when the element loses the document's focus.
+        page.interaction.focus.focus(nil, visible: false)
+        #expect(try geometry().state.focused == nil)
+
+        // While it plays, the bar fades out after a quiet spell and takes the cursor with it.
+        #expect(!bridge.video.hidesCursor(over: node))
+        element.paused = false
+        element.controls.lastActivity = bridge.timers.now() - .seconds(3)
+        let fading = try geometry().state
+        #expect(!fading.barVisible && fading.barOpacity > 0.5)
+        #expect(element.controls.wake != nil)
+        #expect(bridge.video.hidesCursor(over: node))
+        // The viewport takes its cursor from the painted frame's regions.
+        let viewport = CGSize(width: 400, height: 300)
+        func cursor() -> String? {
+            page.inputRegions(in: page.layout(viewport: viewport)).last { $0.isVideo }?.cursor
+        }
+        #expect(cursor() == "none")
+        element.controls.barChanged = bridge.timers.now() - .milliseconds(200)
+        #expect(try geometry().state.barOpacity == 0)
+        #expect(element.controls.wake == nil)
+        // The pointer brings it back, fading in from nothing.
+        bridge.needsPaint = false
+        _ = try pointer(.hover, CGPoint(x: rect.midX, y: 40))
+        let returning = try geometry().state
+        #expect(returning.barVisible && returning.barOpacity < 0.5 && bridge.needsPaint)
+        #expect(!bridge.video.hidesCursor(over: node))
+        #expect(cursor() == "auto")
+        // It next changes when the fade moves on, and later when the quiet spell ends.
+        #expect(try #require(element.controls.wake) < bridge.timers.now() + .milliseconds(100))
+        element.controls.barChanged = bridge.timers.now() - .milliseconds(200)
+        #expect(try geometry().state.barOpacity == 1)
+        let idleAt = try #require(element.controls.lastActivity) + VideoControlsInteraction.idleDelay
+        #expect(element.controls.wake == idleAt)
+
+        // The waiting ring comes after a short delay and turns.
+        element.readyState = 2
+        #expect(try geometry().state.waiting == false)
+        element.controls.waitingSince = bridge.timers.now() - .milliseconds(600)
+        let waiting = try geometry().state
+        #expect(waiting.waiting && waiting.waitingTurn > 0.2 && waiting.waitingTurn < 0.9)
+        element.readyState = 4
+        #expect(try geometry().state.waiting == false && element.controls.waitingSince == nil)
+
+        // With less motion asked for, the bar changes at once and the ring stands still.
+        bridge.video.controlsReduceMotion = { true }
+        element.controls.lastActivity = bridge.timers.now() - .seconds(3)
+        #expect(try geometry().state.barOpacity == 0)
+        element.readyState = 2
+        _ = try geometry()
+        element.controls.waitingSince = bridge.timers.now() - .milliseconds(600)
+        let still = try geometry().state
+        #expect(still.waiting && still.waitingTurn == 0)
+        element.readyState = 4
+        element.paused = true
+        #expect(try geometry().state.barOpacity == 1)
         #expect(page.diagnostics.isEmpty)
     }
 
