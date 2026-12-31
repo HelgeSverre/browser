@@ -279,7 +279,9 @@ final class CanvasBindings {
     }
 
     func image(for node: Node) -> CGImage? {
-        backing(of: node)?.snapshotImage()
+        let context = backing(of: node)
+        if let webGL = context as? WebGLContext { return webGL.imageForDisplay() }
+        return context?.snapshotImage()
     }
 
     func didPresentFrame() {
