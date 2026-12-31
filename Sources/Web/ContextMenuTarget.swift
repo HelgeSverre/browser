@@ -35,7 +35,10 @@ package struct ContextMenuTarget: Sendable, Equatable {
         package var canFetchSource: Bool
         package var canEnterFullscreen: Bool
         package var isFullscreen: Bool
+        /// A request for picture in picture would be granted: the page has not turned it off for
+        /// the element, and the size of the picture is known.
         package var canEnterPictureInPicture: Bool
+        package var isInPictureInPicture: Bool
 
         package init(
             element: Element,
@@ -49,7 +52,8 @@ package struct ContextMenuTarget: Sendable, Equatable {
             canFetchSource: Bool = false,
             canEnterFullscreen: Bool = false,
             isFullscreen: Bool = false,
-            canEnterPictureInPicture: Bool = false
+            canEnterPictureInPicture: Bool = false,
+            isInPictureInPicture: Bool = false
         ) {
             self.element = element
             self.paused = paused
@@ -63,6 +67,7 @@ package struct ContextMenuTarget: Sendable, Equatable {
             self.canEnterFullscreen = canEnterFullscreen
             self.isFullscreen = isFullscreen
             self.canEnterPictureInPicture = canEnterPictureInPicture
+            self.isInPictureInPicture = isInPictureInPicture
         }
     }
 
@@ -79,8 +84,41 @@ package enum MediaCommand: Sendable, Equatable {
     case toggleLoop
     case toggleControls
     case setPlaybackRate(Double)
+    /// Requests or exits picture in picture, as `requestPictureInPicture()` and
+    /// `exitPictureInPicture()` do.
+    case setPictureInPicture(Bool)
     /// Answers with the picture the video shows, as a PNG of its natural size.
     case captureFrame
+}
+
+/// The document's picture-in-picture element changed, by script or by a host command. The host
+/// shows the picture in a window of its own and tells the document when the user closes it.
+package enum PictureInPictureChange: Sendable {
+    case entered(PictureInPictureSource)
+    /// The document with this identity has no picture-in-picture element any more.
+    case left(ObjectIdentifier)
+}
+
+/// What the host needs to show a video apart from its page.
+package struct PictureInPictureSource: Sendable {
+    package let documentID: ObjectIdentifier
+    package let nodeID: ObjectIdentifier
+    package let naturalSize: CGSize
+    /// The decoded picture to show now. It is the source the page paints from, so sampling it
+    /// leaves playback alone.
+    package let frames: VideoFrameProvider
+
+    package init(
+        documentID: ObjectIdentifier,
+        nodeID: ObjectIdentifier,
+        naturalSize: CGSize,
+        frames: @escaping VideoFrameProvider
+    ) {
+        self.documentID = documentID
+        self.nodeID = nodeID
+        self.naturalSize = naturalSize
+        self.frames = frames
+    }
 }
 
 extension Node {
@@ -88,9 +126,14 @@ extension Node {
 }
 
 extension ScriptBridge {
-    /// Describes the nearest media element at or around the target of a `contextmenu` event.
-    func contextMenuTarget(for target: Node) -> ContextMenuTarget? {
-        guard let node = target.flatTreeElementAncestors.first(where: \.isMediaElement) else { return nil }
+    /// Describes the media element a `contextmenu` event is for: the nearest one at or around its
+    /// target, or else the topmost one painted under the pointer, which is the video below a
+    /// page's own controls. `stack` gives the elements under the pointer from the top down.
+    func contextMenuTarget(for target: Node, under stack: () -> [Node] = { [] }) -> ContextMenuTarget? {
+        guard
+            let node = target.flatTreeElementAncestors.first(where: \.isMediaElement)
+                ?? stack().first(where: \.isMediaElement)
+        else { return nil }
         return ContextMenuTarget(nodeID: ObjectIdentifier(node), kind: .media(mediaTarget(for: node)))
     }
 
@@ -124,8 +167,8 @@ extension ScriptBridge {
             canFetchSource: !isStream && source.map { !$0.hasScheme(.blob) } == true,
             canEnterFullscreen: isVideo && inDocument && fullscreen.isAvailable(in: self),
             isFullscreen: document.fullscreenElement === node,
-            canEnterPictureInPicture: isVideo && inDocument && !isClosed
-                && node["disablepictureinpicture"] == nil
+            canEnterPictureInPicture: isVideo && inDocument && canEnterPictureInPicture(node),
+            isInPictureInPicture: pictureInPictureElement === node
         )
     }
 
@@ -174,11 +217,39 @@ extension ScriptBridge {
             guard let timeline, rate >= 0, Float(rate).isFinite else { return nil }
             timeline.playbackRate = rate
             video.applyRate(timeline, in: self)
+        case .setPictureInPicture(let shown):
+            guard node.tag == "video" else { return nil }
+            if shown {
+                // A request the page or the state of the video refuses changes nothing.
+                _ = try? enterPictureInPicture(node)
+            } else if pictureInPictureElement === node {
+                try leavePictureInPicture()
+            }
         case .captureFrame:
             guard node.tag == "video", let image = video.frame(for: node) else { return nil }
             return VideoFrameFile.png(of: image, naturalSize: video.element(for: node).naturalSize)
         }
         return nil
+    }
+}
+
+extension ScriptBridge {
+    /// The picture-in-picture element as the host shows it, with the identity of what decodes its
+    /// pictures so that a new source is noticed.
+    func pictureInPictureSource() -> (source: PictureInPictureSource, decoder: ObjectIdentifier?)? {
+        guard let node = pictureInPictureElement else { return nil }
+        let size = video.element(for: node).naturalSize
+        let frames =
+            mediaPresentation.image(for: node)?.videoFrame ?? video.image(for: node, poster: nil)?.videoFrame
+        return (
+            PictureInPictureSource(
+                documentID: ObjectIdentifier(document),
+                nodeID: ObjectIdentifier(node),
+                naturalSize: size.width > 0 && size.height > 0 ? size : CGSize(width: 300, height: 150),
+                frames: frames ?? { _ in (nil, false) }
+            ),
+            video.decoderID(for: node)
+        )
     }
 }
 

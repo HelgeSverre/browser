@@ -187,7 +187,7 @@ final class DocumentInteraction {
     var videoFullscreenAction: ((Node) throws -> Bool)?
     /// The page describes what a context menu would be for. Input dispatch only decides whether
     /// the page let the menu open.
-    var contextMenuTarget: ((Node) -> ContextMenuTarget?)?
+    var contextMenuTarget: ((Node, CGPoint) -> ContextMenuTarget?)?
     /// Runs a context menu command on a media element and returns the data it answers with.
     var mediaCommand: ((Node, MediaCommand) throws -> Data?)?
     let rangeInteraction = RangeInteraction()
@@ -677,7 +677,10 @@ final class DocumentInteraction {
                     let allowed = try sendClick("contextmenu", to: target, mouse: menu, byPointer: true)
                     // The page answers first. Shift opens the menu even when the page cancels.
                     if allowed || mouse.modifiers.shiftKey {
-                        result.contextMenu = contextMenuTarget?(target)
+                        result.contextMenu = contextMenuTarget?(
+                            target,
+                            CGPoint(x: mouse.clientX, y: mouse.clientY)
+                        )
                     }
                 }
             case .up:

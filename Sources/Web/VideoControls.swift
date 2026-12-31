@@ -108,7 +108,13 @@ extension Page {
             guard let bridge else { return false }
             return try bridge.video.toggleFullscreen(for: node, in: bridge)
         }
-        interaction.contextMenuTarget = { [weak bridge] node in bridge?.contextMenuTarget(for: node) }
+        interaction.contextMenuTarget = { [weak self, weak bridge] node, point in
+            guard let bridge else { return nil }
+            let document = bridge.document
+            return bridge.contextMenuTarget(for: node) {
+                self?.clientGeometry?.elements(at: point, in: document, retargetTo: document) ?? []
+            }
+        }
         interaction.mediaCommand = { [weak bridge] node, command in
             try bridge?.performMediaCommand(command, on: node)
         }

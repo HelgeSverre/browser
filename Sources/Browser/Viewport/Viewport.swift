@@ -56,6 +56,13 @@ final class Viewport: NSView, NSMenuItemValidation {
     private(set) var mediaMenu: MediaMenu?
     /// Where the last press that asks for a context menu landed.
     private var contextMenuPoint: CGPoint?
+    /// Makes what shows a picture-in-picture video. It is told when the user closes the picture.
+    var makePictureInPicture: (@escaping @MainActor () -> Void) -> any PictureInPicturePresenting = {
+        PictureInPicturePanel(onClose: $0)
+    }
+    /// The video shown apart from the page, and what shows it.
+    private(set) var pictureInPicture:
+        (source: PictureInPictureSource, presenter: any PictureInPicturePresenting)?
     var onFullscreenChange: (Bool) -> Void = { _ in }
     var changingFullscreen = false {
         didSet {
@@ -324,6 +331,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         if pointer != nil, window?.isKeyWindow == true { NSCursor.arrow.set() }
         pointer = nil
         retargetedPointer = false
+        // The document that owned the picture is gone.
+        closePictureInPicture(tellingDocument: false)
     }
 
     func startPage() {
@@ -581,7 +590,47 @@ final class Viewport: NSView, NSMenuItemValidation {
             revision &+= 1
             requestFrame()
         }
+        if let change = update.pictureInPicture { apply(change) }
         onDocumentUpdate(update)
+    }
+
+    /// Shows the picture-in-picture element a document reported, or closes the picture of one that
+    /// has none any more. One picture shows at a time.
+    func apply(_ change: PictureInPictureChange) {
+        switch change {
+        case .entered(let source):
+            if let shown = pictureInPicture {
+                if shown.source.documentID == source.documentID, shown.source.nodeID == source.nodeID {
+                    // The same element with a new source of pictures.
+                    shown.presenter.show(source)
+                    pictureInPicture = (source, shown.presenter)
+                    return
+                }
+                closePictureInPicture(tellingDocument: shown.source.documentID != source.documentID)
+            }
+            let presenter = makePictureInPicture { [weak self] in
+                self?.closePictureInPicture(tellingDocument: true)
+            }
+            pictureInPicture = (source, presenter)
+            presenter.show(source)
+        case .left(let documentID):
+            guard pictureInPicture?.source.documentID == documentID else { return }
+            closePictureInPicture(tellingDocument: false)
+        }
+    }
+
+    /// Closes the picture. The document is told when it does not know: the user closed the picture,
+    /// or another document's video took its place.
+    private func closePictureInPicture(tellingDocument: Bool) {
+        guard let shown = pictureInPicture else { return }
+        pictureInPicture = nil
+        shown.presenter.close()
+        if tellingDocument {
+            enqueue(
+                .media(.setPictureInPicture(false), target: shown.source.nodeID),
+                documentID: shown.source.documentID
+            )
+        }
     }
 
     /// Run code from the console in the document `console` belongs to. What it changes is shown

@@ -106,16 +106,31 @@ extension ViewportTests {
         try choose("video-menu.copy-address", in: menu)
         #expect(pasteboard.string(forType: .string) == "https://example.test/clip.mp4")
 
+        // Save asks where first. Declining starts nothing.
+        var asked: [String] = []
+        var destination: URL?
+        tab.viewport.mediaMenuHooks.chooseFile = { name, start, _, answer in
+            asked.append("\(name) in \(start?.lastPathComponent ?? "-")")
+            answer(destination)
+        }
         try choose("video-menu.save", in: try await openMenu())
-        try await waitFor { !browser.downloads.entries.isEmpty }
+        #expect(asked == ["clip.mp4 in \(folder.lastPathComponent)"])
+        #expect(browser.downloads.entries.isEmpty)
+
+        let chosen = folder.appending(path: "kept.mp4")
+        try Data([1]).write(to: chosen)
+        destination = chosen
+        try choose("video-menu.save", in: try await openMenu())
         let entry = try #require(browser.downloads.entries.first)
+        #expect(entry.filename == "kept.mp4" && entry.kind == .download)
         await browser.downloads.waitForCompletion(of: entry.id)
-        guard case .saved(let file) = browser.downloads.entries.first?.state else {
+        guard case .completed(let saved, _, _) = browser.downloads.entries.first?.transferState else {
             Issue.record("Expected the video to be saved")
             return
         }
-        #expect(file.deletingLastPathComponent().path == folder.path)
-        #expect(try Data(contentsOf: file) == Data([0, 0, 0, 24, 102, 116, 121, 112]))
+        // The panel asked about the file that was there, so it is replaced.
+        #expect(saved?.path == chosen.path)
+        #expect(try Data(contentsOf: chosen) == Data([0, 0, 0, 24, 102, 116, 121, 112]))
 
         // The page keeps the menu of the second video closed, and Shift opens it all the same.
         let own = CGPoint(x: 260, y: 30)
@@ -133,7 +148,7 @@ extension ViewportTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         var hooks = MediaMenu.Hooks()
         hooks.pasteboard = { pasteboard }
-        hooks.chooseFile = { name, _, answer in answer(folder.appending(path: name)) }
+        hooks.chooseFile = { name, _, _, answer in answer(folder.appending(path: name)) }
         var sent: [MediaCommand] = []
         func titles(_ menu: NSMenu) -> [String] { menu.items.map { $0.isSeparatorItem ? "-" : $0.title } }
         func choose(_ title: String, in menu: NSMenu) throws {
@@ -148,7 +163,8 @@ extension ViewportTests {
                 muted: true,
                 hasFrame: true,
                 source: URL(string: "https://example.test/media/clip.mp4"),
-                isFullscreen: true
+                isFullscreen: true,
+                isInPictureInPicture: true
             ),
             hooks: hooks
         ) { command in
@@ -157,8 +173,8 @@ extension ViewportTests {
         let menu = playing.menu()
         #expect(
             titles(menu) == [
-                "Pause", "Unmute", "Loop", "Show controls", "Playback speed", "-", "Exit full screen", "-",
-                "Copy video frame", "Save video frame as…",
+                "Pause", "Unmute", "Loop", "Show controls", "Playback speed", "-", "Exit picture in picture",
+                "Exit full screen", "-", "Copy video frame", "Save video frame as…",
             ]
         )
         let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3])
@@ -173,6 +189,22 @@ extension ViewportTests {
         pasteboard.clearContents()
         playing.finishFrame(png)
         #expect(pasteboard.data(forType: .png) == nil)
+
+        try choose("Exit picture in picture", in: menu)
+        #expect(sent.last == .setPictureInPicture(false))
+        let offered = MediaMenu(
+            ContextMenuTarget.MediaTarget(
+                element: .video,
+                canEnterFullscreen: true,
+                canEnterPictureInPicture: true
+            ),
+            hooks: hooks
+        ) { command in
+            if case .media(let command) = command { sent.append(command) }
+        }
+        #expect(titles(offered.menu()).suffix(2) == ["Picture in picture", "Enter full screen"])
+        try choose("Picture in picture", in: offered.menu())
+        #expect(sent.last == .setPictureInPicture(true))
 
         let sound = MediaMenu(
             ContextMenuTarget.MediaTarget(
@@ -190,5 +222,78 @@ extension ViewportTests {
                 "Copy audio address",
             ]
         )
+    }
+
+    @Test func aSaveThatFailsBeforeAnyResponseShowsAsAFailedDownload() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tab = browser.openTab()
+        await load("/start", in: tab)
+        let file = folder.appending(path: "clip.mp4")
+        tab.saveResource(URL(string: "https://example.test/unreachable")!, to: file)
+        let entry = try #require(browser.downloads.entries.first)
+        await browser.downloads.waitForCompletion(of: entry.id)
+        guard case .failed(let message) = browser.downloads.entries.first?.transferState else {
+            Issue.record("Expected a failed download")
+            return
+        }
+        #expect(!message.isEmpty && browser.downloads.entries.first?.canRetry == true)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func theViewportShowsOnePictureInPictureAndClosesItWithItsDocument() async throws {
+        final class Picture: PictureInPicturePresenting {
+            var shown: [CGSize] = []
+            var isClosed = false
+            let userClosed: @MainActor () -> Void
+            init(_ userClosed: @escaping @MainActor () -> Void) { self.userClosed = userClosed }
+            func show(_ source: PictureInPictureSource) { shown.append(source.naturalSize) }
+            func close() { isClosed = true }
+        }
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        await load("/media-menu", in: tab)
+        let viewport = tab.viewport
+        var pictures: [Picture] = []
+        viewport.makePictureInPicture = { userClosed in
+            pictures.append(Picture(userClosed))
+            return pictures[pictures.count - 1]
+        }
+        final class Identity {}
+        let (document, other, first, second) = (Identity(), Identity(), Identity(), Identity())
+        func source(_ node: Identity, in document: Identity, width: CGFloat = 640) -> PictureInPictureSource {
+            PictureInPictureSource(
+                documentID: ObjectIdentifier(document),
+                nodeID: ObjectIdentifier(node),
+                naturalSize: CGSize(width: width, height: 360),
+                frames: { _ in (nil, false) }
+            )
+        }
+
+        viewport.apply(.entered(source(first, in: document)))
+        #expect(pictures.count == 1 && pictures[0].shown == [CGSize(width: 640, height: 360)])
+        // The same element with a new source keeps its picture.
+        viewport.apply(.entered(source(first, in: document, width: 480)))
+        #expect(pictures.count == 1 && pictures[0].shown.count == 2 && !pictures[0].isClosed)
+        // Another element takes the picture over. A document that has none leaves it alone.
+        viewport.apply(.entered(source(second, in: document)))
+        #expect(pictures.count == 2 && pictures[0].isClosed && !pictures[1].isClosed)
+        viewport.apply(.left(ObjectIdentifier(other)))
+        #expect(!pictures[1].isClosed && viewport.pictureInPicture != nil)
+        viewport.apply(.left(ObjectIdentifier(document)))
+        #expect(pictures[1].isClosed && viewport.pictureInPicture == nil)
+
+        // The user closes the picture: nothing shows, and a later report opens a new one.
+        viewport.apply(.entered(source(first, in: document)))
+        pictures[2].userClosed()
+        #expect(pictures[2].isClosed && viewport.pictureInPicture == nil)
+        // A new document takes the place of the one that owned the picture.
+        viewport.apply(.entered(source(first, in: document)))
+        await load("/start", in: tab)
+        #expect(pictures.count == 4 && pictures[3].isClosed && viewport.pictureInPicture == nil)
     }
 }

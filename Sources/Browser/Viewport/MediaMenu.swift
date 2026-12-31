@@ -14,20 +14,24 @@ final class MediaMenu: NSObject {
     struct Hooks {
         /// Where the copy commands write.
         var pasteboard: @MainActor () -> NSPasteboard = { .general }
-        /// Saves the resource at an address through the tab's downloads.
-        var save: @MainActor (URL) -> Void = { _ in }
-        /// Asks where to save a file with a suggested name, and answers nil when the user declines.
-        var chooseFile: @MainActor (String, NSWindow?, @escaping @MainActor (URL?) -> Void) -> Void =
+        /// Saves the resource at an address as a file, through the tab's downloads.
+        var save: @MainActor (URL, URL) -> Void = { _, _ in }
+        /// The folder a save panel opens in.
+        var saveFolder: @MainActor () -> URL? = { nil }
+        /// Asks where to save a file, with a suggested name and a folder to start in, and answers
+        /// nil when the user declines.
+        var chooseFile: @MainActor (String, URL?, NSWindow?, @escaping @MainActor (URL?) -> Void) -> Void =
             Hooks.askForFile
 
         private static func askForFile(
             named name: String,
-            in window: NSWindow?,
+            in folder: URL?,
+            window: NSWindow?,
             answer: @escaping @MainActor (URL?) -> Void
         ) {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = name
-            panel.allowedContentTypes = [.png]
+            panel.directoryURL = folder
             panel.canCreateDirectories = true
             let finish: @MainActor (NSApplication.ModalResponse) -> Void = {
                 answer($0 == .OK ? panel.url : nil)
@@ -92,9 +96,20 @@ final class MediaMenu: NSObject {
         ]
         if let rate = target.playbackRate { playback.append(speedItem(current: rate)) }
 
-        // Picture in picture is left out: the engine keeps its script state, and nothing presents
-        // the picture in a window of its own.
         var presentation: [NSMenuItem] = []
+        if isVideo, target.isInPictureInPicture {
+            presentation.append(
+                item(
+                    "Exit picture in picture",
+                    "picture-in-picture",
+                    .send(.media(.setPictureInPicture(false)))
+                )
+            )
+        } else if isVideo, target.canEnterPictureInPicture {
+            presentation.append(
+                item("Picture in picture", "picture-in-picture", .send(.media(.setPictureInPicture(true))))
+            )
+        }
         if isVideo, target.canEnterFullscreen || target.isFullscreen {
             let title = target.isFullscreen ? "Exit full screen" : "Enter full screen"
             presentation.append(item(title, "fullscreen", .send(.fullscreen), key: "f"))
@@ -173,7 +188,10 @@ final class MediaMenu: NSObject {
         case .send(let command):
             send(command)
         case .save(let url):
-            hooks.save(url)
+            let save = hooks.save
+            hooks.chooseFile(sourceFilename, hooks.saveFolder(), window) { file in
+                if let file { save(url, file) }
+            }
         case .copyAddress(let url):
             let pasteboard = hooks.pasteboard()
             pasteboard.clearContents()
@@ -196,7 +214,7 @@ final class MediaMenu: NSObject {
             pasteboard.clearContents()
             pasteboard.setData(png, forType: .png)
         case .save:
-            hooks.chooseFile(frameFilename, window) { url in
+            hooks.chooseFile(frameFilename, hooks.saveFolder(), window) { url in
                 guard let url else { return }
                 do {
                     try png.write(to: url, options: .atomic)
@@ -205,6 +223,12 @@ final class MediaMenu: NSObject {
                 }
             }
         }
+    }
+
+    /// The name of the source file, or the kind of element for a source that names no file.
+    private var sourceFilename: String {
+        let name = target.source?.lastPathComponent ?? ""
+        return name.isEmpty || name == "/" ? (target.element == .video ? "Video" : "Audio") : name
     }
 
     /// The name of the source file without its extension, or "Video frame" for a source that

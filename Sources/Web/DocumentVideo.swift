@@ -174,6 +174,11 @@ final class DocumentVideo {
         return surface
     }
 
+    /// Names what decodes a video's pictures now. A new source has another.
+    func decoderID(for node: Node) -> ObjectIdentifier? {
+        tracks[ObjectIdentifier(node)]?.surface.map(ObjectIdentifier.init)
+    }
+
     func hasFrame(for node: Node) -> Bool { pictureSurface(for: node)?.hasPicture == true }
 
     /// The decoded picture a video shows now.
