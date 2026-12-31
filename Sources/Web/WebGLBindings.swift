@@ -4257,6 +4257,13 @@ final class WebGLBindings {
             guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 8 else { return .undefined }
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let level = try Self.int32Arg(args, 1, in: realm.context)
+            let internalFormat = try Self.uint32Arg(args, 2, in: realm.context)
+            let width = try Self.int32Arg(args, 3, in: realm.context)
+            let height = try Self.int32Arg(args, 4, in: realm.context)
+            let depth = try Self.int32Arg(args, 5, in: realm.context)
+            let border = try Self.int32Arg(args, 6, in: realm.context)
             let srcOffset = args.count >= 9 ? try Self.intOffsetArg(args, 8, in: realm.context) : 0
             let srcLength = args.count >= 10 ? try Self.intOffsetArg(args, 9, in: realm.context) : 0
             try Self.withBufferSourceSlice(
@@ -4267,13 +4274,13 @@ final class WebGLBindings {
                 gl: gl
             ) { raw in
                 gl.backend.compressedTexImage3D(
-                    target: (try? Self.uint32Arg(args, 0, in: realm.context)) ?? 0,
-                    level: (try? Self.int32Arg(args, 1, in: realm.context)) ?? 0,
-                    internalFormat: (try? Self.uint32Arg(args, 2, in: realm.context)) ?? 0,
-                    width: (try? Self.int32Arg(args, 3, in: realm.context)) ?? 0,
-                    height: (try? Self.int32Arg(args, 4, in: realm.context)) ?? 0,
-                    depth: (try? Self.int32Arg(args, 5, in: realm.context)) ?? 0,
-                    border: (try? Self.int32Arg(args, 6, in: realm.context)) ?? 0,
+                    target: target,
+                    level: level,
+                    internalFormat: internalFormat,
+                    width: width,
+                    height: height,
+                    depth: depth,
+                    border: border,
                     data: raw
                 )
             }
@@ -4284,6 +4291,15 @@ final class WebGLBindings {
             guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 10 else { return .undefined }
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let level = try Self.int32Arg(args, 1, in: realm.context)
+            let xoffset = try Self.int32Arg(args, 2, in: realm.context)
+            let yoffset = try Self.int32Arg(args, 3, in: realm.context)
+            let zoffset = try Self.int32Arg(args, 4, in: realm.context)
+            let width = try Self.int32Arg(args, 5, in: realm.context)
+            let height = try Self.int32Arg(args, 6, in: realm.context)
+            let depth = try Self.int32Arg(args, 7, in: realm.context)
+            let format = try Self.uint32Arg(args, 8, in: realm.context)
             let srcOffset = args.count >= 11 ? try Self.intOffsetArg(args, 10, in: realm.context) : 0
             let srcLength = args.count >= 12 ? try Self.intOffsetArg(args, 11, in: realm.context) : 0
             try Self.withBufferSourceSlice(
@@ -4294,15 +4310,15 @@ final class WebGLBindings {
                 gl: gl
             ) { raw in
                 gl.backend.compressedTexSubImage3D(
-                    target: (try? Self.uint32Arg(args, 0, in: realm.context)) ?? 0,
-                    level: (try? Self.int32Arg(args, 1, in: realm.context)) ?? 0,
-                    xoffset: (try? Self.int32Arg(args, 2, in: realm.context)) ?? 0,
-                    yoffset: (try? Self.int32Arg(args, 3, in: realm.context)) ?? 0,
-                    zoffset: (try? Self.int32Arg(args, 4, in: realm.context)) ?? 0,
-                    width: (try? Self.int32Arg(args, 5, in: realm.context)) ?? 0,
-                    height: (try? Self.int32Arg(args, 6, in: realm.context)) ?? 0,
-                    depth: (try? Self.int32Arg(args, 7, in: realm.context)) ?? 0,
-                    format: (try? Self.uint32Arg(args, 8, in: realm.context)) ?? 0,
+                    target: target,
+                    level: level,
+                    xoffset: xoffset,
+                    yoffset: yoffset,
+                    zoffset: zoffset,
+                    width: width,
+                    height: height,
+                    depth: depth,
+                    format: format,
                     data: raw
                 )
             }
