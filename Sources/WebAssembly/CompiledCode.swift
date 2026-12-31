@@ -79,6 +79,7 @@ enum CompiledOpcode: UInt16 {
 
     // Variables & constants
     case binaryLocals
+    case load32Local
     case localGet
     case localSet
     case localTee
@@ -468,12 +469,14 @@ final class CompiledFunction: @unchecked Sendable {
                 }
             case .memoryAccess(let opcode, let offset, let memory):
                 let wide: UInt16 = memories[Int(memory)].limits.uses64BitAddresses ? 1 : 0
-                compiled = CompiledInstruction(
-                    CompiledOpcode.memoryAccess(opcode),
-                    aux: wide,
-                    a: memory,
-                    b: offset
-                )
+                let operation = CompiledOpcode.memoryAccess(opcode)
+                compiled = CompiledInstruction(operation, aux: wide, a: memory, b: offset)
+                // Keep the load in place for traps and for frames that need individual stack checks.
+                if memory == 0, wide == 0, operation == .i32Load || operation == .f32Load,
+                    i > 0, buffer[i - 1].opcode == CompiledOpcode.localGet.rawValue
+                {
+                    buffer[i - 1] = CompiledInstruction(.load32Local, a: buffer[i - 1].a, b: offset)
+                }
             case .memorySize(let memory):
                 let wide: UInt16 = memories[Int(memory)].limits.uses64BitAddresses ? 1 : 0
                 compiled = CompiledInstruction(.memorySize, aux: wide, a: memory)
