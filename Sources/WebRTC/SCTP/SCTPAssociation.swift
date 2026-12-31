@@ -254,18 +254,12 @@ public actor SCTPAssociation {
             output.append(.datagram(handshakeDatagram))
         }
         var timedOut = false
-        var released = ReleasedAccumulator()
         for tsn in sent.keys.sorted(by: tsnPrecedes) {
             guard var pending = sent[tsn] else { continue }
             if shouldAbandon(pending, at: time) {
                 sent.removeValue(forKey: tsn)
                 bytesInFlight -= UInt64(pending.chunk.payload.count)
                 outboundDispositions[tsn] = .abandoned(pending)
-                released.add(
-                    streamID: pending.chunk.streamID,
-                    ppid: pending.chunk.ppid,
-                    bytes: pending.chunk.payload.count
-                )
                 continue
             }
             guard elapsed(from: pending.sentAt, to: time) >= configuration.initialRTO else { continue }
@@ -279,7 +273,6 @@ public actor SCTPAssociation {
             sent[tsn] = pending
             output.append(packetOutput(chunks: [.data(pending.chunk)]))
         }
-        released.appendEvents(to: &output)
 
         output += emitForwardTSNIfPossible()
         output += (try? flushQueuedData(at: time)) ?? []
@@ -570,7 +563,6 @@ public actor SCTPAssociation {
         peerReceiverWindow = acknowledgement.advertisedReceiverWindow
         var output: [SCTPOutput] = []
         var newlyAcknowledgedBytes: UInt64 = 0
-        var released = ReleasedAccumulator()
 
         if acknowledgement.gapAcknowledgements.isEmpty {
             if !sent.isEmpty, tsnPrecedes(lastCumulativeAck, acknowledgement.cumulativeTSNAck) {
@@ -584,11 +576,6 @@ public actor SCTPAssociation {
                         bytesInFlight -= UInt64(pending.chunk.payload.count)
                         outboundDispositions[tsn] = .acknowledged
                         newlyAcknowledgedBytes &+= UInt64(pending.chunk.payload.count)
-                        released.add(
-                            streamID: pending.chunk.streamID,
-                            ppid: pending.chunk.ppid,
-                            bytes: pending.chunk.payload.count
-                        )
                     }
                     if tsn == target { break }
                     tsn &+= 1
@@ -612,11 +599,6 @@ public actor SCTPAssociation {
                     bytesInFlight -= UInt64(pending.chunk.payload.count)
                     outboundDispositions[tsn] = .acknowledged
                     newlyAcknowledgedBytes &+= UInt64(pending.chunk.payload.count)
-                    released.add(
-                        streamID: pending.chunk.streamID,
-                        ppid: pending.chunk.ppid,
-                        bytes: pending.chunk.payload.count
-                    )
                     continue
                 }
                 if let highestGap, tsnPrecedes(tsn, highestGap), !acknowledged.contains(tsn) {
@@ -634,7 +616,6 @@ public actor SCTPAssociation {
                 }
             }
         }
-        released.appendEvents(to: &output)
         growCongestionWindow(for: newlyAcknowledgedBytes)
         output += emitForwardTSNIfPossible()
         output += (try? flushQueuedData(at: time)) ?? []
@@ -807,6 +788,7 @@ public actor SCTPAssociation {
         var output: [SCTPOutput] = []
         let maximumPayload = try maximumDataPayload()
         discardExpiredQueuedMessages(at: time, output: &output)
+        var released = ReleasedAccumulator()
 
         while !queued.isEmpty {
             let budget = availableSendBudget
@@ -846,7 +828,11 @@ public actor SCTPAssociation {
                 queued[0] = message
             }
             output.append(packetOutput(chunks: [.data(chunk)]))
+            // The application queue drains on first transmission. SCTP still
+            // counts this payload in bytesInFlight until acknowledged or abandoned.
+            released.add(streamID: message.streamID, ppid: message.ppid, bytes: count)
         }
+        released.appendEvents(to: &output)
         return output
     }
 

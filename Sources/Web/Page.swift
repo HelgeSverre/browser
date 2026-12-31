@@ -3176,7 +3176,7 @@ public final class Page {
             let hasVideo = scripts.video.observeTasks(wake)
             let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
-                fetching || scripts.fetches.hasPending
+                fetching || scripts.fetches.hasPending || hasActiveNativeEventSource
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
                 || hasTracks
             if waitForPaint {
