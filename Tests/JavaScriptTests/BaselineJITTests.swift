@@ -1620,6 +1620,37 @@ struct BaselineJITTests {
         _ = try expectDifferential(source)
     }
 
+    @Test(
+        "Getters and chained methods can return their receiver",
+        arguments: [JSJITMode.off, .baseline, .auto, .force]
+    )
+    func returningReceiverFromGettersAndMethods(_ mode: JSJITMode) throws {
+        let context = JSContext(limits: JSExecutionLimits(jitMode: mode))
+        defer { context.invalidate() }
+        let result = try context.evaluate(
+            """
+            class Builder {
+                constructor() { this.count = 0; }
+                begin() { return this; }
+                add() {
+                    try { this.done = false; } finally { this.count++; }
+                    return this;
+                }
+                end() { return this; }
+                run() { return this.begin().add().end(); }
+                get current() { return this; }
+            }
+            const b = new Builder();
+            for (let i = 0; i < 2000; i++) {
+                if (b.run() !== b) throw new Error("lost method receiver");
+                if (b.current !== b) throw new Error("lost getter receiver");
+            }
+            b.count;
+            """
+        )
+        #expect(result.description == "2000")
+    }
+
     @Test("A built-in called with a spread array acts on the receiver of the call")
     func spreadCallOfBuiltInKeepsReceiver() throws {
         let source = """
