@@ -42,7 +42,7 @@ final class AudioElement {
     }
 }
 
-/// Only the document executor touches nodes, promises and players. Loads and
+/// Only the document executor touches nodes and promises. Loads and
 /// device callbacks post plain messages tagged with a unique playback ID.
 final class DocumentAudio {
     typealias OutputFactory = (Data, @escaping @Sendable (Bool) -> Void) throws -> any AudioOutput
@@ -54,6 +54,7 @@ final class DocumentAudio {
         var promises: [JSHostPromise] = []
         var load: Task<Void, Never>?
         var player: (any AudioOutput)?
+        var pendingStart: Int?
 
         init(id: Int, element: AudioElement) {
             self.id = id
@@ -70,6 +71,7 @@ final class DocumentAudio {
     private enum Event: Sendable {
         case play, pause
         case loaded(Data?)
+        case started(Int, Bool)
         case finished(Bool)
     }
 
@@ -165,7 +167,7 @@ final class DocumentAudio {
     func setTabMuted(_ muted: Bool) {
         let changed = self.muted != muted
         self.muted = muted
-        for track in tracks.values { track.player?.muted = muted || track.element.muted }
+        for track in tracks.values { track.player?.setMuted(muted || track.element.muted) }
         for output in liveOutputs.values { output.muted = muted }
         video?.setTabMuted(muted)
         for descendant in descendants.values { descendant.setTabMuted(muted) }
@@ -207,7 +209,7 @@ final class DocumentAudio {
     }
 
     func applyMute(to element: AudioElement) {
-        track(for: element)?.player?.muted = muted || element.muted
+        track(for: element)?.player?.setMuted(muted || element.muted)
         updatePlaying()
     }
 
@@ -224,7 +226,7 @@ final class DocumentAudio {
         let active =
             video?.hasAudibleTrack == true
             || tracks.values.contains {
-                $0.player?.playing == true && !$0.element.muted
+                $0.player != nil && !$0.element.paused && !$0.element.buffering && !$0.element.muted
             } || descendants.values.contains { $0.playing }
             || liveOutputs.values.contains { $0.playing }
         guard active != playing else { return }
@@ -268,7 +270,7 @@ final class DocumentAudio {
         }
         element.paused = false
         element.ended = false
-        element.buffering = track.player == nil
+        element.buffering = true
         element.errorCode = nil
         element.errorMessage = ""
         track.promises.append(promise)
@@ -280,6 +282,7 @@ final class DocumentAudio {
         guard !element.paused, let track = track(for: element) else { return }
         element.paused = true
         element.buffering = false
+        track.pendingStart = nil
         track.player?.pause()
         updatePlaying()
         try reject(track, in: bridge.context)
@@ -337,7 +340,6 @@ final class DocumentAudio {
             }
         case .loaded(let data):
             track.load = nil
-            element.buffering = false
             guard !element.paused else { return }
             if let data {
                 track.player = try? makeOutput(data) { [inbox] success in
@@ -351,20 +353,41 @@ final class DocumentAudio {
                     }
                 }
             }
+        case .started(let request, let success):
+            guard track.pendingStart == request else { return }
+            track.pendingStart = nil
+            guard success else {
+                try finish(track, success: false, in: bridge.context)
+                return
+            }
+            element.buffering = false
+            let pending = track.promises
+            track.promises.removeAll()
+            updatePlaying()
+            try element.node.dispatchEvent(DOMEvent(type: "playing"))
+            for promise in pending { try bridge.context.resolve(promise, with: .undefined) }
+            return
         case .finished(let success):
+            // The player reports start before completion. While paused or
+            // waiting for a restart, a completion belongs to the old play.
+            guard !element.paused, !element.buffering else { return }
             try finish(track, success: success, in: bridge.context)
             return
         }
-        track.player?.muted = muted || element.muted
-        guard track.player?.play() == true else {
+        guard let player = track.player else {
             try finish(track, success: false, in: bridge.context)
             return
         }
-        let pending = track.promises
-        track.promises.removeAll()
-        updatePlaying()
-        try element.node.dispatchEvent(DOMEvent(type: "playing"))
-        for promise in pending { try bridge.context.resolve(promise, with: .undefined) }
+        // A pause followed by another play can reuse this track while its
+        // first device start is still outstanding.
+        guard track.pendingStart == nil else { return }
+        nextID &+= 1
+        let request = nextID
+        track.pendingStart = request
+        player.setMuted(muted || element.muted)
+        player.play { [inbox] success in
+            inbox.post((id, .started(request, success)), at: now())
+        }
     }
 
     private func finish(_ track: Track, success: Bool, in context: JSContext) throws {

@@ -20,10 +20,11 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
         _ = data
     }
 
-    func play() -> Bool {
+    func setMuted(_ muted: Bool) { self.muted = muted }
+    func play(started: @escaping @Sendable (Bool) -> Void) {
         playing = true
         onPlay()
-        return true
+        started(true)
     }
 
     func pause() { playing = false }
@@ -162,7 +163,7 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
             session: session
         )
         for _ in 0..<20 {
-            if played.withLock({ $0 }) > 0 { break }
+            if page.isPlayingAudio { break }
             _ = try await page.runDueTask(session: session)
             try await Task.sleep(for: .milliseconds(5))
         }
