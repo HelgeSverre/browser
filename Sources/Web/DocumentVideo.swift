@@ -130,6 +130,9 @@ final class DocumentVideo {
     private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
     private let inbox = DocumentInbox<Message>()
     private var tracks = [ObjectIdentifier: Track]()
+    /// Whether an element has the document's focus. The page supplies it, so the
+    /// bar's own focus ends when focus leaves the element.
+    var controlsFocus: ((Node) -> Bool)?
     var isEmpty: Bool { tracks.isEmpty }
     private var generation = 0
 

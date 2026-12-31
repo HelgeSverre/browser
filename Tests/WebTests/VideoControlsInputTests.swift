@@ -63,6 +63,104 @@ struct VideoControlsInputTests {
         #expect(actions == 0)
     }
 
+    private func pointer(
+        _ phase: DocumentInput.PointerPhase,
+        on target: Node?,
+        at point: CGPoint,
+        pressed: Bool,
+        clicks: Int = 1,
+        in interaction: DocumentInteraction
+    ) throws {
+        var mouse = MouseEventDetails()
+        mouse.clientX = point.x
+        mouse.clientY = point.y
+        mouse.buttons = pressed ? 1 : 0
+        mouse.detail = clicks
+        let id = target.map(ObjectIdentifier.init)
+        _ = try interaction.handle(.pointer(phase, target: id, focus: id, mouse: mouse))
+    }
+
+    @Test func aDragOnTheBarOwnsThePointerUntilItsRelease() throws {
+        let (document, video, interaction) = fixture()
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        var steps: [VideoControlPointer] = []
+        var points: [CGPoint] = []
+        var clickActions = 0
+        interaction.videoControlPointer = { node, phase, point in
+            #expect(node === video)
+            steps.append(phase)
+            points.append(point)
+            return phase == .down
+        }
+        interaction.videoControlAction = { _, _ in
+            clickActions += 1
+            return true
+        }
+        try pointer(.move, on: video, at: CGPoint(x: 10, y: 10), pressed: false, in: interaction)
+        try pointer(.down, on: video, at: CGPoint(x: 10, y: 10), pressed: true, in: interaction)
+        // The pointer leaves the element while the button is held.
+        try pointer(.move, on: body, at: CGPoint(x: 400, y: -30), pressed: true, in: interaction)
+        try pointer(.up, on: body, at: CGPoint(x: 400, y: -30), pressed: false, in: interaction)
+        #expect(steps == [.hover, .down, .drag, .up])
+        #expect(points.last == CGPoint(x: 400, y: -30))
+        // The release finished the drag, so no click action runs for it.
+        #expect(clickActions == 0)
+
+        // After the drag the pointer is elsewhere, and the bar is told that it left.
+        try pointer(.move, on: body, at: CGPoint(x: 400, y: 300), pressed: false, in: interaction)
+        #expect(steps == [.hover, .down, .drag, .up, .leave])
+    }
+
+    @Test func hoverFollowsThePointerAndLeavesWithIt() throws {
+        let (document, video, interaction) = fixture()
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        var steps: [VideoControlPointer] = []
+        var clickActions = 0
+        interaction.videoControlPointer = { _, phase, _ in
+            steps.append(phase)
+            return false
+        }
+        interaction.videoControlAction = { _, _ in
+            clickActions += 1
+            return true
+        }
+        try pointer(.move, on: video, at: CGPoint(x: 10, y: 10), pressed: false, in: interaction)
+        try pointer(.down, on: video, at: CGPoint(x: 10, y: 10), pressed: true, in: interaction)
+        try pointer(.up, on: video, at: CGPoint(x: 10, y: 10), pressed: false, in: interaction)
+        // A press that begins no drag is an ordinary click on the bar or the picture.
+        #expect(steps == [.hover, .down, .up])
+        #expect(clickActions == 1)
+        try pointer(.move, on: body, at: CGPoint(x: 10, y: 400), pressed: false, in: interaction)
+        #expect(steps == [.hover, .down, .up, .leave])
+    }
+
+    @Test func pageCanKeepAPressAndADoubleClickFromTheNativeControls() throws {
+        let (_, video, interaction) = fixture()
+        var steps: [VideoControlPointer] = []
+        var doubleClicks = 0
+        interaction.videoControlPointer = { _, phase, _ in
+            steps.append(phase)
+            return true
+        }
+        interaction.videoControlAction = { _, _ in true }
+        interaction.videoControlDoubleClick = { _, _ in
+            doubleClicks += 1
+            return true
+        }
+        let point = CGPoint(x: 10, y: 10)
+        try pointer(.down, on: video, at: point, pressed: true, clicks: 2, in: interaction)
+        try pointer(.up, on: video, at: point, pressed: false, clicks: 2, in: interaction)
+        #expect(doubleClicks == 1)
+
+        steps = []
+        _ = video.addEventListener("mousedown") { event in event.preventDefault() }
+        _ = video.addEventListener("dblclick") { event in event.preventDefault() }
+        try pointer(.down, on: video, at: point, pressed: true, clicks: 2, in: interaction)
+        try pointer(.up, on: video, at: point, pressed: false, clicks: 2, in: interaction)
+        #expect(!steps.contains(.down))
+        #expect(doubleClicks == 1)
+    }
+
     @Test func focusedVideoUsesTheNativeKeyHandlerAfterKeydown() throws {
         let (_, video, interaction) = fixture()
         var keys: [String] = []

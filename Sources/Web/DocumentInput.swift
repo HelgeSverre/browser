@@ -180,6 +180,14 @@ final class DocumentInteraction {
     /// still sends the normal composed pointer and click events first.
     var videoControlAction: ((Node, CGPoint) throws -> Bool)?
     var videoControlKey: ((Node, KeyboardEventDetails) throws -> Bool)?
+    /// Pointer steps over an element with native controls, at a viewport point.
+    /// A press that returns true begins a drag, which then owns the pointer until release.
+    var videoControlPointer: ((Node, VideoControlPointer, CGPoint) throws -> Bool)?
+    var videoControlDoubleClick: ((Node, CGPoint) throws -> Bool)?
+    private weak var videoUnderPointer: Node?
+    private weak var videoDrag: Node?
+    /// The release that ended a drag has done its work, so its click does no more.
+    private var videoDragReleased = false
     /// Browser chrome can offer fullscreen for a directly identified video
     /// without requiring the page to opt into the native `controls` surface.
     var videoFullscreenAction: ((Node) throws -> Bool)?
@@ -554,6 +562,7 @@ final class DocumentInteraction {
                 try transition(to: path, mouse: mouse)
                 result.changes.insert(.hover)
             }
+            try followVideoControls(phase, target: target, mouse: mouse)
             switch phase {
             case .move:
                 if let active = drag, !active.external {
@@ -654,6 +663,13 @@ final class DocumentInteraction {
                         dragCandidate = (source, CGPoint(x: mouse.clientX, y: mouse.clientY))
                     }
                 }
+                if allowed, mouse.button == 0, !mouse.asksForContextMenu, let target,
+                    target.hasNativeVideoControls,
+                    try videoControlPointer?(target, .down, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                        == true
+                {
+                    videoDrag = target
+                }
                 if let target, mouse.asksForContextMenu {
                     var menu = mouse
                     menu.detail = 0
@@ -707,13 +723,19 @@ final class DocumentInteraction {
                         let activation = try click(common, mouse: mouse, byPointer: true)
                         let usedVideoControl =
                             try activation.allowed && common.tag == "video" && mouse.button != 2
-                            && videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
-                                == true
+                            && (videoDragReleased
+                                || videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                                    == true)
                         if !usedVideoControl { result.link = activation.link }
                     }
                     // UI Events §3.5. The second click of a pair comes before its dblclick.
-                    if mouse.button == 0, mouse.detail == 2 {
-                        try send("dblclick", to: common, mouse: mouse)
+                    if mouse.button == 0, mouse.detail == 2,
+                        try send("dblclick", to: common, mouse: mouse), common.hasNativeVideoControls
+                    {
+                        _ = try videoControlDoubleClick?(
+                            common,
+                            CGPoint(x: mouse.clientX, y: mouse.clientY)
+                        )
                     }
                 }
             case .cancel:
@@ -819,6 +841,38 @@ final class DocumentInteraction {
 
     private func activate(_ node: Node, mouse: MouseEventDetails) throws -> ActivatedLink? {
         try click(node, mouse: mouse, byPointer: false).link
+    }
+
+    /// Keeps the native control bar of the video under the pointer informed. A press is
+    /// reported later, once the page has had its `mousedown`.
+    private func followVideoControls(
+        _ phase: DocumentInput.PointerPhase,
+        target: Node?,
+        mouse: MouseEventDetails
+    ) throws {
+        guard let videoControlPointer else { return }
+        let point = CGPoint(x: mouse.clientX, y: mouse.clientY)
+        if phase == .down { videoDragReleased = false }
+        if let dragged = videoDrag {
+            switch phase {
+            case .move:
+                _ = try videoControlPointer(dragged, .drag, point)
+            case .up, .cancel:
+                videoDrag = nil
+                videoDragReleased = phase == .up
+                _ = try videoControlPointer(dragged, .up, point)
+            case .down, .boundary:
+                break
+            }
+            return
+        }
+        let video = target.flatMap { $0.hasNativeVideoControls ? $0 : nil }
+        if let previous = videoUnderPointer, previous !== video || phase == .cancel {
+            _ = try videoControlPointer(previous, .leave, point)
+        }
+        videoUnderPointer = phase == .cancel ? nil : video
+        guard let video, phase == .move || phase == .up else { return }
+        _ = try videoControlPointer(video, phase == .up ? .up : .hover, point)
     }
 
     private func releasePress(cancelRange: Bool = true) {

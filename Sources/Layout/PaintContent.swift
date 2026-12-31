@@ -174,7 +174,11 @@ extension PaintPass {
         paintImage(target)
         if box.node.tag == "video", let state = engine.videoControlsProvider?(box.node) {
             result.displayList.commands.append(
-                contentsOf: videoControlsCommands(content: space.snapped(content), state: state)
+                contentsOf: videoControlsCommands(
+                    content: space.snapped(content),
+                    state: state,
+                    scale: scale
+                )
             )
         }
         if let control = box.select, target.rect.intersects(target.viewport),
