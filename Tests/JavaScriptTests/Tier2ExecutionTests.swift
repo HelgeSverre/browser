@@ -139,6 +139,57 @@ struct Tier2ExecutionTests {
 
     // MARK: - 2. Unboxed Int32 Loops & Signed Overflow Deopt
 
+    @Test("Loops at function entry carry changed arguments across iterations")
+    func loopsAtFunctionEntry() throws {
+        let context = makeTier2Context(maximumSteps: 100_000)
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function reduceToZero(left, step) {
+                do { left -= step; } while (left > 0);
+                return left;
+            }
+            function accumulate(n, total) {
+                while (n > 0) {
+                    total += n;
+                    n--;
+                }
+                return total;
+            }
+            for (let k = 0; k < 24; ++k) {
+                reduceToZero(48, 2);
+                accumulate(30, 1);
+            }
+            [reduceToZero(17, 3), reduceToZero(0, 2), accumulate(9, 4), accumulate(0, 8)].join(":");
+            """
+        )
+        expectString(result, "-1:-2:49:8")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+        #endif
+    }
+
+    @Test("Promoting a loop at function entry preserves live locals across the switch")
+    func entryLoopKeepsLocalDuringPromotion() throws {
+        let context = JSContext(limits: JSExecutionLimits(maximumSteps: 500_000, jitMode: .auto))
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function countSteps(n) {
+                var count;
+                do { count = (count | 0) + 1; } while (--n > 0);
+                return count;
+            }
+            let total = 0;
+            for (let i = 0; i < 100; ++i) total += countSteps(500, 11);
+            total + ":" + countSteps(9, 42);
+            """
+        )
+        expectString(result, "50000:9")
+    }
+
     @Test("Tier-2 compiles unboxed i32 loops and deoptimizes cleanly on signed Int32 overflow")
     func int32LoopAndOverflowDeopt() throws {
         let context = makeTier2Context()

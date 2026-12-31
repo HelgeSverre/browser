@@ -387,7 +387,8 @@ enum IROp {
     case constUndefined
     /// Opaque constant loaded from `code.constants[index]` (for BigInt/other primitives).
     case constTagged(code: JSBytecode, constantIndex: Int)
-    /// Function parameter: `-2` = function, `-1` = `this`, `0..<parameterCount` = arguments.
+    /// Frame input: `-2` = function, `-1` = `this`, `0..<parameterCount` = arguments.
+    /// Later slots can hold rest, arguments or live locals when entering a running loop.
     case param(index: Int)
     case phi([IRPhiIncoming])
 
@@ -2603,12 +2604,14 @@ enum Tier2IRBuilder {
 
         // 2. Identify basic block leaders (including catch/finally handler targets for liveness)
         var leaderWords: Set<Int> = [0]
+        var jumpsToEntry = false
         for insn in instructions {
             if let targets = code.targets(of: insn) {
                 for t in targets {
                     guard insnIndexAtWord[t] != nil else {
                         return .failure(.invalidBytecode("invalid jump target \(t) from word \(insn.start)"))
                     }
+                    if t == 0 { jumpsToEntry = true }
                     leaderWords.insert(t)
                 }
             }
@@ -2631,17 +2634,25 @@ enum Tier2IRBuilder {
 
         // 4. Partition instructions into bytecode basic blocks
         let sortedLeaders = leaderWords.sorted()
-        let bcBlockByWord = Dictionary(uniqueKeysWithValues: sortedLeaders.enumerated().map { ($1, $0) })
+
+        // A loop can start at word zero. Give its header a predecessor for the
+        // initial arguments so backedges merge updated values instead of reloading them.
+        let firstBlock = jumpsToEntry ? 1 : 0
+        let bcBlockByWord = Dictionary(
+            uniqueKeysWithValues: sortedLeaders.enumerated().map { ($1, $0 + firstBlock) }
+        )
 
         struct BCBlock {
-            let id: Int
             let startWord: Int
             let instructions: [JSInstruction]
             var successors: [Int]
         }
 
         var bcBlocks: [BCBlock] = []
-        bcBlocks.reserveCapacity(sortedLeaders.count)
+        bcBlocks.reserveCapacity(sortedLeaders.count + firstBlock)
+        if jumpsToEntry {
+            bcBlocks.append(BCBlock(startWord: 0, instructions: [], successors: [firstBlock]))
+        }
         for (bID, startWord) in sortedLeaders.enumerated() {
             let startIdx = insnIndexAtWord[startWord]!
             let endIdx: Int =
@@ -2663,7 +2674,7 @@ enum Tier2IRBuilder {
                 let fallthroughBlock = bcBlockByWord[last.end]!
                 if !succs.contains(fallthroughBlock) { succs.append(fallthroughBlock) }
             }
-            bcBlocks.append(BCBlock(id: bID, startWord: startWord, instructions: slice, successors: succs))
+            bcBlocks.append(BCBlock(startWord: startWord, instructions: slice, successors: succs))
         }
 
         // 5. Reachability + RPO + Dominators + Irreducibility check on bytecode CFG
@@ -3006,7 +3017,13 @@ enum Tier2IRBuilder {
         }
         let initialUndef = emitEntry(.constUndefined, type: .tagged)
         for r in 0..<code.registerCount where entryEnv[r] == nil {
-            entryEnv[r] = initialUndef
+            // A profiling burst can resume at word zero after several iterations.
+            // Fresh frames already initialize these locals to undefined.
+            if jumpsToEntry && liveIn[0].contains(r) {
+                entryEnv[r] = emitEntry(.param(index: r), type: .tagged)
+            } else {
+                entryEnv[r] = initialUndef
+            }
         }
         var seenDerivedSuperCall = false
         var seenDerivedBindThis = false
@@ -6457,13 +6474,13 @@ enum Tier2IRBuilder {
             }
 
             if !blockTerminated {
-                let last = blockInsns.last!
-                if last.end < code.wordCount, let fallBC = bcBlockByWord[last.end],
-                    let fallIR = irBlockIDByBC[fallBC]
-                {
-                    _ = emit(.jump(target: fallIR), word: last.start)
+                // The empty entry block falls through to the first bytecode instruction.
+                let nextWord = blockInsns.last?.end ?? 0
+                let branchWord = blockInsns.last?.start ?? 0
+                if let fallBC = bcBlockByWord[nextWord], let fallIR = irBlockIDByBC[fallBC] {
+                    _ = emit(.jump(target: fallIR), word: branchWord)
                 } else {
-                    _ = emit(.unreachable, word: last.start)
+                    _ = emit(.unreachable, word: branchWord)
                 }
             }
 
