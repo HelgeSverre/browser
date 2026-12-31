@@ -2707,6 +2707,8 @@ public final class Page {
         package var contextMenu: ContextMenuTarget?
         /// The PNG that `MediaCommand.captureFrame` answered with.
         package var mediaFrame: Data?
+        /// The history step a side button asked the host for.
+        package var historyDelta = 0
         /// The picture-in-picture element of this document or of a frame in it changed. The host
         /// sets this from `takePictureInPictureChange()`.
         package var pictureInPicture: PictureInPictureChange?
@@ -3700,7 +3702,8 @@ public final class Page {
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
             download: download,
             contextMenu: outcome.contextMenu,
-            mediaFrame: outcome.mediaFrame
+            mediaFrame: outcome.mediaFrame,
+            historyDelta: outcome.historyDelta
         )
     }
 
@@ -3743,7 +3746,8 @@ public final class Page {
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
             download: update.download,
             contextMenu: update.contextMenu,
-            mediaFrame: update.mediaFrame
+            mediaFrame: update.mediaFrame,
+            historyDelta: update.historyDelta
         )
     }
 

@@ -503,6 +503,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                     }
                     apply(update, documentID: input?.documentID)
                     if let target = update.contextMenu { openContextMenu(for: target) }
+                    if update.historyDelta < 0 { onBack() } else if update.historyDelta > 0 { onForward() }
                     if case .media(.captureFrame, _) = input?.action {
                         mediaMenu?.finishFrame(update.mediaFrame)
                     }
@@ -1189,7 +1190,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func rightMouseUp(with event: NSEvent) { track(event, phase: .up) }
 
     override func otherMouseDown(with event: NSEvent) {
-        guard event.buttonNumber == 2 else {
+        guard handlesOtherButton(event) else {
             super.otherMouseDown(with: event)
             return
         }
@@ -1197,11 +1198,17 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        guard event.buttonNumber == 2 else {
+        guard handlesOtherButton(event) else {
             super.otherMouseUp(with: event)
             return
         }
         track(event, phase: .up)
+    }
+
+    /// The middle button and the two side buttons go to the page. Without a page that takes input,
+    /// a side button is left for the window to act on.
+    private func handlesOtherButton(_ event: NSEvent) -> Bool {
+        event.buttonNumber == 2 || (3...4).contains(event.buttonNumber) && frameData != nil && !inputPaused
     }
 
     private func mouseDetails(of event: NSEvent, at point: CGPoint) -> MouseEventDetails {

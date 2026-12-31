@@ -27,6 +27,9 @@ extension MouseEventDetails {
 
     /// On macOS a Control-click asks for a context menu, as a right click does.
     var asksForContextMenu: Bool { button == 2 || button == 0 && modifiers.ctrlKey }
+
+    /// The fourth and fifth buttons, X1 and X2 in UI Events, step back and forward in history.
+    var historyDelta: Int { button == 3 ? -1 : button == 4 ? 1 : 0 }
 }
 
 /// Only identities and input data cross the window/document actor boundary.
@@ -245,6 +248,8 @@ final class DocumentInteraction {
     /// Pointer Events §11. A canceled pointerdown suppresses mouse events
     /// other than click and boundary events until release.
     private var suppressesMouse = false
+    /// The page canceled the `mousedown` of the side button that is down.
+    private var sidePressCanceled = false
 
     init(document: Node) {
         self.document = document
@@ -271,6 +276,8 @@ final class DocumentInteraction {
         var contextMenu: ContextMenuTarget?
         /// The PNG that `MediaCommand.captureFrame` answered with.
         var mediaFrame: Data?
+        /// The history step a side button asked for: -1 is back, 1 is forward.
+        var historyDelta = 0
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -662,6 +669,7 @@ final class DocumentInteraction {
                         return try suppressesMouse || send("mousedown", to: target, mouse: mouse)
                     } ?? true
                 result.canceled = !allowed
+                if mouse.historyDelta != 0 { sidePressCanceled = !allowed }
                 if allowed, mouse.button == 0 {
                     let field = element(focusID)
                     focus.focusFromPointer(field)
@@ -719,6 +727,7 @@ final class DocumentInteraction {
                     if original != nil { try dismissDialog(at: nil, isInside: isInsideDialog) }
                     suppressesMouse = false
                     try releasePointer(mouse: mouse)
+                    if !sidePressCanceled { result.historyDelta = mouse.historyDelta }
                     break
                 }
                 try sendPointer("pointerup", to: target, mouse: mouse)
@@ -727,6 +736,8 @@ final class DocumentInteraction {
                 try releasePointer(mouse: mouse)
                 let allowed = try suppressesMouse || send("mouseup", to: target, mouse: mouse)
                 suppressesMouse = false
+                // The page keeps the button for itself by canceling either mouse event.
+                if allowed, !sidePressCanceled { result.historyDelta = mouse.historyDelta }
                 try rangeInteraction.commit()
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
@@ -750,7 +761,7 @@ final class DocumentInteraction {
                         let activation = try click(common, mouse: mouse, byPointer: true)
                         let usedVideoControl =
                             try activation.allowed && (common.tag == "video" || common.hasNativeVideoControls)
-                            && mouse.button != 2
+                            && mouse.button < 2
                             && (videoDragReleased
                                 || videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
                                     == true)

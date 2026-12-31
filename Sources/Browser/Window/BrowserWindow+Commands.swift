@@ -223,6 +223,15 @@ extension BrowserWindow: NSMenuItemValidation {
     @objc func goBack(_ sender: Any?) { shown?.previous() }
     @objc func goForward(_ sender: Any?) { shown?.next() }
 
+    /// A side button that no view took: one released over a native page or the window's own controls.
+    override func otherMouseUp(with event: NSEvent) {
+        switch event.buttonNumber {
+        case 3: goBack(nil)
+        case 4: goForward(nil)
+        default: super.otherMouseUp(with: event)
+        }
+    }
+
     /// Opens a tab's menu under the tab, for assistive technology, which has no pointer.
     func popUpTabMenu(for id: TabID) {
         guard tabs[id] != nil, let frame = tabStrip.frame(of: id) else { return }
