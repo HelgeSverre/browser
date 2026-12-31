@@ -30,6 +30,7 @@ struct HTTPStatusError: Error {
 struct Resources: Sendable {
     var base: URL
     let session: BrowserSession
+    var modulePreloads: ModulePreloads.Transfers?
     private let network: DocumentNetwork?
 
     var clientHints: ClientHintContext? { network?.clientHints }
@@ -352,6 +353,19 @@ struct Resources: Sendable {
     /// Modules arrive with absolute request URLs, resolved from their referrer.
     /// The document module map performs identity reuse before this request is made.
     func module(_ request: ModuleMap.Request, policy: ScriptPolicy) async throws -> Response {
+        if let transfer = modulePreloads?.take(request, policy: policy) {
+            return try await withTaskCancellationHandler {
+                let response = try await transfer.value
+                try Task.checkCancellation()
+                return response
+            } onCancel: {
+                transfer.cancel()
+            }
+        }
+        return try await fetchModule(request, policy: policy)
+    }
+
+    func fetchModule(_ request: ModuleMap.Request, policy: ScriptPolicy) async throws -> Response {
         let parent = request.referrer
         let response = try await loadScript(
             request.url,

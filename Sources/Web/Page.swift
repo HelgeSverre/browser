@@ -687,6 +687,7 @@ public final class Page {
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
     private var documentFonts: DocumentFonts?
+    private var modulePreloads: ModulePreloads?
     private var preparedLayout:
         (tree: PreparedLayout, viewport: LayoutViewport, selectors: UInt64, sheets: UInt64)?
     public var fonts: [String: [Data]] {
@@ -922,6 +923,7 @@ public final class Page {
         documentIcons?.close()
         documentIcons = nil
         documentFonts?.close()
+        modulePreloads?.close()
         loader.cancelAll()
         location.pending = nil
         navigation = nil
@@ -944,6 +946,8 @@ public final class Page {
         icon = nil
         documentFonts?.close()
         documentFonts = nil
+        modulePreloads?.close()
+        modulePreloads = nil
         preparedLayout = nil
         measurementSnapshot = nil
         resolvedStyleSheet = nil
@@ -1856,8 +1860,16 @@ public final class Page {
         }
         let fonts = DocumentFonts(resources: resources, now: frameClock)
         documentFonts = fonts
+        let modules = permitsScripting ? ModulePreloads(resources: resources, now: frameClock) : nil
+        modulePreloads = modules
+        resources.modulePreloads = modules?.transfers
         var prepared = false
-        defer { if !prepared { fonts.close() } }
+        defer {
+            if !prepared {
+                fonts.close()
+                modules?.close()
+            }
+        }
         // Discover hints in parser order, before waiting for blocking stylesheets.
         var discoveryPolicy = policy
         discoveryPolicy.network = network.snapshot()
@@ -1902,6 +1914,9 @@ public final class Page {
                     scheduledSheetURLs.insert(url)
                     sheetNodes.append((node, nil))
                     sheetOwners.append(.link(request, policy: sheetPolicies.count - 1))
+                }
+                if let modules, let link = DocumentStyleSheets.Link(node, relation: .modulepreload) {
+                    modules.discover(node, link: link, base: linkBaseURL, policy: discoveryPolicy)
                 }
                 fonts.preloads.discover(
                     node,
@@ -2991,6 +3006,7 @@ public final class Page {
         case animation
         case fonts
         case preload
+        case modulePreload
         case cssImages
         case frame(InlineFrameDocument)
         case descendant(InlineFrameDocument)
@@ -3038,6 +3054,9 @@ public final class Page {
         }
         if let time = documentFonts?.preloads.nextDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.preload, time)
+        }
+        if let time = modulePreloads?.nextDeadline, next.map({ time < $0.deadline }) ?? true {
+            next = (.modulePreload, time)
         }
         if let time = loader.nextCSSImageDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.cssImages, time)
@@ -3115,6 +3134,7 @@ public final class Page {
     package var pendingTaskSummary: String {
         var items: [String] = []
         if documentFonts?.isLoading == true { items.append("fonts") }
+        if modulePreloads?.isLoading == true { items.append("module links") }
         if loader.hasPending { items.append("loader") }
         if let scripts {
             if scripts.fetches.hasPending { items.append("fetches") }
@@ -3134,8 +3154,10 @@ public final class Page {
 
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
+        modulePreloads?.observe(wake)
         loader.observe(wake)
-        var fetching = documentFonts?.isLoading == true || loader.hasPending
+        var fetching =
+            documentFonts?.isLoading == true || modulePreloads?.isLoading == true || loader.hasPending
         if let scripts {
             scripts.fetches.observe(wake)
             scripts.focus.textEditing.spelling.observe { wake.yield() }
@@ -3229,8 +3251,14 @@ public final class Page {
             case .document: break
             case .animation:
                 return try await runAnimationTask(session: session, isolation: isolation)
-            case .preload:
-                guard let event = documentFonts?.preloads.take() else { return nil }
+            case .preload, .modulePreload:
+                let event: (node: Node, success: Bool)?
+                if case .modulePreload = task.source {
+                    event = modulePreloads?.take(using: scripts?.modules)
+                } else {
+                    event = documentFonts?.preloads.take()
+                }
+                guard let event else { return nil }
                 if !event.success { record(.resourceLoadFailure) }
                 return try await runDocumentTask(session: session, preload: event, isolation: isolation)
             case .fonts:
@@ -4757,6 +4785,11 @@ public final class Page {
         if bridge.needsLayout {
             baseHref = authorSheets.current.baseHref
             reconcileFontLinks(policy: bridge.policy)
+            modulePreloads?.reconcile(
+                authorSheets.current.moduleLinks,
+                base: linkBaseURL,
+                policy: bridge.policy
+            )
         }
         windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: bridge.policy)
         bridge.fetches.startPending(session: session, now: bridge.timers.now)

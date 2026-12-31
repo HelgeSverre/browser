@@ -1394,6 +1394,7 @@ struct ResourceLoadingTests {
         let session = moduleSession()
         let page = Page(
             html: """
+                <link rel=modulepreload as=json href="/data">
                 <script>JSON.parse = () => { throw 1; };</script>
                 <script type=module>
                     import data from './data' with { type: 'json' };
@@ -1607,6 +1608,138 @@ struct ResourceLoadingTests {
         )
     }
 
+    @Test("Module links fetch before import without running the script and share matching requests")
+    func moduleLinkPreload() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <link id=first rel="alternate MODULEPRELOAD" crossorigin href="/active.js">
+                <script>
+                  const first = document.getElementById("first");
+                  document.title = String(first.relList.supports("modulepreload"));
+                  first.onload = () => {
+                    document.title += "/ready";
+                    Promise.all([import("/active.js"), import("/active.js")]).then(([a,b]) => {
+                      document.title += "/" + (a === b);
+                      const link = document.createElement("link");
+                      link.rel = "modulepreload";
+                      link.onload = () => {
+                        document.title += "/added";
+                        import("/active.js?other").then(() => document.title += "/done");
+                      };
+                      document.head.append(link);
+                      link.href = "/active.js?other";
+                    });
+                  };
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "true/ready!/true/added!/done")
+        #expect(ModuleLoadingProtocol.paths == ["/active.js", "/active.js"])
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(
+        "Static imports share pending module links only with compatible fetch options",
+        arguments: ["", "crossorigin=use-credentials", "referrerpolicy=no-referrer", "integrity=sha256-AAAA"]
+    )
+    func moduleLinkFetchOptions(_ attributes: String) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline'">
+                <link rel=modulepreload href=/active.js \(attributes)>
+                <script type=module>import "./active.js"; document.title += "imported"</script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "!imported")
+        #expect(
+            ModuleLoadingProtocol.paths == Array(repeating: "/active.js", count: attributes.isEmpty ? 1 : 2)
+        )
+    }
+
+    @Test("Module links reject invalid destinations and MIME types and respond to href changes")
+    func moduleLinkEvents() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script>
+                const link = document.createElement("link");
+                link.rel = "modulepreload";
+                link.href = "/active.js";
+                link.as = "image";
+                link.onerror = () => {
+                  if (link.as === "image") {
+                    document.title += "destination/";
+                    link.as = "script";
+                    link.href = "/probe";
+                  } else {
+                    document.title += "mime/";
+                    link.href = "/shared.js";
+                  }
+                };
+                link.onload = () => document.title += "loaded";
+                document.head.append(link);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "destination/mime/loaded")
+        #expect(ModuleLoadingProtocol.paths == ["/probe", "/shared.js"])
+    }
+
+    @Test("A module link cannot authorize a parser script under strict-dynamic")
+    func moduleLinkParserPolicy() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title>start</title>
+                <link rel=modulepreload href="/active.js">
+                <script type=module src="/active.js"></script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, policyHeaders: ["script-src 'strict-dynamic'"])
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "start")
+        #expect(ModuleLoadingProtocol.paths == ["/active.js"])
+        #expect(page.diagnostics.contains(.scriptPolicyRejected))
+    }
+
+    @Test("A module link neither delays the load event nor evaluates its module")
+    func moduleLinkWindowLoad() async throws {
+        ResourceWindowProtocol.reset()
+        let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
+        let page = Page(
+            html: """
+                <link rel=modulepreload href=/held.js onload="document.title += '/link'">
+                <script>window.onload = () => document.title = "window"</script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await ResourceWindowProtocol.waitForRequests(1)
+        #expect(page.title == "window")
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first }).finish(
+            source: "document.title += '/evaluated'"
+        )
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "window/link")
+    }
+
     @Test("Concurrent imports and a timer reuse a static namespace and its graph")
     func dynamicImportsReuseStaticEntriesAndDependencies() async throws {
         let session = moduleSession()
@@ -1755,6 +1888,7 @@ struct ResourceLoadingTests {
         let session = BrowserSession(configuration: configuration)
         let page = Page(
             html: """
+                <link rel=modulepreload href="/pending.js">
                 <script>
                 import('./pending.js').then(() => document.title = 'late');
                 const script = document.createElement('script');
