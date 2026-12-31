@@ -56,9 +56,9 @@ final class Viewport: NSView, NSMenuItemValidation {
     private(set) var mediaMenu: MediaMenu?
     /// Where the last press that asks for a context menu landed.
     private var contextMenuPoint: CGPoint?
-    /// Makes what shows a picture-in-picture video. It is told when the user closes the picture.
-    var makePictureInPicture: (@escaping @MainActor () -> Void) -> any PictureInPicturePresenting = {
-        PictureInPicturePanel(onClose: $0)
+    /// Makes what shows a picture-in-picture video, with what to do when the user acts on it.
+    var makePictureInPicture: (PictureInPictureActions) -> any PictureInPicturePresenting = {
+        PictureInPicturePanel(actions: $0)
     }
     /// The video shown apart from the page, and what shows it.
     private(set) var pictureInPicture:
@@ -502,9 +502,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                         writeSelectionToPasteboard(text)
                     }
                     apply(update, documentID: input?.documentID)
-                    if let target = update.contextMenu, let input {
-                        openContextMenu(for: target, in: input.documentID)
-                    }
+                    if let target = update.contextMenu { openContextMenu(for: target) }
                     if case .media(.captureFrame, _) = input?.action {
                         mediaMenu?.finishFrame(update.mediaFrame)
                     }
@@ -608,15 +606,29 @@ final class Viewport: NSView, NSMenuItemValidation {
                 }
                 closePictureInPicture(tellingDocument: shown.source.documentID != source.documentID)
             }
-            let presenter = makePictureInPicture { [weak self] in
-                self?.closePictureInPicture(tellingDocument: true)
-            }
+            let presenter = makePictureInPicture(
+                PictureInPictureActions(
+                    closed: { [weak self] in self?.closePictureInPicture(tellingDocument: true) },
+                    togglePlayback: { [weak self] in self?.sendToPictureInPicture(.togglePlayback) },
+                    resized: { [weak self] size in
+                        self?.sendToPictureInPicture(
+                            .resizePictureInPicture(width: size.width, height: size.height)
+                        )
+                    }
+                )
+            )
             pictureInPicture = (source, presenter)
             presenter.show(source)
         case .left(let documentID):
             guard pictureInPicture?.source.documentID == documentID else { return }
             closePictureInPicture(tellingDocument: false)
         }
+    }
+
+    /// Sends a command from the picture to the element it shows, as the element's menu does.
+    private func sendToPictureInPicture(_ command: MediaCommand) {
+        guard let source = pictureInPicture?.source else { return }
+        enqueue(.media(command, target: source.nodeID), documentID: source.documentID)
     }
 
     /// Closes the picture. The document is told when it does not know: the user closed the picture,
@@ -1138,9 +1150,22 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     /// Opens the menu for what the page reported under a press, once the page has let it open.
     /// Targets without commands of their own open none.
-    private func openContextMenu(for target: ContextMenuTarget, in documentID: ObjectIdentifier) {
+    private func openContextMenu(for target: ContextMenuTarget) {
         guard let point = contextMenuPoint else { return }
         contextMenuPoint = nil
+        openContextMenu(for: target, at: point)
+    }
+
+    /// Opens the menu for a press a remote control client sent to the page, at a point in CSS
+    /// pixels of the viewport.
+    func openContextMenu(for target: ContextMenuTarget, atPagePoint point: CGPoint) {
+        guard let frame = frameData else { return }
+        let scale = bounds.width / max(1, frame.request.zoom.cssSize(for: bounds.size).width)
+        openContextMenu(for: target, at: CGPoint(x: point.x * scale, y: point.y * scale))
+    }
+
+    private func openContextMenu(for target: ContextMenuTarget, at point: CGPoint) {
+        let documentID = target.documentID
         switch target.kind {
         case .media(let media):
             let menu = MediaMenu(media, hooks: mediaMenuHooks) { [weak self] command in

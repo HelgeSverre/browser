@@ -790,16 +790,32 @@ extension ScriptBridge {
         {
             try dispatchPiPEvent("leavepictureinpicture", windowObject: prevWin, on: prevObj)
         }
-        let width = element.naturalSize.width > 0 ? element.naturalSize.width : 300
-        let height = element.naturalSize.height > 0 ? element.naturalSize.height : 150
+        // The window opens at this size, and reports the sizes the user gives it afterwards.
+        let size = PictureInPictureSource.initialWindowSize(for: element.naturalSize)
         let winObj = context.makeHostObject(prototype: pipInterfaces.window)
-        winObj.hostState = ScriptPictureInPictureWindow(width: width, height: height, events: events)
+        winObj.hostState = ScriptPictureInPictureWindow(
+            width: size.width,
+            height: size.height,
+            events: events
+        )
         pictureInPictureElement = node
         pipWindowObject = winObj
         if case .object(let targetObj) = wrap(node) {
             try dispatchPiPEvent("enterpictureinpicture", windowObject: winObj, on: targetObj)
         }
         return winObj
+    }
+
+    /// The host's window has a new content size. Picture-in-Picture §4.3: the window object
+    /// reports it and fires `resize`.
+    func resizePictureInPictureWindow(width: Double, height: Double) throws {
+        guard let state = pipWindowObject?.hostState as? ScriptPictureInPictureWindow,
+            width.isFinite, height.isFinite, width > 0, height > 0,
+            state.width != width || state.height != height
+        else { return }
+        state.width = width
+        state.height = height
+        _ = try state.target.dispatchEvent(DOMEvent(type: "resize"))
     }
 
     /// Ends picture in picture, for script and for the host alike. False when no element was in it.

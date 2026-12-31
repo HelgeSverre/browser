@@ -360,24 +360,40 @@ struct MediaContextMenuTests {
         #expect(element.playbackRate == 1.5)
     }
 
-    @Test func aVideoBelowThePagesOwnControlsIsStillTheTarget() async throws {
+    @Test func aVideoBelowAnEmptyPlayerPartIsTheTargetAndABackdropBelowContentIsNot() async throws {
         let page = Page(
             html: """
                 <body style="margin: 0">
-                <div style="position: relative; width: 200px; height: 100px">
-                  <video id=clip src="clip.mp4" preload=none style="display: block; width: 200px; height: 100px"></video>
-                  <div id=cover style="position: absolute; left: 0; top: 0; width: 200px; height: 100px"></div>
+                <style>
+                .box { position: relative; width: 200px; height: 100px }
+                video { display: block; width: 200px; height: 100px }
+                .over { position: absolute; left: 0; top: 0; width: 200px; height: 100px }
+                .part { position: absolute; left: 20px; top: 20px; width: 60px; height: 30px; margin: 0 }
+                </style>
+                <div class=box>
+                  <video id=player src="clip.mp4" preload=none></video>
+                  <div id=shield class=over><div id=shade style="width: 200px; height: 50px"></div></div>
                 </div>
-                <p id=beside style="margin: 0; height: 40px">Text</p>
+                <div class=box>
+                  <video id=backdrop src="clip.mp4" preload=none></video>
+                  <div id=content class=over>
+                    <p id=text class=part>Words</p>
+                    <a id=link class=part href="/next" style="left: 100px"><span id=inlink>Go</span></a>
+                    <button id=button class=part style="top: 60px"></button>
+                    <canvas id=picture class=part style="left: 100px; top: 60px"></canvas>
+                  </div>
+                </div>
                 <script>document.title = "ready";</script>
                 """,
             url: URL(string: "https://media.test/")!
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
-        func rightClick(_ id: String, at point: CGPoint) async throws -> ContextMenuTarget? {
-            let node = try #require(page.document.descendants.first { $0["id"] == id })
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 300)))
+        func node(_ id: String) throws -> Node {
+            try #require(page.document.descendants.first { $0["id"] == id })
+        }
+        func rightClick(_ id: String, at point: CGPoint) async throws -> ObjectIdentifier? {
             var mouse = MouseEventDetails()
             mouse.button = 2
             mouse.buttons = 2
@@ -387,14 +403,27 @@ struct MediaContextMenuTests {
                 session: session,
                 input: DocumentInput(
                     documentID: ObjectIdentifier(page.document),
-                    action: .pointer(.down, target: ObjectIdentifier(node), focus: nil, mouse: mouse)
+                    action: .pointer(.down, target: ObjectIdentifier(try node(id)), focus: nil, mouse: mouse)
                 )
-            )?.contextMenu
+            )?.contextMenu?.nodeID
         }
-        let clip = try #require(page.document.descendants.first { $0["id"] == "clip" })
-        #expect(try await rightClick("cover", at: CGPoint(x: 50, y: 50))?.nodeID == ObjectIdentifier(clip))
+        // Empty parts of a player, one inside the other, leave the menu to the video.
+        let player = ObjectIdentifier(try node("player"))
+        #expect(try await rightClick("shade", at: CGPoint(x: 50, y: 25)) == player)
+        #expect(try await rightClick("shield", at: CGPoint(x: 50, y: 75)) == player)
+
+        // Text, a link, a form control and a picture above a video keep the menu their own.
+        #expect(try await rightClick("text", at: CGPoint(x: 30, y: 130)) == nil)
+        #expect(try await rightClick("inlink", at: CGPoint(x: 110, y: 130)) == nil)
+        #expect(try await rightClick("button", at: CGPoint(x: 30, y: 170)) == nil)
+        #expect(try await rightClick("picture", at: CGPoint(x: 110, y: 170)) == nil)
+        // Beside that content, only its empty container is above the video.
+        #expect(
+            try await rightClick("content", at: CGPoint(x: 190, y: 105))
+                == ObjectIdentifier(try node("backdrop"))
+        )
         // No media element is painted under this point.
-        #expect(try await rightClick("beside", at: CGPoint(x: 50, y: 120)) == nil)
+        #expect(try await rightClick("content", at: CGPoint(x: 250, y: 250)) == nil)
     }
 
     @Test func pictureInPictureFromTheMenuAndFromScriptIsOneStateThatTheHostHears() async throws {
@@ -404,6 +433,7 @@ struct MediaContextMenuTests {
                 <script>
                 const clip = document.getElementById("clip");
                 const log = [];
+                window.sizes = [];
                 document.title = "none";
                 for (const type of ["enterpictureinpicture", "leavepictureinpicture"]) {
                   clip.addEventListener(type, event => {
@@ -419,14 +449,16 @@ struct MediaContextMenuTests {
         let session = BrowserSession()
         try await page.prepare(session: session)
         let clip = try #require(page.document.descendants.first { $0["id"] == "clip" })
+        /// Runs a command and answers what the host would hear about the picture afterwards.
         func perform(_ command: MediaCommand) async throws -> PictureInPictureChange? {
-            try await page.runDueTask(
+            _ = try await page.runDueTask(
                 session: session,
                 input: DocumentInput(
                     documentID: ObjectIdentifier(page.document),
                     action: .media(command, target: ObjectIdentifier(clip))
                 )
-            )?.pictureInPicture
+            )
+            return page.takePictureInPictureChange()
         }
         func entered(_ change: PictureInPictureChange?) -> PictureInPictureSource? {
             if case .entered(let source) = change { source } else { nil }
@@ -459,23 +491,54 @@ struct MediaContextMenuTests {
         // Asking again changes and reports nothing.
         #expect(try await perform(.setPictureInPicture(true)) == nil)
         // Script ends what the menu began, and the host hears of it.
-        let exit = try await page.evaluateConsole(
+        _ = try await page.evaluateConsole(
             "document.exitPictureInPicture()",
             in: page.console,
             session: session
         )
-        #expect(left(exit?.pictureInPicture))
+        #expect(left(page.takePictureInPictureChange()))
         #expect(page.title == "enter:true leave:false")
 
+        // The window opens no wider than 400, and reports the sizes the host's window is given.
+        #expect(fromMenu.windowSize == CGSize(width: 400, height: 225))
+        _ = try await page.evaluateConsole(
+            """
+            document.getElementById('clip').requestPictureInPicture().then(win => {
+              sizes.push(win.width + "x" + win.height);
+              win.onresize = () => sizes.push(win.width + "x" + win.height);
+            })
+            """,
+            in: page.console,
+            session: session
+        )
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(entered(page.takePictureInPictureChange())?.windowSize == CGSize(width: 400, height: 225))
+        #expect(try await perform(.resizePictureInPicture(width: 320, height: 180)) == nil)
+        // The same size again is no change.
+        _ = try await perform(.resizePictureInPicture(width: 320, height: 180))
+        _ = try await page.evaluateConsole(
+            "document.title = sizes.join(' ')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "400x225 320x180")
+        _ = try await page.evaluateConsole(
+            "document.exitPictureInPicture()",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "enter:true leave:false enter:true leave:false")
+        #expect(left(page.takePictureInPictureChange()))
+
         // Script begins, and the host closing its picture ends it.
-        let request = try await page.evaluateConsole(
+        _ = try await page.evaluateConsole(
             "document.getElementById('clip').requestPictureInPicture()",
             in: page.console,
             session: session
         )
-        #expect(entered(request?.pictureInPicture)?.nodeID == ObjectIdentifier(clip))
+        #expect(entered(page.takePictureInPictureChange())?.nodeID == ObjectIdentifier(clip))
         #expect(left(try await perform(.setPictureInPicture(false))))
-        #expect(page.title == "enter:true leave:false enter:true leave:false")
+        #expect(page.title == "enter:true leave:false enter:true leave:false enter:true leave:false")
         #expect(page.scripts?.pictureInPictureElement == nil)
         #expect(page.diagnostics.isEmpty)
     }

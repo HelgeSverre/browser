@@ -2704,7 +2704,8 @@ public final class Page {
         package var contextMenu: ContextMenuTarget?
         /// The PNG that `MediaCommand.captureFrame` answered with.
         package var mediaFrame: Data?
-        /// The picture-in-picture element of this document or of a frame in it changed.
+        /// The picture-in-picture element of this document or of a frame in it changed. The host
+        /// sets this from `takePictureInPictureChange()`.
         package var pictureInPicture: PictureInPictureChange?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
@@ -3235,9 +3236,7 @@ public final class Page {
     ) async throws -> TaskUpdate? {
         try Task.checkCancellation()
         return try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
-            reportingPictureInPicture(
-                try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
-            )
+            try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
         }
     }
 
@@ -3249,22 +3248,43 @@ public final class Page {
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
         try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
-            reportingPictureInPicture(
-                try await dispatchTask(session: session, input: input, isolation: isolation)
-            )
+            try await dispatchTask(session: session, input: input, isolation: isolation)
         }
     }
 
-    /// Adds to a task's update what the host has not been told yet about this document's
-    /// picture-in-picture element. A change in a frame has already been added by that frame.
-    private func reportingPictureInPicture(_ update: TaskUpdate?) -> TaskUpdate? {
-        guard var update, update.pictureInPicture == nil else { return update }
+    /// What the host has not been told yet about the picture-in-picture element of this document
+    /// or of a frame in it. The host that shows the picture asks after a task; other callers of
+    /// tasks leave the answer for it.
+    package func takePictureInPictureChange() -> PictureInPictureChange? {
         let current = scripts?.pictureInPictureSource()
         let reported = reportedPictureInPicture
-        if current?.source.nodeID == reported?.node, current?.decoder == reported?.decoder { return update }
-        reportedPictureInPicture = current.map { ($0.source.nodeID, $0.decoder) }
-        update.pictureInPicture = current.map { .entered($0.source) } ?? .left(ObjectIdentifier(document))
-        return update
+        if current?.source.nodeID != reported?.node || current?.decoder != reported?.decoder {
+            reportedPictureInPicture = current.map { ($0.source.nodeID, $0.decoder) }
+            return current.map { .entered($0.source) } ?? .left(ObjectIdentifier(document))
+        }
+        for frame in inlineFrames.values {
+            if let change = frame.page.takePictureInPictureChange() { return change }
+        }
+        return nil
+    }
+
+    /// An update for a host that has something to hear while no task was due.
+    package func idleUpdate() -> TaskUpdate {
+        TaskUpdate(
+            needsLayout: false,
+            styleAttributesChanged: false,
+            userActions: [],
+            focus: nil,
+            canceled: false,
+            handledKeyboardActivation: false,
+            selectPicker: nil,
+            clipboardText: nil,
+            title: nil,
+            navigation: nil,
+            link: nil,
+            hasWheelListeners: hasWheelListeners,
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
+        )
     }
 
     private func dispatchTask(
@@ -3720,8 +3740,7 @@ public final class Page {
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
             download: update.download,
             contextMenu: update.contextMenu,
-            mediaFrame: update.mediaFrame,
-            pictureInPicture: update.pictureInPicture
+            mediaFrame: update.mediaFrame
         )
     }
 
