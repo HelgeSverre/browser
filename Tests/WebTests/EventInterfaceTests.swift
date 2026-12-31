@@ -1478,6 +1478,55 @@ import Testing
         )
     }
 
+    /// UI Events §3.5. The fourth and fifth buttons step through history unless the page cancels.
+    @Test(arguments: [(3, -1), (4, 1)])
+    func sideButtonsStepThroughHistoryUnlessCanceled(button: Int, delta: Int) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <a href="/next">Next</a><script>
+                  const log = [];
+                  let cancel = "";
+                  for (const type of ["mousedown", "mouseup", "click", "auxclick"])
+                    addEventListener(type, e => {
+                      log.push(`${type}:${e.button}`);
+                      if (type === cancel) e.preventDefault();
+                    });
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let link = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "a" }))
+        for (canceled, expected) in [("", delta), ("mousedown", 0), ("mouseup", 0), ("auxclick", delta)] {
+            _ = try await page.evaluateConsole(
+                "log.length = 0; cancel = '\(canceled)'",
+                in: page.console,
+                session: session
+            )
+            var steps: [Int] = []
+            for phase in [DocumentInput.PointerPhase.down, .up] {
+                var mouse = MouseEventDetails()
+                mouse.button = button
+                let input = DocumentInput(
+                    documentID: ObjectIdentifier(page.document),
+                    action: .pointer(phase, target: link, focus: nil, mouse: mouse)
+                )
+                let update = try #require(try await page.runDueTask(session: session, input: input))
+                #expect(update.link == nil)
+                steps.append(update.historyDelta)
+            }
+            #expect(steps == [0, expected], "canceled: \(canceled)")
+            _ = try await page.evaluateConsole(
+                "document.title = log.join(' ')",
+                in: page.console,
+                session: session
+            )
+            #expect(page.title == "mousedown:\(button) mouseup:\(button) auxclick:\(button)")
+        }
+    }
+
     /// UI Events §3.5 and Pointer Events §4.2. Only the primary button clicks, and a
     /// Control-click asks for a menu instead.
     @Test func doubleAndMenuClicksFireTheirOwnEvents() async throws {

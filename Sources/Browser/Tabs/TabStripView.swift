@@ -742,7 +742,11 @@ final class TabStripView: NSView {
     /// went down on. On a chip or on empty strip it does nothing.
     override func otherMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard buttonNumber(event) == 2, group(at: point) == nil, let id = tab(at: point) else { return }
+        guard buttonNumber(event) == 2 else {
+            super.otherMouseDown(with: event)
+            return
+        }
+        guard group(at: point) == nil, let id = tab(at: point) else { return }
         while let next = nextPointerEvent() {
             guard next.type == .otherMouseUp else { continue }
             if tab(at: convert(next.locationInWindow, from: nil)) == id { onClose(id) }

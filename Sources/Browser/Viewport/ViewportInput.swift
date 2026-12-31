@@ -126,7 +126,8 @@ extension NSEvent {
         case .leftMouseDown, .leftMouseUp:
             details.detail = clickCount
         case .otherMouseDown, .otherMouseUp:
-            details.button = buttonNumber == 2 ? 1 : 0
+            // AppKit numbers the middle button 2 and the side buttons 3 and 4; DOM calls them 1, 3 and 4.
+            details.button = buttonNumber == 2 ? 1 : buttonNumber
             details.detail = clickCount
         case .rightMouseDown, .rightMouseUp:
             details.button = 2
@@ -136,7 +137,8 @@ extension NSEvent {
         switch type {
         case .leftMouseDown, .leftMouseDragged: details.buttons = 1
         case .rightMouseDown, .rightMouseDragged: details.buttons = 2
-        case .otherMouseDown, .otherMouseDragged: details.buttons = 4
+        case .otherMouseDown, .otherMouseDragged:
+            details.buttons = buttonNumber == 3 ? 8 : buttonNumber == 4 ? 16 : 4
         default: break
         }
         return details
