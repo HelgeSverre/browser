@@ -9,7 +9,10 @@ struct UserAgentIdentityTests {
         let identity = UserAgentIdentity.current
         let version = String(decoding: PackageResources.VERSION, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        #expect(identity.userAgent == "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Browser/\(version)")
+        #expect(
+            identity.userAgent
+                == "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) (rv: \(version); like Gecko/20100101) Browser/\(version)"
+        )
         #expect(identity.uaFullVersion == version)
         #expect(identity.headers[.uaFullVersion] == "\"\(version)\"")
         let os = ProcessInfo.processInfo.operatingSystemVersion
@@ -30,7 +33,8 @@ struct UserAgentIdentityTests {
         let identity = UserAgentIdentity(appVersion: version)
         let major = String(version.prefix { $0 != "." })
         let patch = UserAgentIdentity(appVersion: major + ".4.3")
-        #expect(identity.userAgent == "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Browser/\(version)")
+        #expect(identity.userAgent.contains("(rv: \(version); like Gecko/20100101)"))
+        #expect(identity.userAgent.hasSuffix(" Browser/\(version)"))
         #expect(identity.uaFullVersion == version)
         #expect(identity.brands == patch.brands)
         #expect(identity.brands.map(\.brand) == identity.fullVersionList.map(\.brand))
