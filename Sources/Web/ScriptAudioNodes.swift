@@ -10,6 +10,7 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         case stream
         case mediaElementSource
         case mediaStreamSource
+        case worklet
         case gain
         case merger
         case constant
@@ -292,6 +293,7 @@ final class ScriptAudioNodes {
         Self.installParams(of: .bufferSource, on: buffer)
         Self.installBufferSource(on: buffer, in: context)
         installEffects(in: context, inheriting: node)
+        ScriptAudioWorklet.installNode(in: bridge, inheriting: node, nodes: self)
     }
 
     // MARK: Creation
@@ -362,7 +364,7 @@ final class ScriptAudioNodes {
         var claimedElement: (live: ScriptWebAudioContext, node: Node)?
         let node: ScriptAudioNode
         switch kind {
-        case .destination: throw JSError.type("An AudioDestinationNode cannot be created")
+        case .destination, .worklet: throw JSError.type("Illegal constructor")
         case .stream:
             guard let live = graph as? ScriptWebAudioContext else {
                 throw JSError.type("Expected an AudioContext")
@@ -514,13 +516,13 @@ final class ScriptAudioNodes {
         case .stereoPanner: ["pan"]
         case .panner:
             ["positionX", "positionY", "positionZ", "orientationX", "orientationY", "orientationZ"]
-        case .destination, .stream, .mediaElementSource, .mediaStreamSource,
+        case .destination, .stream, .mediaElementSource, .mediaStreamSource, .worklet,
             .merger, .splitter, .iir, .analyser, .shaper, .convolver:
             []
         }
     }
 
-    private func apply(
+    func apply(
         _ options: ScriptAudioOptions,
         to state: ScriptAudioNodeState,
         in context: JSContext
@@ -746,10 +748,24 @@ final class ScriptAudioNodes {
                 }
             )
             interface.method("connect", length: 1) { receiver, arguments in
-                try connect(try ScriptAudioNodeState.require(receiver).state, arguments, in: try realm())
+                let (object, source) = try ScriptAudioNodeState.require(receiver)
+                let result = try connect(source, arguments, in: try realm())
+                if source.kind == .mediaStreamSource,
+                    let audio = source.context.hostState as? ScriptAudioContextState
+                {
+                    audio.connectedInputs[source.node.id] = object
+                }
+                return result
             }
             interface.method("disconnect", length: 0) { receiver, arguments in
-                try disconnect(try ScriptAudioNodeState.require(receiver).state, arguments, in: try realm())
+                let source = try ScriptAudioNodeState.require(receiver).state
+                try disconnect(source, arguments, in: try realm())
+                if source.kind == .mediaStreamSource,
+                    let audio = source.context.hostState as? ScriptAudioContextState,
+                    !source.edit({ $0.hasConnections(from: source.node.id) })
+                {
+                    audio.connectedInputs[source.node.id] = nil
+                }
                 return .undefined
             }
         }
@@ -790,6 +806,9 @@ final class ScriptAudioNodes {
         try requireIndex(output, below: source.outputs, "output")
         try requireIndex(input, below: state.inputs, "input")
         source.node.connect(to: state.node, output: output, input: input)
+        if source.kind == .worklet || state.kind == .worklet {
+            (source.node.graph as? ScriptWebAudioContext)?.updateRendering()
+        }
         return destination
     }
 

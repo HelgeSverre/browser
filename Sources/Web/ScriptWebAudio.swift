@@ -1,6 +1,7 @@
 import DOM
 import Foundation
 import JavaScript
+import Networking
 
 /// Script-visible state of an AudioContext or OfflineAudioContext.
 final class ScriptAudioContextState: ScriptEventTarget {
@@ -10,6 +11,10 @@ final class ScriptAudioContextState: ScriptEventTarget {
     fileprivate(set) weak var object: JSObject?
     fileprivate var destination: JSObject?
     var listener: JSObject?
+    /// A connected input must continue pulling its track when the page drops its wrapper.
+    var connectedInputs: [AudioGraph.NodeID: JSObject] = [:]
+    var worklet: JSObject?
+    var workletHost: ScriptAudioWorklet? { worklet?.hostState as? ScriptAudioWorklet }
     /// Started sources stay alive until they finish, so that `ended` can fire.
     fileprivate var playing: [(id: AudioGraph.NodeID, node: JSObject)] = []
     /// The state script sees. Changes made by rendering arrive in a document task.
@@ -42,6 +47,8 @@ final class ScriptAudioContextState: ScriptEventTarget {
         }
         graph.visit(destination.map(JSValue.object))
         graph.visit(listener.map(JSValue.object))
+        graph.visit(worklet.map(JSValue.object))
+        for source in connectedInputs.values { graph.visit(.object(source)) }
         graph.visit(sinkInfo.map(JSValue.object))
         playing.claimStorage()
         for (_, node) in playing { graph.visit(.object(node)) }
@@ -54,6 +61,9 @@ final class ScriptAudioContextState: ScriptEventTarget {
     func releaseReferences() {
         listeners.removeAll()
         destination = nil
+        workletHost?.close()
+        connectedInputs = [:]
+        worklet = nil
         listener = nil
         sinkInfo = nil
         playing = []
@@ -79,6 +89,8 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
         case decoded(UUID, Result<DecodedAudio, AudioDecodingError>)
         /// A context waiting to start may now be allowed to.
         case permission
+        case processorError(UUID)
+        case module(UUID, Result<Void, any Error>)
     }
 
     private struct WeakState { weak var state: ScriptAudioContextState? }
@@ -90,12 +102,13 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     private var active: [UUID: JSObject] = [:]
     private var rendering = Set<UUID>()
     private var decoding = Set<UUID>()
+    fileprivate var loading: [UUID: (owner: JSObject, promise: JSHostPromise, task: Task<Void, Never>)] = [:]
     private var isClosed = false
     private var observesActivation = false
     fileprivate var handle: ((ScriptAudioContextState, Message) -> Void)?
 
     /// A document is not settled while it waits for an offline result.
-    var hasPending: Bool { !rendering.isEmpty || !decoding.isEmpty }
+    var hasPending: Bool { !rendering.isEmpty || !decoding.isEmpty || !loading.isEmpty }
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
 
     func observe(_ wake: @escaping @Sendable () -> Void) { inbox.observe(wake) }
@@ -186,10 +199,54 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
         }
     }
 
+    func processorFailure(_ id: UUID, owner: ScriptAudioContextState) -> @Sendable () -> Void {
+        let context = owner.graph.identifier
+        return { [inbox] in inbox.post((context, .processorError(id)), at: .now) }
+    }
+
+    func loadModule(
+        _ url: URL,
+        credentials: ScriptCredentials,
+        resources: Resources,
+        policy: ScriptPolicy,
+        worklet: ScriptAudioWorklet,
+        owner: ScriptAudioContextState,
+        promise: JSHostPromise
+    ) {
+        guard let object = owner.object else { return }
+        let context = owner.graph.identifier
+        let id = UUID()
+        let previous = worklet.lastLoad
+        let task = Task { [inbox, scope = worklet.scope] in
+            await previous?.value
+            let result: Result<Void, any Error>
+            do {
+                try await scope.load(url, credentials: credentials, resources: resources, policy: policy)
+                result = .success(())
+            } catch let failure as JSSyntaxDiagnostic {
+                result = .failure(JSError.syntax(failure.message))
+            } catch let failure as JSHostException {
+                result = .failure(failure)
+            } catch let failure as JSError {
+                result = .failure(failure)
+            } catch {
+                result = .failure(JSHostException("AbortError", "Unable to load the worklet module"))
+            }
+            inbox.post((context, .module(id, result)), at: .now)
+        }
+        worklet.lastLoad = task
+        loading[id] = (object, promise, task)
+    }
+
     func cancelAll() {
         isClosed = true
         decoding = []
-        for context in contexts.values { context.state?.graph.close() }
+        for load in loading.values { load.task.cancel() }
+        loading = [:]
+        for context in contexts.values {
+            context.state?.workletHost?.close()
+            context.state?.graph.close()
+        }
         contexts = [:]
         active = [:]
         rendering = []
@@ -433,6 +490,7 @@ final class ScriptWebAudio {
             "BaseAudioContext",
             inheriting: bridge.events.targetPrototype
         ) { interface in
+            ScriptAudioWorklet.install(in: bridge, on: interface)
             interface.getter("destination") { receiver in
                 try Self.require(receiver).1.destination.map(JSValue.object) ?? .undefined
             }
@@ -731,7 +789,13 @@ final class ScriptWebAudio {
                     guard live.currentState != "closed" else {
                         throw JSHostException("InvalidStateError", "The AudioContext is closed")
                     }
-                    if state == "closed" { live.close() } else { live.setSuspended(state == "suspended") }
+                    if state == "closed" {
+                        audio.workletHost?.close()
+                        live.close()
+                        audio.connectedInputs = [:]
+                    } else {
+                        live.setSuspended(state == "suspended")
+                    }
                     // Until the context is allowed to start, resume() stays pending.
                     audio.transitions.append((state, promise))
                     if state == "running" { startOrWait(live) }
@@ -992,6 +1056,17 @@ final class ScriptWebAudio {
     private func deliver(_ message: ScriptWebAudioTasks.Message, to state: ScriptAudioContextState) {
         do {
             switch message {
+            case .processorError(let id):
+                if let object = state.workletHost?.takeFailedProcessor(id) {
+                    try events?.dispatch(DOMEvent(type: "processorerror"), on: object)
+                }
+            case .module(let id, let result):
+                guard let promise = tasks.loading.removeValue(forKey: id)?.promise else { return }
+                let context = try context()
+                switch result {
+                case .success: try context.resolve(promise, with: .undefined)
+                case .failure(let error): try context.reject(promise, because: error)
+                }
             case .change(.ended(let sources)):
                 try end(sources, in: state)
                 updateHold(on: state)

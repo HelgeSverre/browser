@@ -391,6 +391,7 @@ struct AudioGraph: Sendable {
         case oscillator(AudioOscillator)
         case buffer(AudioBufferPlayer)
         case effect(any AudioEffect)
+        case worklet(AudioWorkletProcessor)
     }
 
     struct Param: Sendable {
@@ -500,7 +501,7 @@ struct AudioGraph: Sendable {
                 case .constant(let schedule): schedule
                 case .oscillator(let oscillator): oscillator.schedule
                 case .buffer(let player): player.schedule
-                case .destination, .gain, .merger, .splitter, .effect: nil
+                case .destination, .gain, .merger, .splitter, .effect, .worklet: nil
                 }
             }
             set {
@@ -513,7 +514,7 @@ struct AudioGraph: Sendable {
                 case .buffer(var player):
                     player.schedule = newValue
                     processor = .buffer(player)
-                case .destination, .gain, .merger, .splitter, .effect: break
+                case .destination, .gain, .merger, .splitter, .effect, .worklet: break
                 }
             }
         }
@@ -525,6 +526,7 @@ struct AudioGraph: Sendable {
 
         /// The effect still has something to say after its input went silent.
         var isRinging: Bool {
+            if case .worklet(let worklet) = processor { return worklet.isRinging }
             if case .effect(let effect) = processor { return effect.isRinging }
             return false
         }
@@ -709,6 +711,14 @@ struct AudioGraph: Sendable {
         order = nil
     }
 
+    func hasConnections(from source: NodeID) -> Bool {
+        nodes.values.contains { node in
+            (node.inputs + node.paramInputs).contains { connections in
+                connections.contains { $0.node == source }
+            }
+        }
+    }
+
     /// Without an output, these disconnect every output of the source.
     mutating func disconnect(_ source: NodeID, output: Int? = nil) {
         for id in nodes.keys {
@@ -832,6 +842,12 @@ struct AudioGraph: Sendable {
             }
             return output
         case .splitter: return mix(nodes[id]!.inputs[0], as: nodes[id]!.channels)
+        case .worklet(var worklet):
+            let channels = nodes[id]!.channels
+            let inputs = nodes[id]!.inputs.map { mix($0, as: channels) }
+            let output = worklet.process(inputs, frame: frame)
+            nodes[id]!.processor = .worklet(worklet)
+            return output
         case .effect: preconditionFailure("processEffect handles every effect")
         case .constant(let schedule):
             let offsets = schedule.offsets(from: frame, sampleRate: sampleRate)
@@ -894,6 +910,9 @@ struct AudioGraph: Sendable {
     }
 
     private func bus(_ source: Output) -> AudioBus {
+        if source.index > 0, case .worklet(let worklet) = nodes[source.node]!.processor {
+            return worklet.buses.indices.contains(source.index) ? worklet.buses[source.index] : .silence
+        }
         let output = nodes[source.node]!.output
         guard case .splitter = nodes[source.node]!.processor, output.isActive else { return output }
         guard source.index < output.channelCount else { return .silence }

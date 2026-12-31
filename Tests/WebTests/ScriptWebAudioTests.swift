@@ -268,6 +268,146 @@ struct ScriptWebAudioTests {
         context.close()
     }
 
+    @Test func workletProcessesSignalAndSilenceInItsOwnRealm() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const ctx = new OfflineAudioContext(1, 256, 48000);
+                  const url = URL.createObjectURL(new Blob([`
+                    class Scale extends AudioWorkletProcessor {
+                      constructor(options) {
+                        super();
+                        this.factor = options.processorOptions.scale;
+                        this.port.onmessage = event => this.factor = event.data;
+                      }
+                      process(inputs, outputs) {
+                        const signal = inputs[0][0];
+                        let peak = 0;
+                        for (let i = 0; i < signal.length; ++i) {
+                          peak = Math.max(peak, Math.abs(signal[i]));
+                          outputs[0][0][i] = signal[i] * this.factor;
+                        }
+                        this.port.postMessage([currentFrame, peak, typeof document]);
+                        return true;
+                      }
+                    }
+                    registerProcessor("scale", Scale);
+                  `], {type:"text/javascript"}));
+                  await ctx.audioWorklet.addModule(url);
+                  await ctx.audioWorklet.addModule(url);
+                  URL.revokeObjectURL(url);
+                  const options = {processorOptions: {scale: 2}};
+                  const node = new AudioWorkletNode(ctx, "scale", options);
+                  options.processorOptions.scale = 5;
+                  const source = ctx.createBufferSource();
+                  source.buffer = ctx.createBuffer(1, 256, 48000);
+                  source.buffer.getChannelData(0).fill(-0.25, 0, 128);
+                  const levels = [];
+                  node.port.onmessage = e => levels.push(e.data.join(':'));
+                  source.connect(node).connect(ctx.destination);
+                  source.start();
+                  const result = (await ctx.startRendering()).getChannelData(0);
+                  window.result = [node instanceof AudioNode, node.port instanceof MessagePort,
+                    result[0], result[128]];
+                  window.levels = levels;
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.document.documentTitle == nil)
+        #expect(
+            try page.scripts?.context.evaluate("[result,levels].join('|')").description
+                == "true,true,-0.5,0|0:0.25:undefined,128:0:undefined"
+        )
+    }
+
+    @Test func liveWorkletReceivesMessagesAndStopsAfterAProcessorError() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const ctx = new AudioContext({sinkId: {type: 'none'}});
+                  const url = URL.createObjectURL(new Blob([`
+                    class Probe extends AudioWorkletProcessor {
+                      constructor() {
+                        super();
+                        this.port.onmessage = e => this.factor = e.data;
+                      }
+                      process(inputs) {
+                        if (this.sent) throw Error('finished');
+                        if (inputs[0].length && this.factor) {
+                          this.port.postMessage(inputs[0][0][0] * this.factor);
+                          this.sent = true;
+                        }
+                        return true;
+                      }
+                    }
+                    registerProcessor('probe', Probe);
+                  `], {type: 'text/javascript'}));
+                  await ctx.audioWorklet.addModule(url);
+                  URL.revokeObjectURL(url);
+                  const node = new AudioWorkletNode(ctx, 'probe', {numberOfOutputs: 0});
+                  const level = new Promise(resolve => node.port.onmessage = e => resolve(e.data));
+                  const error = new Promise(resolve => node.onprocessorerror = e => resolve(e.type));
+                  node.port.postMessage(3);
+                  const source = ctx.createConstantSource();
+                  source.offset.value = 0.25;
+                  source.connect(node);
+                  source.start();
+                  const result = [await level, await error];
+                  await ctx.close();
+                  document.title = [...result, ctx.state].join('|');
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await finishTasks(of: page, session: session) { page.document.documentTitle != nil }
+        #expect(page.title == "0.75|processorerror|closed")
+        #expect(page.scripts?.webAudio.hasPending == false)
+    }
+
+    @Test func workletRegistrationAndModuleFailures() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const ctx = new AudioContext({sinkId:{type:"none"}});
+                  const errors = [];
+                  for (const code of [
+                    'registerProcessor("", class {})',
+                    'registerProcessor("bad", () => {})',
+                    'registerProcessor("a", class {}); registerProcessor("a", class {})',
+                    'export const ='
+                  ]) {
+                    const url = URL.createObjectURL(new Blob([code], {type:'text/javascript'}));
+                    try { await ctx.audioWorklet.addModule(url); } catch (e) { errors.push(e.name); }
+                    URL.revokeObjectURL(url);
+                  }
+                  try { new AudioWorkletNode(ctx, 'missing'); } catch (e) { errors.push(e.name); }
+                  await ctx.close();
+                  document.title = errors.join('|');
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "NotSupportedError|TypeError|NotSupportedError|SyntaxError|InvalidStateError")
+    }
+
     @Test func offlineRenderAppliesGainToEveryFrame() async throws {
         let title = try await run(
             """
@@ -1173,6 +1313,32 @@ struct ScriptWebAudioTests {
                     "TypeError", "TypeError", "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
                 ].joined(separator: "|")
         )
+    }
+
+    @Test func connectedMediaSourceSurvivesDroppingItsWrapperUntilClose() async throws {
+        let page = livePage("context = new AudioContext({sinkId: {type: 'none'}});")
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+        let source = TestAudioFrameSource()
+        scripts.context.globalObject["stream"] = .object(
+            try ScriptMedia.makeLocalStream(kind: .audio, source: source, in: scripts)
+        )
+        try scripts.context.evaluate(
+            """
+            context.createMediaStreamSource(stream).connect(context.destination);
+            let unused = context.createMediaStreamSource(stream);
+            unused.connect(context.destination);
+            unused.disconnect(); unused = null;
+            """
+        )
+        scripts.context.collectCycles()
+        #expect(source.handlerCount == 1)
+        try scripts.context.evaluate("context.close()")
+        try await finishTasks(of: page, session: session)
+        scripts.context.collectCycles()
+        #expect(source.handlerCount == 0)
     }
 
     @Test func mediaStreamAudioSourceNodeValidationSelectionAndPCMPull() async throws {

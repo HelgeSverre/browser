@@ -684,6 +684,9 @@ final class ScriptBridge {
             _ = self?.ensureMediaStreams()
         }
         if policy.isSecureContext {
+            context.defineLazyGlobals(schema: LazyWebAPIs.audioWorklet) { [weak self] _ in
+                self?.ensureWebAudio()
+            }
             let navigatorObject = shared.navigator.object
             let mediaDevicesSlot = JSHostSlot("mediaDevices")
             let ensureMediaDevices: () -> JSObject = { [weak self, weak navigatorObject] in
