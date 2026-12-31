@@ -259,6 +259,117 @@ struct AutomationBridgeTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func pointerMovesPreserveMeasurementsAndFollowChangedTargets() async throws {
+        let session = BrowserSession()
+        let page = try await makePreparedPage(
+            html: """
+                <style>
+                  body { margin: 0; height: 1200px }
+                  nav { height: 50px }
+                  a { position: absolute; top: 0; padding: 10px; width: 60px; height: 20px }
+                  #b { left: 100px }
+                  @media (max-width: 500px) { #b { left: 200px } }
+                </style>
+                <body id=body><nav id=gap><a id=a href="#a">A</a><a id=b href="#b">B</a></nav>
+                <script>
+                  const hits = [];
+                  document.addEventListener('pointermove', e => hits.push(e.target.id));
+                  document.addEventListener('click', e => {
+                    e.preventDefault();
+                    hits.push('click-' + e.target.id);
+                  });
+                </script>
+                """,
+            session: session
+        )
+        defer { page.close() }
+        func send(
+            _ x: Double,
+            _ phase: AutomationPointerPhase = .move,
+            width: Double = 800,
+            scroll: Double = 0
+        )
+            async throws
+        {
+            _ = try await page.automationDispatchPointer(
+                phase: phase,
+                x: x,
+                y: 5,
+                button: phase == .move ? "none" : "left",
+                viewport: CGSize(width: width, height: 600),
+                scroll: scroll,
+                session: session
+            )
+        }
+        func read(_ script: String) async throws -> WebEvalResult {
+            try await page.automationEvaluate(expression: script, returnByValue: true, session: session)
+        }
+        // Enter the first link, settle hover and measure its box.
+        try await send(20)
+        try await send(24)
+        let measure = "document.querySelector('#a').getBoundingClientRect().width"
+        _ = try await read(measure)
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        try await send(3)
+        _ = try await read(measure)
+        #expect(trace.count == 0)
+        try await send(90)
+        try await send(105)
+        let hovered = try await read("document.querySelector('a:hover').id")
+        #expect(hovered.result.value == .string("b"))
+        try await send(106, .down)
+        try await send(106, .up)
+        try await send(105)
+        try await send(105, width: 400)
+        try await send(205, width: 400)
+        try await send(205, width: 400)
+        _ = try await read("document.querySelector('#b').style.left = '300px'")
+        try await send(205, width: 400)
+        try await send(305, width: 400)
+        try await send(305, width: 400)
+        try await send(305, width: 400, scroll: 100)
+        let result = try await read("hits.join(',')")
+        #expect(result.result.value == .string("a,a,a,gap,b,click-b,b,gap,b,b,gap,b,b,body"))
+    }
+
+    @Test func pointerTargetFollowsAnImageGainingIntrinsicSize() async throws {
+        let session = BrowserSession()
+        let page = try await makePreparedPage(
+            html: """
+                <style>body { margin:0 } img, a { display:block } a { height:100px }</style>
+                <body><img><a>Link</a><script>
+                  const hits = [];
+                  document.addEventListener('pointermove', e => hits.push(e.target.localName));
+                  document.querySelector('img').src = 'data:image/svg+xml,' + encodeURIComponent(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="70"></svg>');
+                </script>
+                """,
+            session: session
+        )
+        defer { page.close() }
+        func move(_ x: Double) async throws {
+            _ = try await page.automationDispatchPointer(
+                phase: .move,
+                x: x,
+                y: 32,
+                viewport: Self.defaultViewport.size,
+                session: session
+            )
+        }
+        try await move(10)
+        try await move(11)
+        try await move(12)
+        try await drainImports(on: page, session: session)
+        try await move(13)
+        let result = try await page.automationEvaluate(
+            expression: "hits.join(',')",
+            returnByValue: true,
+            session: session
+        )
+        #expect(result.result.value == .string("a,a,a,img"))
+    }
+
     @Test func programmaticFileInputAndSyntheticInputEvents() async throws {
         let session = BrowserSession()
         let html = """

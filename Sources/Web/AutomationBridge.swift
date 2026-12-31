@@ -1281,6 +1281,34 @@ extension Page {
 
     // MARK: - Synthetic Input Dispatch
 
+    private func pointerRegions(in viewport: LayoutViewport) -> [DocumentHitRegion] {
+        // Child frames, media and animations can move targets independently of this
+        // document's mutations. Present those frames and pending observer work.
+        func canReuse(_ geometry: ClientGeometry) -> Bool {
+            guard geometry.viewport == viewport, !geometry.awaitsPresentation,
+                !geometry.needsObserverSample, inlineFrames.isEmpty, !interaction.hasPendingChanges,
+                let scripts, let timeline = scripts.timeline,
+                scripts.video.isEmpty, scripts.mediaPresentation.isEmpty,
+                !scripts.animatedStylesChanged, scripts.loadedCanvases?.hasCaptures != true,
+                timeline.nextDeadline == nil, timeline.activeAnimations().isEmpty
+            else { return false }
+            return true
+        }
+
+        if let geometry = clientGeometry, let saved = geometry.automationRegions,
+            saved.selectors == document.selectorRevision, saved.sheets == authorSheets.revision,
+            canReuse(geometry)
+        {
+            return saved.regions
+        }
+        let layout = makeLayout(viewport: viewport.size, scale: viewport.scale)
+        let regions = inputRegions(in: layout.paint(scroll: viewport.scroll))
+        if let geometry = clientGeometry, canReuse(geometry) {
+            geometry.automationRegions = (document.selectorRevision, authorSheets.revision, regions)
+        }
+        return regions
+    }
+
     package func automationDispatchPointer(
         phase: AutomationPointerPhase,
         x: Double,
@@ -1297,9 +1325,7 @@ extension Page {
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
         try await withTaskExecutorPreference(DocumentExecutor.shared, isolation: isolation) {
-            let layout = makeLayout(viewport: viewport, scale: scale)
-            let result = layout.paint(scroll: scroll)
-            let regions = inputRegions(in: result)
+            let regions = pointerRegions(in: LayoutViewport(size: viewport, scroll: scroll, scale: scale))
             let point = CGPoint(x: x, y: y)
             let hit = regions.reversed().first { $0.contains(point) }
 
