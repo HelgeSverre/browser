@@ -449,10 +449,10 @@ extension JSInterpreter {
         method(globalObject, "isFinite", 1) { interpreter, _, arguments, _ in
             .boolean(try interpreter.toNumber(arguments.at(0)).isFinite)
         }
-        method(globalObject, "parseFloat", 1) { interpreter, _, arguments, _ in
+        method(globalObject, "parseFloat", 1, direct: JSDirect.parseFloat) { interpreter, _, arguments, _ in
             .number(JSInterpreter.parseFloat(try interpreter.toJSString(arguments.at(0))))
         }
-        method(globalObject, "parseInt", 2) { interpreter, _, arguments, _ in
+        method(globalObject, "parseInt", 2, direct: JSDirect.parseInt) { interpreter, _, arguments, _ in
             let text = try interpreter.toJSString(arguments.at(0))
             return .number(JSInterpreter.parseInt(text, radix: try interpreter.toInt32(arguments.at(1))))
         }
@@ -1795,7 +1795,11 @@ extension JSInterpreter {
         method(numberPrototype, "valueOf", 0) { interpreter, this, _, _ in
             .number(try interpreter.thisNumber(this, "Number.prototype.valueOf"))
         }
-        method(numberPrototype, "toString", 1) { interpreter, this, arguments, _ in
+        method(numberPrototype, "toString", 1, direct: JSDirect.numberToString) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toString")
             let radix = try interpreter.stringRadix(arguments.at(0))
             return .string(JSNumber.text(from: value, radix: radix))
@@ -1804,7 +1808,7 @@ extension JSInterpreter {
             let value = try interpreter.thisNumber(this, "Number.prototype.toLocaleString")
             return try interpreter.localizedNumber(.number(value), arguments)
         }
-        method(numberPrototype, "toFixed", 1) { interpreter, this, arguments, _ in
+        method(numberPrototype, "toFixed", 1, direct: JSDirect.toFixed) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toFixed")
             let digits = try interpreter.toIntegerOrInfinity(arguments.at(0))
             guard digits >= 0, digits <= 100 else {
@@ -1825,7 +1829,11 @@ extension JSInterpreter {
             }
             return .string(JSNumber.exponential(value, fraction: Int(digits)))
         }
-        method(numberPrototype, "toPrecision", 1) { interpreter, this, arguments, _ in
+        method(numberPrototype, "toPrecision", 1, direct: JSDirect.toPrecision) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toPrecision")
             if case .undefined = arguments.at(0) { return .string(JSNumber.text(from: value)) }
             let precision = try interpreter.toIntegerOrInfinity(arguments.at(0))

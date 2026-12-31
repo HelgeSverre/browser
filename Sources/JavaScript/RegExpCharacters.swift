@@ -95,14 +95,25 @@ final class JSRegExpCharacterTable: @unchecked Sendable {
     private let negated: Bool
     private let flags: JSRegExpFlags
     private let root = Atomic<UInt>(0)
-    private let latin1Ready = Atomic<Bool>(false)
-    private let latin1Low = Atomic<UInt64>(0)
-    private let latin1High = Atomic<UInt64>(0)
+    private let latin1Low: UInt64
+    private let latin1High: UInt64
 
     init(_ source: Source, negated: Bool, flags: JSRegExpFlags) {
         self.source = source
         self.negated = negated
         self.flags = flags
+        var low: UInt64 = 0
+        var high: UInt64 = 0
+        for offset in 0..<UInt32(64) {
+            if Self.evaluate(128 + offset, source: source, negated: negated, flags: flags) {
+                low |= 1 << UInt64(offset)
+            }
+            if Self.evaluate(192 + offset, source: source, negated: negated, flags: flags) {
+                high |= 1 << UInt64(offset)
+            }
+        }
+        self.latin1Low = low
+        self.latin1High = high
     }
 
     deinit {
@@ -116,8 +127,12 @@ final class JSRegExpCharacterTable: @unchecked Sendable {
         root.deallocate()
     }
 
-    /// The answer without the help of the table.
-    func evaluate(_ value: UInt32) -> Bool {
+    private static func evaluate(
+        _ value: UInt32,
+        source: Source,
+        negated: Bool,
+        flags: JSRegExpFlags
+    ) -> Bool {
         switch source {
         case .members(let members, let ignoreCase):
             JSRegExpProgram.isMember(value, of: members, ignoreCase: ignoreCase, flags: flags) != negated
@@ -126,15 +141,16 @@ final class JSRegExpCharacterTable: @unchecked Sendable {
         }
     }
 
+    /// The answer without the help of the table.
+    func evaluate(_ value: UInt32) -> Bool {
+        Self.evaluate(value, source: source, negated: negated, flags: flags)
+    }
+
     @inline(__always)
     func contains(_ value: UInt32) -> Bool {
         if value < 256 {
-            if latin1Ready.load(ordering: .acquiring) {
-                let word =
-                    value < 192 ? latin1Low.load(ordering: .relaxed) : latin1High.load(ordering: .relaxed)
-                return word &>> UInt64(value &- 128) & 1 != 0
-            }
-            return fillLatin1(value)
+            let word = value < 192 ? latin1Low : latin1High
+            return word &>> UInt64(value &- 128) & 1 != 0
         }
         let block = Int(value >> 6) & 63
         if let root = Root(bitPattern: root.load(ordering: .acquiring)),
@@ -144,20 +160,6 @@ final class JSRegExpCharacterTable: @unchecked Sendable {
             return leaf[block].load(ordering: .relaxed) &>> UInt64(value) & 1 != 0
         }
         return fill(block, of: value) &>> UInt64(value) & 1 != 0
-    }
-
-    @inline(never)
-    private func fillLatin1(_ value: UInt32) -> Bool {
-        var low: UInt64 = 0
-        var high: UInt64 = 0
-        for offset in 0..<UInt32(64) {
-            if evaluate(128 + offset) { low |= 1 << UInt64(offset) }
-            if evaluate(192 + offset) { high |= 1 << UInt64(offset) }
-        }
-        latin1Low.store(low, ordering: .relaxed)
-        latin1High.store(high, ordering: .relaxed)
-        latin1Ready.store(true, ordering: .releasing)
-        return (value < 192 ? low : high) &>> UInt64(value &- 128) & 1 != 0
     }
 
     @inline(never)

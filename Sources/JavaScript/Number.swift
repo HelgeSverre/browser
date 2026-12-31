@@ -78,14 +78,35 @@ enum JSNumber {
     /// The value of the digits that `bytes` starts with, and how many there are.
     static func digits(_ bytes: Slice<UnsafeBufferPointer<UInt8>>, radix: Int) -> (value: Double, count: Int)
     {
-        var value = 0.0
-        var count = 0
-        for byte in bytes {
-            guard let digit = digitValue(Unicode.Scalar(byte)), digit < radix else { break }
-            value = value * Double(radix) + Double(digit)
-            count += 1
+        let base = bytes.base
+        let end = bytes.endIndex
+        var index = bytes.startIndex
+        // Integer steps while the next one stays below 2^53, where each step in a double is exact too.
+        let exactLimit = (UInt64(1) << 53) / 36
+        var exact: UInt64 = 0
+        while index < end, exact < exactLimit {
+            let digit = digitValue(byte: base[index])
+            guard digit < radix else { return (Double(exact), index - bytes.startIndex) }
+            exact = exact &* UInt64(radix) &+ UInt64(digit)
+            index += 1
         }
-        return (value, count)
+        var value = Double(exact)
+        while index < end {
+            let digit = digitValue(byte: base[index])
+            guard digit < radix else { break }
+            value = value * Double(radix) + Double(digit)
+            index += 1
+        }
+        return (value, index - bytes.startIndex)
+    }
+
+    /// The value of an ASCII digit or letter, and 36 or more for any other byte.
+    @inline(__always)
+    static func digitValue(byte: UInt8) -> Int {
+        let decimal = byte &- 48
+        if decimal < 10 { return Int(decimal) }
+        let letter = (byte | 0x20) &- 97
+        return letter < 26 ? Int(letter) + 10 : 36
     }
 
     static func digitValue(_ scalar: Unicode.Scalar) -> Int? {
@@ -95,6 +116,42 @@ enum JSNumber {
         case "A"..."Z": return Int(scalar.value - 55)
         default: return nil
         }
+    }
+
+    private static let pow10Double:
+        (
+            Double, Double, Double, Double, Double, Double, Double, Double,
+            Double, Double, Double, Double, Double, Double, Double, Double,
+            Double, Double, Double, Double, Double, Double, Double
+        ) = (
+            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+            1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+            1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+        )
+
+    @inline(__always)
+    private static func powerOfTenDouble(_ exponent: Int) -> Double {
+        withUnsafePointer(to: pow10Double) {
+            UnsafeRawPointer($0).assumingMemoryBound(to: Double.self)[exponent]
+        }
+    }
+
+    @inline(__always)
+    static func parseIntBytes(_ text: UnsafeBufferPointer<UInt8>, radix requested: Int32) -> Double {
+        var bytes = trim(text)[...]
+        let negative = bytes.first == UInt8(ascii: "-")
+        if negative || bytes.first == UInt8(ascii: "+") { bytes = bytes.dropFirst() }
+        var radix = requested == 0 ? 10 : Int(requested)
+        guard 2...36 ~= radix else { return .nan }
+        if requested == 0 || radix == 16, bytes.first == UInt8(ascii: "0"),
+            let marker = bytes.dropFirst().first, marker | 0x20 == UInt8(ascii: "x")
+        {
+            bytes = bytes.dropFirst(2)
+            radix = 16
+        }
+        let (value, count) = digits(bytes, radix: radix)
+        guard count > 0 else { return .nan }
+        return negative ? -value : value
     }
 
     /// Parses a `StrDecimalLiteral`. With `requireWhole` unset the longest valid prefix is used.
@@ -159,8 +216,7 @@ enum JSNumber {
         if isExact, significand <= 1 << 53, abs(power) <= 22 {
             // Both operands are exact, since 10^22 is the largest power of ten that a double holds, so the
             // one operation rounds the exact quotient or product.
-            var scale = 1.0
-            for _ in 0..<abs(power) { scale *= 10 }
+            let scale = powerOfTenDouble(abs(power))
             magnitude = power < 0 ? Double(significand) / scale : Double(significand) * scale
         } else {
             // Swift requires digits on both sides of a point.

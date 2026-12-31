@@ -134,7 +134,9 @@ private enum JSKeyedDirect {
                 ? collection.value(forObject: key)
                 : key.isNumber
                     ? collection.value(forNumber: key)
-                    : collection.value(for: key)
+                    : key.words.pointee.isInlineString
+                        ? collection.value(forInlineString: key)
+                        : collection.value(for: key)
             if let value = found {
                 result.initializeCopy(of: value)
             } else {
@@ -150,6 +152,8 @@ private enum JSKeyedDirect {
                 collection.setObjectKey(key, key + 1)
             } else if key.isNumber {
                 collection.setNumberKey(key, key + 1)
+            } else if key.words.pointee.isInlineString {
+                collection.setInlineStringKey(key, key + 1)
             } else {
                 collection.set(key, key + 1)
             }
