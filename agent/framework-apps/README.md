@@ -7,7 +7,7 @@ Small apps made with common web frameworks, opened in this browser and in Chrome
 
 ```sh
 node agent/framework-apps/run.mjs build                    # needs Node 24 and about 1 GB
-swift build -c release --product Snapshot
+agent/build -c release --product Snapshot
 node agent/framework-apps/run.mjs check                    # every page once, text and errors
 node agent/framework-apps/run.mjs check vue --only browser # pages whose name or group contains "vue"
 node agent/framework-apps/run.mjs time journal --rounds 5  # time to content next to Chrome

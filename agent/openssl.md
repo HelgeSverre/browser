@@ -21,7 +21,7 @@ that built it; the release process does not create a universal executable or
 combine OpenSSL archives with `lipo`. Build and package separately on each
 architecture if both are needed.
 
-After `swift build -c release --product Browser` and
+After `agent/build -c release --product Browser` and
 `swift Tools/Bundle.swift release`, verify the unsigned bundle before signing:
 
 ```sh

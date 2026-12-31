@@ -9,6 +9,9 @@ Browser exposes a zero-dependency, loopback-only automation server implementing 
 | `--remote-debugging-port=<port>` | Starts the loopback HTTP + WebSocket server on `<port>` (`0` selects an ephemeral port). Also accepts space-separated `--remote-debugging-port <port>`. |
 | `--remote-debugging-address=<host>` | Loopback bind address (`127.0.0.1`, `localhost`, or `::1`; non-loopback addresses are rejected). |
 | `--headless` / `--headless=new` | Runs `HeadlessBrowserHost` without creating AppKit windows or activating the app. |
+| `--profile=<directory>` | Stores the profile in this directory. Headless launches use an in-memory profile by default. |
+| `--appearance=<mode>` | Overrides the color mode for this launch. Choose `light`, `dark` or `system`. |
+| `--jit=<mode>` / `--no-jit` | Sets the JavaScript JIT mode to `auto`, `off` or `force`. The `--no-jit` flag takes precedence and selects `off`. |
 | `--ad-blocker[=on\|off]` | Turns the adblocker on or off for this launch. Without it the adblocker is off with `--headless`, with `--remote-debugging-port` and in a profile kept in memory, so that scripts see pages unchanged. `Page.setAdBlockingEnabled` changes it for every tab until Browser quits. |
 | `--window-size=<w>,<h>` | Sets the initial viewport dimensions in headless mode. |
 
@@ -118,7 +121,7 @@ Attaching and enabling domains change nothing that the page or the user can see 
 | --- | --- |
 | `Browser` | `getVersion`, `close`, `getWindowForTarget`, `getWindowBounds`, `setWindowBounds`, `grantPermissions`, `setPermission`, `resetPermissions`, `setDownloadBehavior`, `cancelDownload` |
 | `Target` | `getTargets`, `getTargetInfo`, `createTarget`, `closeTarget`, `activateTarget`, `attachToTarget` (`flatten: true`), `detachFromTarget`, `setAutoAttach`, `setDiscoverTargets`, `createBrowserContext`, `disposeBrowserContext`, `getBrowserContexts` |
-| `Page` | `enable`, `disable`, `navigate`, `reload`, `stopLoading`, `getNavigationHistory`, `navigateToHistoryEntry`, `getFrameTree`, `getResourceTree`, `getLayoutMetrics`, `captureScreenshot`, `addScriptToEvaluateOnNewDocument`, `removeScriptToEvaluateOnNewDocument`, `handleJavaScriptDialog`, `bringToFront`, `setLifecycleEventsEnabled`, `createIsolatedWorld`, `setDownloadBehavior` |
+| `Page` | `enable`, `disable`, `navigate`, `reload`, `stopLoading`, `getNavigationHistory`, `navigateToHistoryEntry`, `getFrameTree`, `getResourceTree`, `getLayoutMetrics`, `captureScreenshot`, `addScriptToEvaluateOnNewDocument`, `removeScriptToEvaluateOnNewDocument`, `handleJavaScriptDialog`, `bringToFront`, `setLifecycleEventsEnabled`, `createIsolatedWorld`, `setDownloadBehavior`, `setAdBlockingEnabled` |
 | `Runtime` | `enable`, `disable`, `evaluate`, `callFunctionOn`, `getProperties`, `releaseObject`, `releaseObjectGroup` |
 | `DOM` | `enable`, `disable`, `getDocument`, `describeNode`, `querySelector`, `querySelectorAll`, `getOuterHTML`, `setOuterHTML`, `getAttributes`, `setAttributeValue`, `removeAttribute`, `getBoxModel`, `getContentQuads`, `resolveNode`, `requestNode`, `requestChildNodes`, `focus`, `scrollIntoViewIfNeeded`, `setFileInputFiles`, `getNodeForLocation` |
 | `Accessibility` | `enable`, `disable`, `getFullAXTree`, `getPartialAXTree`, `queryAXTree` |
@@ -129,7 +132,7 @@ Attaching and enabling domains change nothing that the page or the user can see 
 
 **Answered without an effect**, because common clients send them:
 
-- `Page`: `setInterceptFileChooserDialog`, `setBypassCSP`, `setAdBlockingEnabled`, `setFontFamilies`, `setFontSizes`, `setWebLifecycleState`, `stopScreencast`, `produceCompilationCache`
+- `Page`: `setInterceptFileChooserDialog`, `setBypassCSP`, `setFontFamilies`, `setFontSizes`, `setWebLifecycleState`, `stopScreencast`, `produceCompilationCache`
 - `Emulation`: locale, time zone, focus, background color, CPU throttling, scrollbars, idle state, page scale and virtual time
 - `Runtime`: `addBinding`, `removeBinding`, `runIfWaitingForDebugger`, `discardConsoleEntries`
 - `Network`: `setBypassServiceWorker`
