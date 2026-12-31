@@ -249,7 +249,11 @@ extension ScriptBridge {
             installBaseHref(on: prototype)
         case .webHTMLLinkElement:
             strings("charset", "rev", "target")
-            installRelationList(on: prototype, kind: kind, supported: ["alternate", "icon", "stylesheet"])
+            installRelationList(
+                on: prototype,
+                kind: kind,
+                supported: ["alternate", "icon", "modulepreload", "stylesheet"]
+            )
             installTokenList("sizes", attribute: "sizes", on: prototype) { [weak self] in
                 try self?.wrappedElement($0, as: kind)
             }

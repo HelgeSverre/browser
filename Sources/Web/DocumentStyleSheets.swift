@@ -195,7 +195,7 @@ final class DocumentStyleSheets {
         let referrerPolicy: ReferrerPolicy?
         let integrity: String
 
-        enum Relation: String { case stylesheet, preload }
+        enum Relation: String { case stylesheet, preload, modulepreload }
 
         init?(_ node: Node, relation: Relation = .stylesheet) {
             guard node.namespace == .html, node.tag == "link", let rel = node["rel"], let href = node["href"],
@@ -220,6 +220,7 @@ final class DocumentStyleSheets {
         var links: [(Node, Link)] = []
         var styles: [(Node, String)] = []
         var fontLinks: [Node] = []
+        var moduleLinks: [(Node, Link)] = []
         var baseHref: String?
         var text: String { inputs.map { $0.content.text + "\n" }.joined() }
         var sheets: [Sheet] = []
@@ -522,6 +523,9 @@ final class DocumentStyleSheets {
             if node.tag == "link" {
                 if node["as"]?.asciiLowercased == "font" { result.fontLinks.append(node) }
                 if let link = Link(node) { result.links.append((node, link)) }
+                if let link = Link(node, relation: .modulepreload) {
+                    result.moduleLinks.append((node, link))
+                }
             } else if node.tag == "style", Self.isCSS(node), !pending.contains(id) {
                 result.styles.append((node, node.textContent))
             }

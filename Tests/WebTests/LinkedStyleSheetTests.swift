@@ -110,7 +110,7 @@ struct LinkedStyleSheetTests {
         let page = try await prepareLinks(
             """
             <base href="/folder/">
-            <link rel=modulepreload href="ignored.js">
+            <link rel=help href="ignored.js">
             <style>p { color: green }</style><p>sample</p>
             <script>
               const preload = document.querySelector("link");
@@ -131,7 +131,7 @@ struct LinkedStyleSheetTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "modulepreload|https://origin.example.test/folder/ignored.js|../direct.css|true|rgb(0, 128, 0)|settled|window"
+                == "help|https://origin.example.test/folder/ignored.js|../direct.css|true|rgb(0, 128, 0)|settled|window"
         )
         #expect(LinkedSheetProtocol.requests.withLock { $0 } == ["origin.example.test/direct.css"])
     }
@@ -158,7 +158,7 @@ struct LinkedStyleSheetTests {
               link.onload = () => {
                 const p = document.querySelector("p");
                 document.title += "|load:" + getComputedStyle(p).color;
-                link.rel = "modulepreload";
+                link.rel = "help";
                 document.title += "|" + (link.sheet === null);
               };
             </script>

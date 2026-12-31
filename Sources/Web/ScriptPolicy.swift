@@ -602,7 +602,7 @@ struct CSPSourceList: Sendable, Equatable {
         return (kind, value)
     }
 
-    private var strictDynamic: Bool {
+    var strictDynamic: Bool {
         tokens.contains { $0.lowercased() == "'strict-dynamic'" }
     }
 
