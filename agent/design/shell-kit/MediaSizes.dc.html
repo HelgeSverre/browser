@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Media controls at small sizes, other states and audio</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1360px; height: 1240px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 32px; background: #18191C; color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">A narrow video drops parts in a fixed order</h1>
+<div style="display: flex; align-items: flex-end; gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">480 px: every part</h3>
+<div style="width: 480px; height: 270px">
+<dc-import name="Media" size="480" state="playing" hint-size="480px,270px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">280 px: both times, no captions button</h3>
+<div style="width: 280px; height: 158px">
+<dc-import name="Media" size="280" state="playing" hint-size="280px,158px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">200 px: no times</h3>
+<div style="width: 200px; height: 112px">
+<dc-import name="Media" size="200" state="playing" hint-size="200px,112px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">120 px: no scrubber</h3>
+<div style="width: 120px; height: 68px">
+<dc-import name="Media" size="120" state="playing" hint-size="120px,68px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Play alone</h3>
+<div style="width: 72px; height: 44px">
+<dc-import name="Media" size="72" state="paused" hint-size="72px,44px"></dc-import>
+</div>
+</div>
+</div>
+
+<h2 style="margin: 22px 0 0; font-size: 15px; font-weight: 600">Other states</h2>
+<div style="display: grid; grid-template-columns: repeat(2, 480px); gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Keyboard focus on Mute: 2 px accent ring</h3>
+<div style="width: 480px; height: 270px">
+<dc-import name="Media" size="480" state="focus" hint-size="480px,270px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Live stream: no scrubber, no times</h3>
+<div style="width: 480px; height: 270px">
+<dc-import name="Media" size="480" state="live" hint-size="480px,270px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Captions on: the button is underlined</h3>
+<div style="width: 480px; height: 270px">
+<dc-import name="Media" size="480" state="playing" captions="yes" frame="bright" hint-size="480px,270px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Full screen: 20 px side inset, 12 px above the edge</h3>
+<div style="width: 480px; height: 270px">
+<dc-import name="Media" size="480" state="playing" full="yes" hint-size="480px,270px"></dc-import>
+</div>
+</div>
+</div>
+
+<h2 style="margin: 22px 0 0; font-size: 15px; font-weight: 600">Audio: the same bar on the window surface</h2>
+<div style="display: flex; align-items: flex-end; gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Dark page</h3>
+<div style="width: 320px; height: 44px">
+<dc-import name="Media" kind="audio" state="playing" hint-size="320px,44px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Light page</h3>
+<div style="width: 320px; height: 44px">
+<dc-import name="Media" kind="audio" state="paused" theme="light" hint-size="320px,44px"></dc-import>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: none">
+<h3 style="margin: 0; font-size: 12px; font-weight: 500; color: #A4A8B1">Light page, muted</h3>
+<div style="width: 320px; height: 44px">
+<dc-import name="Media" kind="audio" state="playing" theme="light" muted="yes" hint-size="320px,44px"></dc-import>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1240}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

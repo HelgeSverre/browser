@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Media controls metrics, keys, menu items and rules</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.rules{border-collapse:separate;border-spacing:0;overflow:clip;border-radius:12px;background:#1C1D21;box-shadow:inset 0 0 0 1px #34373E}
+.rules th,.rules td{padding:8px 14px;text-align:left;vertical-align:top;font-size:12.5px;line-height:1.4}
+.rules thead th{font-size:12px;font-weight:600;color:#A4A8B1}
+.rules tbody th,.rules tbody td{border-top:1px solid #34373E}
+.rules tbody th{font-weight:600;color:#ECEDEF}
+.rules tbody td{color:#B1B5BD}
+.rules kbd{font:inherit;color:#ECEDEF;white-space:nowrap}
+</style>
+</helmet>
+<div style="width: 1360px; height: 1140px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; padding: 32px; background: #18191C; color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4">
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start">
+<div style="display: flex; flex-direction: column; gap: 12px">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">Metrics</h1>
+<table class="rules" style="width: 100%">
+<thead>
+<tr><th scope="col" style="width: 30%">Part</th><th scope="col">Value</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Bar</th><td>44 px tall at the bottom of the content box, clipped to the element&#39;s corner radius. 8 px side padding, 2 px between parts.</td></tr>
+<tr><th scope="row">Scrim</th><td>96 px tall. Black 66% at the bottom edge, 30% at 46%, clear at the top. Painted only while the bar shows. No opaque strip.</td></tr>
+<tr><th scope="row">Button</th><td>32 × 32, radius 8, glyph 20 px. The pointer target is 32 wide and the full 44 px tall. Hover white 18%, pressed white 28%.</td></tr>
+<tr><th scope="row">Scrubber</th><td>Track 4 px, fully round, 8 px margin each side. Rest white 30%, buffered white 34% over it, played white. The target is the full bar height.</td></tr>
+<tr><th scope="row">Scrubber, hover or drag</th><td>Track 6 px, 12 px thumb, and the time under the pointer in a bubble above it: 11.5 px, radius 6, kept inside the element.</td></tr>
+<tr><th scope="row">Volume</th><td>Opens on the leading side of Mute on hover or focus, so Mute stays under the pointer. 56 px wide, 4 px track, 10 px thumb. Where both do not fit, the times step aside while it is open. Closes 400 ms after the pointer leaves.</td></tr>
+<tr><th scope="row">Times</th><td>12 px system font, medium, tabular digits, measured before layout. Current time before the scrubber, duration after. Hours show from one hour.</td></tr>
+<tr><th scope="row">Centre button</th><td>64 px circle, black 62%, 30 px Play glyph. Before first play only, on elements of 160 × 120 and larger.</td></tr>
+<tr><th scope="row">Waiting</th><td>48 px ring, 3 px stroke, one turn a second. Shown after 250 ms without data.</td></tr>
+<tr><th scope="row">Focus</th><td>2 px ring in the dark accent #7C9CFF around the button or the thumb.</td></tr>
+<tr><th scope="row">Captions</th><td>8 px above the bar. 12 px above the bottom edge while the bar is hidden.</td></tr>
+<tr><th scope="row">Audio</th><td>44 px tall, 300 px wide by default, radius 10. Raised surface with a 1 px border, text colour glyphs, from the page&#39;s colour scheme. The file is fetched when the bar first shows, unless preload is none.</td></tr>
+</tbody>
+</table>
+</div>
+<div style="display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">Keys, with focus on the element</h2>
+<table class="rules" style="width: 100%">
+<thead>
+<tr><th scope="col" style="width: 50%">Action</th><th scope="col">Keys</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Play or pause</th><td><kbd>Space</kbd></td></tr>
+<tr><th scope="row">Mute</th><td><kbd>M</kbd></td></tr>
+<tr><th scope="row">Full screen</th><td><kbd>F</kbd></td></tr>
+<tr><th scope="row">Captions</th><td><kbd>C</kbd></td></tr>
+<tr><th scope="row">Back or forward 5 s</th><td><kbd>←</kbd> <kbd>→</kbd></td></tr>
+<tr><th scope="row">Volume by 5%</th><td><kbd>↑</kbd> <kbd>↓</kbd></td></tr>
+<tr><th scope="row">Start or end</th><td><kbd>Home</kbd> <kbd>End</kbd></td></tr>
+<tr><th scope="row">Next part of the bar</th><td><kbd>Tab</kbd></td></tr>
+</tbody>
+</table>
+<h2 style="margin: 8px 0 0; font-size: 15px; font-weight: 600">Menu items</h2>
+<table class="rules" style="width: 100%">
+<thead>
+<tr><th scope="col" style="width: 42%">Item</th><th scope="col">Shown when</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Play, Pause</th><td>Always.</td></tr>
+<tr><th scope="row">Mute, Unmute</th><td>Always.</td></tr>
+<tr><th scope="row">Loop</th><td>Always. Checked from the element&#39;s loop state.</td></tr>
+<tr><th scope="row">Show controls</th><td>Always. Checked from the controls attribute, and sets it.</td></tr>
+<tr><th scope="row">Playback speed</th><td>0.5×, 0.75×, Normal, 1.25×, 1.5×, 2×. The parent item shows the current one.</td></tr>
+<tr><th scope="row">Picture in picture</th><td>Video only, unless the page turned it off for the element.</td></tr>
+<tr><th scope="row">Enter full screen</th><td>Video only, where the document may go full screen.</td></tr>
+<tr><th scope="row">Open in new tab, Save as, Copy address</th><td>The source has an address that can be fetched again. Not for streams and script-fed sources.</td></tr>
+<tr><th scope="row">Copy frame, Save frame as</th><td>Video only, once a frame is decoded and not protected.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<h2 style="margin: 6px 0 0; font-size: 15px; font-weight: 600">Rules</h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 32px">
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Drawn only for controls</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">The bar belongs to elements with the controls attribute. A page with its own player gets no bar and still gets the menu.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Shown when needed</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Paused, before first play, pointer over the element, or focus inside: shown. Playing and 2.5 s without pointer movement: bar, scrim and cursor hide. 150 ms fade.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">The picture is a button</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A click on the picture plays or pauses. A double click toggles full screen. A press on the bar never reaches the picture.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Scrubbing holds the pointer</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A press on the track seeks at once. Dragging keeps seeking, also outside the element, until the release.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">The page answers first</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A right click sends contextmenu to the page. The menu opens when the page does not cancel it. Shift and a right click always opens it.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">A kit menu</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Same sizes as the tab menu: 28 px items, radius 10. A 14 px check column appears when an item can be checked.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Parts leave in order</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Captions, duration, current time, scrubber, mute, full screen. The scrubber needs 64 px of track. When no second button fits, Play alone is centred. Under 44 px tall no bar.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Nothing new in the toolbar</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Every command is in the bar, the menu or a key. Speed, loop and picture in picture have no button in the bar.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Reduce Motion</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">No fades. The waiting ring shows without turning.</p>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1140}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
