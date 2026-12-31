@@ -4082,6 +4082,8 @@ struct JavaScriptTests {
             let scope = JSScope(parent: nil)
             scope.registeredInRealm = true
             if index.isMultiple(of: 2) {
+                scope.bindings["x"] = JSScope.Binding(value: .object(JSObject()), mutable: true)
+            } else {
                 scope.bindings["x"] = JSScope.Binding(value: .number(Double(index)), mutable: true)
             }
             scopes.append(scope)

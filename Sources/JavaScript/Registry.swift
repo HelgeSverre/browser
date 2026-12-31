@@ -16,7 +16,7 @@ final class JSRegistry<Value: AnyObject> {
         Value.self == JSScope.self ? 2048 : 4096
     }
 
-    private var entries = UnsafeMutableBufferPointer<Value>(start: nil, count: 0)
+    private var entries = UnsafeMutableBufferPointer<Unmanaged<Value>>(start: nil, count: 0)
     private(set) var count = 0
     /// Where the window starts.
     private var settledCount = 0
@@ -26,7 +26,9 @@ final class JSRegistry<Value: AnyObject> {
     private var hole: Range<Int>?
 
     deinit {
-        entries.baseAddress?.deinitialize(count: count)
+        if let base = entries.baseAddress {
+            for index in 0..<count { (base + index).pointee.release() }
+        }
         entries.deallocate()
     }
 
@@ -45,8 +47,7 @@ final class JSRegistry<Value: AnyObject> {
         guard hole == nil, settledCount < count, let base = entries.baseAddress else { return }
         buffer.reserveCapacity(count - settledCount)
         for index in settledCount..<count {
-            let ref = UnsafeRawPointer(base + index).load(as: Unmanaged<Value>.self)
-            buffer.append(ref.retain())
+            buffer.append((base + index).pointee.retain())
         }
     }
 
@@ -62,7 +63,7 @@ final class JSRegistry<Value: AnyObject> {
         buffer.removeAll(keepingCapacity: true)
         guard hole == nil, settledCount < count, let base = entries.baseAddress else { return }
         for index in settledCount..<count {
-            let ref = UnsafeRawPointer(base + index).load(as: Unmanaged<Value>.self)
+            let ref = (base + index).pointee
             if ref._withUnsafeGuaranteedRef(include) {
                 buffer.append(ref.retain())
             }
@@ -73,50 +74,68 @@ final class JSRegistry<Value: AnyObject> {
     @inline(__always)
     func append(_ value: Unmanaged<Value>) {
         if count == entries.count { grow() }
-        (entries.baseAddress.unsafelyUnwrapped + count).initialize(to: value.takeRetainedValue())
+        (entries.baseAddress.unsafelyUnwrapped + count).initialize(to: value)
         count += 1
     }
 
     @inline(never)
     private func grow() {
-        let larger = UnsafeMutableBufferPointer<Value>.allocate(capacity: max(256, entries.count * 2))
+        let larger = UnsafeMutableBufferPointer<Unmanaged<Value>>.allocate(
+            capacity: max(256, entries.count * 2)
+        )
         if let start = entries.baseAddress {
-            larger.baseAddress.unsafelyUnwrapped.moveInitialize(from: start, count: count)
+            larger.baseAddress.unsafelyUnwrapped.initialize(from: start, count: count)
         }
         entries.deallocate()
         entries = larger
     }
 
     /// Drops the entries of the window that nothing else keeps alive.
-    /// Returns the number of entries reclaimed from the recent window (excluding any triggered compaction).
+    /// Returns the total number of entries reclaimed (including any triggered compaction).
     @discardableResult
-    func dropRecent(allowSettle: Bool = true) -> Int {
+    func dropRecent(
+        allowSettle: Bool = true,
+        realm: JSRealm? = nil,
+        heap: JSThreadHeap? = nil
+    ) -> Int {
         guard hole == nil else { return 0 }
         let wasFull = allowSettle && isWindowFull
-        let dropped = search(from: settledCount)
+        var dropped = search(from: settledCount, realm: realm, heap: heap)
         guard wasFull else { return dropped }
-        settledCount = count
-        if count >= compactionThreshold { compact() }
+        // Only settle if at least half of the window survived; a small rolling live tail
+        // (such as an in-progress loop's allocations) stays in the recent window so it is
+        // reclaimed on the next sweep instead of aging into `compact()`.
+        if count - settledCount >= Self.windowSize / 2 {
+            settledCount = count
+            if count >= compactionThreshold {
+                dropped += compact(realm: realm, heap: heap)
+            }
+        }
         return dropped
     }
 
     /// Settles an already-swept recent window without re-scanning `settledCount..<count`.
-    func settleRecent() {
+    func settleRecent(realm: JSRealm? = nil, heap: JSThreadHeap? = nil) {
         guard hole == nil, isWindowFull else { return }
-        settledCount = count
-        if count >= compactionThreshold { compact() }
+        if count - settledCount >= Self.windowSize / 2 {
+            settledCount = count
+            if count >= compactionThreshold { _ = compact(realm: realm, heap: heap) }
+        }
     }
 
     /// Drops all entries that nothing else keeps alive.
-    func compact() {
-        guard hole == nil else { return }
+    @discardableResult
+    func compact(realm: JSRealm? = nil, heap: JSThreadHeap? = nil) -> Int {
+        guard hole == nil else { return 0 }
+        var totalDropped = 0
         // An entry can hold a newer one, which is then found dead only by another search.
         for _ in 0..<3 {
             let before = count
-            search(from: 0)
+            totalDropped += search(from: 0, realm: realm, heap: heap)
             if count == before || count == 0 || before - count < before / 8 { break }
         }
         settle()
+        return totalDropped
     }
 
     /// Takes the entries as they are for survivors.
@@ -129,62 +148,64 @@ final class JSRegistry<Value: AnyObject> {
     /// at the end of the range and then move down together.
     /// Returns the number of entries dropped from `start..<end` (or 0 if re-entrant code cleared the registry).
     @discardableResult
-    private func search(from start: Int) -> Int {
+    private func search(from start: Int, realm: JSRealm?, heap: JSThreadHeap?) -> Int {
         guard start < count else { return 0 }
+        let resolvedHeap = heap ?? JSThreadHeap.unretained.takeUnretainedValue()
         let end = count
         var first = end
         var index = end
-        var cachedHeap: JSThreadHeap?
         while index > start {
             index -= 1
             // Dropping an entry can add others, and so replace the storage.
             let entry = entries.baseAddress.unsafelyUnwrapped + index
-            if isKnownUniquelyReferenced(&entry.pointee) {
+            if entry.pointee.isOnlyReference {
                 hole = index..<first
-                let dead = UnsafeRawPointer(entry).load(as: Unmanaged<Value>.self)
-                Self.releaseDead(dead, heap: &cachedHeap)
+                let dead = entry.pointee
+                Self.releaseDead(dead, realm: realm, heap: resolvedHeap)
                 // Whoever has taken all entries has left nothing to search.
-                guard hole != nil else { return 0 }
+                guard hole != nil else {
+                    resolvedHeap.drainIfNeeded()
+                    return 0
+                }
             } else {
                 first -= 1
                 if first != index {
-                    (entries.baseAddress.unsafelyUnwrapped + first).moveInitialize(from: entry, count: 1)
+                    (entries.baseAddress.unsafelyUnwrapped + first).pointee = entry.pointee
                 }
             }
         }
         let dropped = first - start
         if dropped != 0 {
             let base = entries.baseAddress.unsafelyUnwrapped
-            (base + start).moveInitialize(from: base + first, count: count - first)
+            let survivors = count - first
+            if survivors > 0 {
+                (base + start).moveInitialize(from: base + first, count: survivors)
+            }
             count -= dropped
         }
         hole = nil
+        resolvedHeap.drainIfNeeded()
         return dropped
     }
 
     /// Releases or recycles a dead entry before `search(from:)` checks whether `hole` was cleared by
     /// re-entrant host code.
     @inline(__always)
-    private static func releaseDead(_ dead: Unmanaged<Value>, heap: inout JSThreadHeap?) {
+    private static func releaseDead(
+        _ dead: Unmanaged<Value>,
+        realm: JSRealm?,
+        heap: JSThreadHeap
+    ) {
         if Value.self == JSScope.self {
             let scope = Unmanaged<JSScope>.fromOpaque(dead.toOpaque())
             if scope._withUnsafeGuaranteedRef({ !$0.hasResources }) {
-                JSThreadHeap.keepScopeUnmanaged(scope)
+                heap.keepScopeUnmanagedNoDrain(scope)
                 return
             }
         } else if Value.self == JSObject.self {
             let object = Unmanaged<JSObject>.fromOpaque(dead.toOpaque())
-            if let realm = object._withUnsafeGuaranteedRef({ $0.isPoolable ? $0.realm : nil }),
-                realm.allowsObjectPooling
-            {
-                let resolved =
-                    heap
-                    ?? {
-                        let fetched = JSThreadHeap.unretained.takeUnretainedValue()
-                        heap = fetched
-                        return fetched
-                    }()
-                realm.recycleUnmanaged(object, in: resolved)
+            if let realm, realm.allowsObjectPooling {
+                realm.recycleFromRegistry(object, in: heap)
                 return
             }
         }
@@ -201,7 +222,7 @@ final class JSRegistry<Value: AnyObject> {
         count = 0
         settledCount = 0
         for range in [0..<hole.lowerBound, hole.upperBound..<takenCount] {
-            for index in range { body(.passRetained((taken.baseAddress.unsafelyUnwrapped + index).move())) }
+            for index in range { body((taken.baseAddress.unsafelyUnwrapped + index).pointee) }
         }
         taken.deallocate()
     }

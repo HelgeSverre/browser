@@ -471,6 +471,7 @@ final class JSScope {
     var hasFixedLayout: Bool { bindings.isFixed }
 
     /// Takes over the bindings of `other`, a record of the same layout, in a buffer of its own.
+    @inline(__always)
     func copyBindings(of other: JSScope) {
         assert(layoutID == other.layoutID)
         bindings.copy(other.bindings)
@@ -530,7 +531,7 @@ final class JSScope {
     /// Whether this scope can possibly be an isolated star-shaped closure cycle candidate.
     @inline(__always)
     var canFormIsolatedClosureCycle: Bool {
-        registeredInRealm && extra == nil && activation == nil && !isWith && bindings.count > 0
+        registeredInRealm && extra == nil && activation == nil && !isWith && bindings.containsAnyObject
     }
 
     /// Breaks an isolated star-shaped closure cycle where this registered scope's sole external
