@@ -59,6 +59,10 @@ final class TabPermissions: @unchecked Sendable {
         fileprivate var answers: [@Sendable (State) -> Void] = []
         fileprivate var choice: (@Sendable (Int?) -> Void)?
         fileprivate var surface: (id: UUID, act: @Sendable (SurfaceAction) -> Void)?
+        /// Whether the page asked for the computer's sound, so the request offers it.
+        fileprivate(set) var offersAudio = false
+        /// Whether the user turned the computer's sound on for this request. Off until they do.
+        fileprivate(set) var sharesAudio = false
 
         fileprivate init(
             origin: String,
@@ -214,6 +218,7 @@ final class TabPermissions: @unchecked Sendable {
     @MainActor func choosingSurface(
         _ id: UUID,
         origin: String,
+        offersAudio: Bool = false,
         act: @escaping @Sendable (SurfaceAction) -> Void
     ) {
         if let waiting = pending.first(where: { $0.surface?.id == id }) {
@@ -229,7 +234,23 @@ final class TabPermissions: @unchecked Sendable {
             epoch: lock.withLock { answers.epoch }
         )
         request.surface = (id, act)
+        request.offersAudio = offersAudio
         enqueue(request)
+    }
+
+    /// The user turned the computer's sound on or off for a request to share. It applies to what
+    /// they pick next and is never remembered.
+    @MainActor func shareAudio(_ on: Bool, with request: Request) {
+        guard request.offersAudio, request.sharesAudio != on,
+            pending.contains(where: { $0.id == request.id })
+        else { return }
+        request.sharesAudio = on
+        onChange?()
+    }
+
+    /// Whether the user turned the computer's sound on for the request to share that waits.
+    @MainActor func surfaceSharesAudio(_ id: UUID) -> Bool {
+        pending.first { $0.surface?.id == id }?.sharesAudio == true
     }
 
     /// macOS refused to let the browser share. The request stays, now offering to try again.

@@ -124,6 +124,8 @@ public struct PermissionPromptModel {
     public var permissions: [Permission]
     /// The checkbox that keeps the answer for the site.
     public var remember: (title: String, detail: String)?
+    /// Whether the checkbox starts checked.
+    public var isRemembering: Bool
     /// The buttons at the trailing edge, in order.
     public var actions: [Action]
     /// The width of the prompt: 344, or 368 with device selectors.
@@ -144,6 +146,7 @@ public struct PermissionPromptModel {
         permissionsTitle = ""
         permissions = []
         remember = nil
+        isRemembering = false
         actions = []
         width = PermissionPromptStyle.width
     }

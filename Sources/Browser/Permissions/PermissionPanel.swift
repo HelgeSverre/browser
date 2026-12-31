@@ -46,6 +46,13 @@ final class PermissionPanel {
         if case .choice(_, let selected) = request.kind { choice = selected }
         present(model(for: request), named: "Permission request", under: anchor)
         panel?.staysOpenWithoutKey = Self.staysBesidePicker(request)
+        if case .surface = request.kind {
+            // The checkbox of a request to share turns the computer's sound on for what is picked next.
+            prompt?.onRememberChange = { [weak self] isOn in
+                guard let self, let request = self.shownRequest else { return }
+                self.tab?.permissions.shareAudio(isOn, with: request)
+            }
+        }
     }
 
     /// The macOS picker takes keyboard focus when it opens. The prompt that names the site stays

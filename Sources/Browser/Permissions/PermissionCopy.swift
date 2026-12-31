@@ -96,7 +96,14 @@ enum PermissionCopy {
     ) -> PermissionPromptModel {
         let site = name(of: request.origin)
         let capabilities = request.capabilities
-        if case .surface(let stage) = request.kind { return sharing(stage, site: site, sound: sound) }
+        if case .surface(let stage) = request.kind {
+            return sharing(
+                stage,
+                site: site,
+                sound: sound,
+                audio: request.offersAudio ? request.sharesAudio : nil
+            )
+        }
         guard withheld.isEmpty else {
             var model = PermissionPromptModel(
                 icon: icon(for: withheld[0], off: true),
@@ -167,7 +174,8 @@ enum PermissionCopy {
     static func sharing(
         _ stage: TabPermissions.Request.SurfaceStage,
         site: String,
-        sound: Sound
+        sound: Sound,
+        audio: Bool? = nil
     ) -> PermissionPromptModel {
         var model: PermissionPromptModel
         switch stage {
@@ -178,7 +186,16 @@ enum PermissionCopy {
                     + "The site sees only what you pick, until you stop sharing."
             ]
             model.factsTitle = soundTitle
-            model.facts = facts(for: sound)
+            model.facts = facts(for: sound, sharesComputerAudio: audio == true)
+            // The page asked for the computer's sound. It goes along only when the user turns it on,
+            // for this request alone; the choice is read when the picker closes.
+            if let audio {
+                model.remember = (
+                    title: "Also share computer audio",
+                    detail: "The site hears what this Mac plays, your call included, until you stop sharing."
+                )
+                model.isRemembering = audio
+            }
         case .withheld:
             model = PermissionPromptModel(
                 icon: .screenOff,
@@ -222,7 +239,7 @@ enum PermissionCopy {
 
     /// Which sound goes along with sharing: the microphone and the speaker stay as the page set them
     /// up, and what the computer plays is never part of a shared window or screen.
-    static func facts(for sound: Sound) -> [PermissionPromptModel.Fact] {
+    static func facts(for sound: Sound, sharesComputerAudio: Bool = false) -> [PermissionPromptModel.Fact] {
         [
             .init(
                 icon: sound.microphone == nil ? .microphoneOff : .microphone,
@@ -236,7 +253,12 @@ enum PermissionCopy {
                 value: sound.outputs.isEmpty ? "System default" : sound.outputs.joined(separator: ", "),
                 identifier: "sound.speaker"
             ),
-            .init(icon: .muted, label: "Computer audio", value: "Not shared", identifier: "sound.computer"),
+            .init(
+                icon: sharesComputerAudio ? .audio : .muted,
+                label: "Computer audio",
+                value: sharesComputerAudio ? "Shared" : "Not shared",
+                identifier: "sound.computer"
+            ),
         ]
     }
 
@@ -254,12 +276,14 @@ enum PermissionCopy {
     /// What is shared, after "Sharing".
     private static func shared(_ surfaces: [SharedSurface]) -> String {
         guard surfaces.count == 1 else { return "" }
-        return switch surfaces[0].kind {
-        case .window: " a window"
-        case .screen: " a screen"
-        case .application: " an app"
-        case .unknown: ""
-        }
+        let what =
+            switch surfaces[0].kind {
+            case .window: " a window"
+            case .screen: " a screen"
+            case .application: " an app"
+            case .unknown: ""
+            }
+        return what + (surfaces[0].sound ? " with sound" : "")
     }
 
     private static func source(_ surface: SharedSurface) -> PermissionPromptModel.Source {
@@ -327,7 +351,7 @@ enum PermissionCopy {
             ]
             model.sources = shared.isEmpty ? [source(SharedSurface(kind: .unknown))] : shared.map(source)
             model.factsTitle = soundTitle
-            model.facts = facts(for: sound)
+            model.facts = facts(for: sound, sharesComputerAudio: shared.contains { $0.sound })
             model.middleActions = [
                 .init(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing")
             ]

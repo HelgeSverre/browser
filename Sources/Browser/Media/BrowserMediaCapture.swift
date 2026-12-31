@@ -51,9 +51,10 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
 
     func requestDisplayCapture(
         site: String,
+        options: ScriptDisplayCaptureOptions,
         completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
     ) {
-        display.requestDisplayCapture(site: site, completion: completion)
+        display.requestDisplayCapture(site: site, options: options, completion: completion)
     }
 
     func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {

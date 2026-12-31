@@ -842,6 +842,31 @@ enum ScriptMedia {
         return object
     }
 
+    /// A track of a stream the page captures: its kind, the source of its samples and its label.
+    typealias LocalTrack = (kind: ScriptMediaTrack.Kind, source: any ScriptMediaCaptureSource, label: String)
+
+    /// One stream of several captured tracks, such as a shared screen with the computer's sound.
+    static func makeLocalStream(tracks: [LocalTrack], in bridge: ScriptBridge) throws -> JSObject {
+        bridge.ensureMediaStreams()
+        let context = bridge.context
+        guard case .object(let base)? = baseTrackPrototype[context.globalObject] else {
+            throw JSError.host("MediaStreamTrack is unavailable in this realm")
+        }
+        let objects = tracks.map { entry in
+            let track = makeTrack(
+                kind: entry.kind,
+                label: entry.label,
+                source: entry.source,
+                prototype: base,
+                context: context,
+                events: bridge.events
+            )
+            (track.hostState as? ScriptMediaTrack)?.observeSourceEnd(in: bridge)
+            return track
+        }
+        return try makeStream(tracks: objects, in: context, events: bridge.events)
+    }
+
     static func makeLocalStream(
         kind: ScriptMediaTrack.Kind,
         source: any ScriptMediaCaptureSource,

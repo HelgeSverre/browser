@@ -9,12 +9,23 @@ import WebRTC
 protocol DisplaySurfacePicker: AnyObject, Sendable {
     /// Opens the picker for request `id`. Returns false when it cannot open now. `completion` runs
     /// once, on any thread, unless the request is cancelled first.
-    @MainActor func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool
+    /// `audio` is asked when the user has picked: it tells whether the computer's sound goes along.
+    @MainActor func begin(
+        id: UUID,
+        audio: @escaping @MainActor @Sendable () -> DisplayAudio?,
+        completion: @escaping BrowserDisplayCapture.Completion
+    ) -> Bool
     @MainActor func cancel(id: UUID)
     /// Opens the picker so the user can swap what `source` shares, without the page asking again.
     /// Returns false when it cannot open now. The source tells its surface handler when it shows
     /// something else.
     @MainActor func change(_ source: any SharedSurfaceSource) -> Bool
+}
+
+/// The sound the computer plays, shared along with a window or screen.
+struct DisplayAudio: Sendable, Equatable {
+    /// Leaves out what this browser plays, as the page asked.
+    var excludesBrowser = false
 }
 
 /// A capture source that can say what the user picked.
@@ -43,6 +54,7 @@ final class BrowserDisplayCapture: @unchecked Sendable {
     private struct Request {
         let id: UUID
         let site: String
+        let options: ScriptDisplayCaptureOptions
         let completion: Completion
         var stage: RequestStage
     }
@@ -79,27 +91,32 @@ final class BrowserDisplayCapture: @unchecked Sendable {
         for source in live { source.stop() }
     }
 
-    func requestDisplayCapture(site: String, completion: @escaping Completion) {
+    func requestDisplayCapture(
+        site: String,
+        options: ScriptDisplayCaptureOptions = ScriptDisplayCaptureOptions(),
+        completion: @escaping Completion
+    ) {
         let id = UUID()
         let accepted = lock.withLock { () -> Bool in
             guard request == nil else { return false }
-            request = Request(id: id, site: site, completion: completion, stage: .starting)
+            request = Request(id: id, site: site, options: options, completion: completion, stage: .starting)
             return true
         }
         guard accepted else {
             completion(.failure(ScriptDisplayCaptureError.unavailable))
             return
         }
-        present(id, site: site)
+        present(id, site: site, options: options)
     }
 
     /// Opens the picker for a request that is starting, and shows the request in the window.
-    private func present(_ id: UUID, site: String) {
+    private func present(_ id: UUID, site: String, options: ScriptDisplayCaptureOptions) {
         Task { @MainActor [weak self] in
             guard let self, self.isStarting(id) else {
                 return
             }
-            self.permissions.choosingSurface(id, origin: site) { [weak self] action in
+            self.permissions.choosingSurface(id, origin: site, offersAudio: options.audio) {
+                [weak self] action in
                 switch action {
                 case .cancel: self?.cancel(id)
                 case .retry: self?.retry(id)
@@ -107,6 +124,11 @@ final class BrowserDisplayCapture: @unchecked Sendable {
             }
             let started = self.picker.begin(
                 id: id,
+                // Sound goes along only when the page asked and the user turned it on in the window.
+                audio: { [permissions] in
+                    options.audio && permissions.surfaceSharesAudio(id)
+                        ? DisplayAudio(excludesBrowser: options.excludesOwnAudio) : nil
+                },
                 completion: { [weak self] result in
                     self?.complete(id: id, result: result)
                 }
@@ -157,12 +179,12 @@ final class BrowserDisplayCapture: @unchecked Sendable {
 
     /// The user asked to try again after macOS refused. The choice is made afresh in the picker.
     private func retry(_ id: UUID) {
-        let site = lock.withLock { () -> String? in
+        let waiting = lock.withLock { () -> Request? in
             guard let request, request.id == id, request.stage == .withheld else { return nil }
             self.request?.stage = .starting
-            return request.site
+            return request
         }
-        if let site { present(id, site: site) }
+        if let waiting { present(id, site: waiting.site, options: waiting.options) }
     }
 
     private func isStarting(_ id: UUID) -> Bool {
@@ -287,6 +309,7 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
 
     private struct Request {
         let id: UUID
+        let audio: @MainActor @Sendable () -> DisplayAudio?
         let completion: BrowserDisplayCapture.Completion
     }
 
@@ -322,9 +345,13 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
     /// Opens the picker for a request. A picker left open by an earlier request answers this one:
     /// the user asked to share again, and the window names the page that gets the choice.
     @MainActor
-    func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool {
+    func begin(
+        id: UUID,
+        audio: @escaping @MainActor @Sendable () -> DisplayAudio?,
+        completion: @escaping BrowserDisplayCapture.Completion
+    ) -> Bool {
         guard request == nil else { return false }
-        request = Request(id: id, completion: completion)
+        request = Request(id: id, audio: audio, completion: completion)
         setLeftOpen(false)
         picker.open(reportingTo: self, changing: nil)
         return true
@@ -412,7 +439,7 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
             return
         }
         self.request = nil
-        let source = BrowserDisplayCaptureSource(filter: filter)
+        let source = BrowserDisplayCaptureSource(filter: filter, audio: request.audio())
         live.append(Live(source: source))
         _ = source.addEndHandler { [weak self] in
             Task { @MainActor in self?.sourceEnded() }
@@ -421,7 +448,7 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
         source.start { result in
             request.completion(
                 result.map {
-                    ScriptDisplayCaptureResult(label: "Screen", source: source)
+                    ScriptDisplayCaptureResult(label: "Screen", source: source, audio: source.sound)
                 }
             )
         }
@@ -459,6 +486,8 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
 final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, SharedSurfaceSource,
     @unchecked Sendable
 {
+    /// The computer's sound, when it goes along. It ends with the stream.
+    let sound: BrowserDisplayAudioSource?
     private var currentSurface: SharedSurface
     private var surfaceHandler: (@Sendable () -> Void)?
     var surface: SharedSurface { lock.withLock { currentSurface } }
@@ -466,25 +495,34 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, Sh
     var pickerStream: SCStream { stream }
     private let lock = NSLock()
     private let outputQueue = DispatchQueue(label: "Browser.DisplayCapture.Output")
+    private let audioQueue = DispatchQueue(label: "Browser.DisplayCapture.Audio")
     private var stream: SCStream!
     private var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
     private var endedHandlers: [UUID: @Sendable () -> Void] = [:]
     private var stopped = false
     private var currentSettings: ScriptVideoSettings?
 
-    init(filter: SCContentFilter) {
-        currentSurface = Self.surface(of: filter)
+    init(filter: SCContentFilter, audio: DisplayAudio? = nil) {
+        sound = audio.map { _ in BrowserDisplayAudioSource() }
+        var surface = Self.surface(of: filter)
+        surface.sound = audio != nil
+        currentSurface = surface
         super.init()
-        stream = SCStream(filter: filter, configuration: Self.configuration(), delegate: self)
+        stream = SCStream(filter: filter, configuration: Self.configuration(audio: audio), delegate: self)
     }
 
-    /// The web API result is video-only until system-audio capture has its own
-    /// consent and MediaStream wiring. BGRA is consumed directly by the RTC
-    /// video pipeline without an additional pixel-format conversion.
-    static func configuration() -> SCStreamConfiguration {
+    /// Sound is captured only when the page asked for it and the user turned it on for this
+    /// request. BGRA is consumed directly by the RTC video pipeline without an additional
+    /// pixel-format conversion.
+    static func configuration(audio: DisplayAudio? = nil) -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
-        configuration.capturesAudio = false
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.capturesAudio = audio != nil
+        if let audio {
+            configuration.excludesCurrentProcessAudio = audio.excludesBrowser
+            configuration.sampleRate = Int(BrowserDisplayAudioSource.settings.sampleRate)
+            configuration.channelCount = BrowserDisplayAudioSource.settings.channelCount
+        }
         return configuration
     }
 
@@ -529,7 +567,8 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, Sh
     func show(_ filter: SCContentFilter) {
         stream.updateContentFilter(filter) { [weak self] error in
             guard let self, error == nil else { return }
-            let surface = Self.surface(of: filter)
+            var surface = Self.surface(of: filter)
+            surface.sound = self.sound != nil
             let handler = self.lock.withLock { () -> (@Sendable () -> Void)? in
                 self.currentSurface = surface
                 return self.surfaceHandler
@@ -579,6 +618,9 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, Sh
     ) {
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: outputQueue)
+            if sound != nil {
+                try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+            }
         } catch {
             completion(.failure(ScriptDisplayCaptureError.unavailable))
             return
@@ -605,6 +647,7 @@ final class BrowserDisplayCaptureSource: NSObject, ScriptMediaRawFrameSource, Sh
     }
 
     private func end() -> [@Sendable () -> Void]? {
+        sound?.end()
         let result = lock.withLock { () -> (Bool, [@Sendable () -> Void]) in
             guard !stopped else { return (false, []) }
             stopped = true
@@ -653,8 +696,11 @@ extension BrowserDisplayCaptureSource: SCStreamOutput {
         of type: SCStreamOutputType
     ) {
         _ = stream
-        guard type == .screen else { return }
-        receive(sampleBuffer)
+        switch type {
+        case .screen: receive(sampleBuffer)
+        case .audio: sound?.receive(sampleBuffer)
+        default: break
+        }
     }
 }
 
@@ -663,5 +709,109 @@ extension BrowserDisplayCaptureSource: SCStreamDelegate {
         _ = stream
         _ = error
         finish()
+    }
+}
+
+/// The sound the computer plays while a window or screen is shared, as raw frames for the RTC audio
+/// pipeline. Stopping it stops this track alone: the picture goes on. It ends when the share ends.
+final class BrowserDisplayAudioSource: ScriptMediaRawFrameSource, @unchecked Sendable {
+    /// One channel of 16-bit samples, the form the RTC audio pipeline takes from a microphone.
+    static let settings = ScriptAudioSettings(sampleRate: 48_000, sampleSize: 16, channelCount: 1)
+
+    private let lock = NSLock()
+    private var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
+    private var endHandlers: [UUID: @Sendable () -> Void] = [:]
+    private var ended = false
+
+    var audioSettings: ScriptAudioSettings? { Self.settings }
+
+    func addRawFrameHandler(_ handler: @escaping (RTCTrackRawFrame) -> Void) -> UUID {
+        let identifier = UUID()
+        lock.withLock { if !ended { handlers[identifier] = handler } }
+        return identifier
+    }
+
+    func removeRawFrameHandler(_ identifier: UUID) {
+        _ = lock.withLock { handlers.removeValue(forKey: identifier) }
+    }
+
+    func addEndHandler(_ handler: @escaping @Sendable () -> Void) -> UUID? {
+        let identifier = UUID()
+        let installed = lock.withLock { () -> Bool in
+            guard !ended else { return false }
+            endHandlers[identifier] = handler
+            return true
+        }
+        if !installed { handler() }
+        return installed ? identifier : nil
+    }
+
+    func removeEndHandler(_ token: UUID) {
+        _ = lock.withLock { endHandlers.removeValue(forKey: token) }
+    }
+
+    func stop() { end() }
+
+    func end() {
+        let waiting = lock.withLock { () -> [@Sendable () -> Void] in
+            guard !ended else { return [] }
+            ended = true
+            handlers.removeAll()
+            defer { endHandlers.removeAll() }
+            return Array(endHandlers.values)
+        }
+        for handler in waiting { handler() }
+    }
+
+    /// Turns one buffer from ScreenCaptureKit into a frame and hands it to the listeners.
+    func receive(_ sampleBuffer: CMSampleBuffer) {
+        let listeners = lock.withLock { Array(handlers.values) }
+        guard !listeners.isEmpty, let samples = Self.monoSamples(from: sampleBuffer),
+            let frame = try? RTCPCMFrame(
+                samples: samples,
+                sampleRate: Int(Self.settings.sampleRate),
+                channelCount: Self.settings.channelCount
+            )
+        else { return }
+        let time = CMTimeConvertScale(
+            CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+            timescale: CMTimeScale(frame.sampleRate),
+            method: .default
+        )
+        let raw = RTCTrackRawFrame.audio(frame, timestamp: UInt32(truncatingIfNeeded: time.value))
+        for listener in listeners { listener(raw) }
+    }
+
+    /// The buffer's samples as one channel of 16-bit values. ScreenCaptureKit delivers 32-bit floats,
+    /// one buffer per channel or all channels in turn; the channels are averaged.
+    static func monoSamples(from sampleBuffer: CMSampleBuffer) -> [Int16]? {
+        guard let description = CMSampleBufferGetFormatDescription(sampleBuffer),
+            let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+            format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+            format.mBitsPerChannel == 32, format.mChannelsPerFrame > 0
+        else { return nil }
+        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
+        let channels = Int(format.mChannelsPerFrame)
+        guard frames > 0 else { return [] }
+        var mixed = [Float](repeating: 0, count: frames)
+        let read: ()? = try? sampleBuffer.withAudioBufferList { list, _ in
+            let planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+            for (index, buffer) in list.enumerated() {
+                guard let data = buffer.mData else { continue }
+                let values = data.assumingMemoryBound(to: Float.self)
+                let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+                if planar {
+                    guard index < channels else { continue }
+                    for frame in 0..<min(frames, count) { mixed[frame] += values[frame] }
+                } else {
+                    for frame in 0..<min(frames, count / channels) {
+                        for channel in 0..<channels { mixed[frame] += values[frame * channels + channel] }
+                    }
+                }
+            }
+        }
+        guard read != nil else { return nil }
+        let scale = Float(Int16.max) / Float(channels)
+        return mixed.map { Int16(max(-32768, min(32767, ($0 * scale).rounded()))) }
     }
 }
