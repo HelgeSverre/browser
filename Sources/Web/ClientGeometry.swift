@@ -547,15 +547,18 @@ final class ClientGeometry {
         return !current.requiresPaintRebuild
     }
 
-    /// Returns a clean provisional script measurement for presentation when it
-    /// matches `target` and requires no rebuild. Resolves an isolated style
-    /// candidate in place if possible.
+    /// A script measurement can also be the last presented tree if a forced
+    /// read applied a pending mutation in place. Invalidation clears layout
+    /// until that update has succeeded.
     func reusableMeasurement(for target: LayoutViewport) -> LayoutEngine? {
-        guard layout == nil, let viewport,
+        guard let viewport,
             viewport.size == target.size,
             viewport.scale == target.scale,
             viewport.scrollbarStyle == target.scrollbarStyle
         else { return nil }
+        if let layout {
+            return awaitsPresentation && !layout.requiresPaintRebuild ? layout : nil
+        }
         if let measurement, textChange == nil, !measurement.requiresPaintRebuild {
             return measurement
         }

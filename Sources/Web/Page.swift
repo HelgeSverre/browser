@@ -194,7 +194,11 @@ public final class Page {
             revision: UInt64, preferences: MediaPreferences,
             registered: [String: PropertyRegistration], sheet: StyleSheet
         )?
-    private var measurementSnapshot: (layoutID: ObjectIdentifier, key: MeasurementSnapshotKey)?
+    private struct MeasurementSnapshot {
+        weak var layout: LayoutEngine?
+        var key: MeasurementSnapshotKey
+    }
+    private var measurementSnapshot: MeasurementSnapshot?
     private var fontRevision: UInt64 = 0
     private var imageRevision: UInt64 = 0
     package private(set) var authorSheetParseCount = 0
@@ -983,16 +987,20 @@ public final class Page {
     }
 
     private func reusableMeasurement(for viewport: LayoutViewport) -> LayoutEngine? {
-        guard inlineFrames.isEmpty,
-            scripts?.loadedCanvases == nil,
-            scripts?.mediaPresentation.isEmpty != false,
+        guard scripts?.mediaPresentation.isEmpty != false,
             scripts?.video.isEmpty != false,
             !interaction.hasPendingChanges,
             scripts?.documentFontFaces == nil,
-            let recorded = measurementSnapshot,
-            let reused = clientGeometry?.reusableMeasurement(for: viewport),
-            recorded.layoutID == ObjectIdentifier(reused),
-            recorded.key == currentMeasurementSnapshotKey(for: viewport)
+            let recorded = measurementSnapshot, let measured = recorded.layout,
+            recorded.key == currentMeasurementSnapshotKey(for: viewport),
+            let reused = clientGeometry?.reusableMeasurement(for: viewport), reused === measured
+        else { return nil }
+        // A detached canvas can initialize the bindings without contributing a
+        // bitmap. Only embedded documents with a viewport can draw child content.
+        guard
+            scripts?.loadedCanvases == nil
+                || !document.flatTreeDescendants.contains(where: { $0.tag == "canvas" }),
+            inlineFrames.isEmpty || reused.embeddedViewports().values.allSatisfy({ $0.size == .zero })
         else { return nil }
         if timeline.nextDeadline != nil || scripts?.animatedStylesChanged == true {
             _ = reused.refreshAnimatedStyles()
@@ -1075,9 +1083,9 @@ public final class Page {
                 scale: viewport.scale,
                 scrollbarStyle: viewport.scrollbarStyle
             )
-            self.measurementSnapshot = (
-                ObjectIdentifier(engine),
-                self.currentMeasurementSnapshotKey(for: viewport)
+            self.measurementSnapshot = MeasurementSnapshot(
+                layout: engine,
+                key: self.currentMeasurementSnapshotKey(for: viewport)
             )
             return engine
         }
