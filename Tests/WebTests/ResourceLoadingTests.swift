@@ -2039,6 +2039,35 @@ struct ResourceLoadingTests {
         )
     }
 
+    @Test("Ready tasks share CSS image discovery until the last style change")
+    func cssImagesUseFinalStyleOfReadyTasks() async throws {
+        DynamicCSSImageProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DynamicCSSImageProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>.pending { background: url(/pending.svg) }</style>
+                <div id="box"></div>
+                <script>
+                  const box = document.getElementById('box');
+                  setTimeout(() => { box.className = 'pending'; }, 0);
+                  setTimeout(() => {
+                    box.className = '';
+                    box.style.backgroundImage = 'url(/ready.svg)';
+                  }, 0);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let instant = ContinuousClock.now
+        try await page.prepare(session: session, now: { instant })
+        try await drainImports(on: page, session: session)
+        #expect(DynamicCSSImageProtocol.paths == ["/ready.svg"])
+        #expect(page.images["/ready.svg"] != nil)
+    }
+
     @Test("Dynamically matched CSS background and mask images fetch and paint")
     func dynamicCSSImagesFetchAndPaint() async throws {
         DynamicCSSImageProtocol.reset()

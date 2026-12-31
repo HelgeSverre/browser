@@ -8,7 +8,7 @@ final class ScriptAnimationFrames {
         let callback: JSCallback
     }
 
-    private static let interval = Duration.seconds(1.0 / 60)
+    static let interval = Duration.seconds(1.0 / 60)
     private let clock: PerformanceClock
     private let supported: () -> Bool
     private var lastHandle: UInt32 = 0
