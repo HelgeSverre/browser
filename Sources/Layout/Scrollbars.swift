@@ -116,8 +116,8 @@ enum Scrollbar {
         let thickness = reservedThickness(for: width)
         guard thickness > 0 else { return Edges() }
 
-        let verticalThickness = customSize?.width ?? thickness
-        let horizontalThickness = customSize?.height ?? thickness
+        let verticalThickness = customSize.map { Double($0.width) } ?? thickness
+        let horizontalThickness = customSize.map { Double($0.height) } ?? thickness
         let reservesSpace = style == .classic || customSize != nil
         let mode = WritingMode(writingMode)
         let verticalMode = mode.isVertical
