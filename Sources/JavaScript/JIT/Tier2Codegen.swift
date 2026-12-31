@@ -435,6 +435,7 @@
             // Scan every block with `loopDepth > 0` for permanently disqualifying feedback/opcodes.
             var blockBlocked = [Bool](repeating: false, count: numBlocks)
             var blockOwnBlocked = [Int](repeating: 0, count: numBlocks)
+            var blockHasUnobservedPlainCall = [Bool](repeating: false, count: numBlocks)
             var blockHasTypedArray = [Bool](repeating: false, count: numBlocks)
 
             for b in 0..<numBlocks where blockLoopDepth[b] > 0 {
@@ -491,6 +492,13 @@
                         {
                             blockBlocked[b] = true
                             ownBlocked += 1
+                        } else if !isMethod,
+                            feedback.monomorphicCallee(at: w) == nil,
+                            feedback.monomorphicNativeDirect(at: w) == nil,
+                            !feedback.isForwardingApply(at: w),
+                            feedback.monomorphicBoundCallee(at: w) == nil
+                        {
+                            blockHasUnobservedPlainCall[b] = true
                         }
                     case .callNamed:
                         if feedback.profileSamples > 0,
@@ -518,12 +526,17 @@
             var maxPotentiallyCleanDepth = 0
             var hasTypedArrayLoop = false
             var ownBlockedByDepth: [Int: Int] = [:]
+            var maxTempCleanDepth = 0
+            var maxTempDirtyCallDepth = 0
+            var hasTempCleanTypedArrayLoop = false
             for (hdr, body) in loopBodiesByHeader {
                 let depth = blockLoopDepth[hdr]
                 var isBlocked = false
+                var hasUnobservedCall = false
                 var hasTyped = false
                 for b in body {
                     if blockBlocked[b] { isBlocked = true }
+                    if blockHasUnobservedPlainCall[b] { hasUnobservedCall = true }
                     if blockHasTypedArray[b] { hasTyped = true }
                     if blockLoopDepth[b] == depth {
                         ownBlockedByDepth[depth, default: 0] += blockOwnBlocked[b]
@@ -532,6 +545,12 @@
                 if !isBlocked {
                     maxPotentiallyCleanDepth = max(maxPotentiallyCleanDepth, depth)
                     if hasTyped { hasTypedArrayLoop = true }
+                    if !hasUnobservedCall {
+                        maxTempCleanDepth = max(maxTempCleanDepth, depth)
+                        if hasTyped { hasTempCleanTypedArrayLoop = true }
+                    } else {
+                        maxTempDirtyCallDepth = max(maxTempDirtyCallDepth, depth)
+                    }
                 }
             }
             guard maxPotentiallyCleanDepth > 0 else { return .rejectPermanent }
@@ -540,6 +559,16 @@
                 outerBlocked += c
             }
             if outerBlocked > 4 && !hasTypedArrayLoop { return .rejectPermanent }
+            // An unobserved plain `.call` inside a loop always lowers to `.callGeneric`, which
+            // `isPotentiallyEligibleAfterSpecialize` rejects when its loop depth >= max clean
+            // depth (unless a clean TypedArray loop exists at the same depth). Bail out in O(N)
+            // before IR construction and wait for another profiling burst.
+            if maxTempCleanDepth == 0
+                || maxTempDirtyCallDepth > maxTempCleanDepth
+                || (maxTempDirtyCallDepth == maxTempCleanDepth && !hasTempCleanTypedArrayLoop)
+            {
+                return .rejectTemporary
+            }
             return .eligible
         }
 
@@ -1337,7 +1366,7 @@
                         .cmpI32, .addF64, .subF64, .mulF64, .divF64, .remF64, .negF64, .cmpF64,
                         .mathUnaryF64, .mathBinaryF64, .mathClz32, .mathImul,
                         .loadOwnSlot, .loadOwnSlotBorrowed, .loadProtoSlot, .loadProtoSlotBorrowed,
-                        .loadPolySlot, .checkShape, .loadSuperBase,
+                        .loadPolySlot, .checkShape, .loadSuperBase, .loadGlobalObject,
                         .loadDenseElem, .loadDenseElemBorrowed, .storeDenseElem, .arrayPush1, .arrayPop,
                         .loadCharCode, .loadCharCodeFast, .charFromCode, .loadEnvVar, .storeEnvVar,
                         .switchI32,
@@ -2947,7 +2976,7 @@
                         .constUndefined, .constTagged, .param,
                         .loadArrayLength, .loadArrayStorage, .loadOwnSlot, .loadOwnSlotBorrowed,
                         .loadProtoSlot, .loadProtoSlotBorrowed, .loadDenseElemBorrowed,
-                        .loadPolySlot, .checkShape, .loadSuperBase,
+                        .loadPolySlot, .checkShape, .loadSuperBase, .loadGlobalObject,
                         .loadBoundTarget, .loadBoundThis, .loadBoundArg,
                         .loadTemplateObject, .loadTemplateRaw,
                         .loadCtorPrototype, .protoInstanceOf, .mathMinMaxArray,
@@ -5231,6 +5260,45 @@
                     asm.blr(.x9)
                     emitRestoreCallerGPRs()
                     asm.cbz(.x0, deopt, width: .w32)
+
+                case .loadGlobalObject(let varCode, let varOffset, let globalSlot, let deoptID):
+                    let dst = inst.result!
+                    let miss = deoptLabel(for: deoptID)
+                    let env = jitOffsets.environmentCache
+                    let scope = jitOffsets.scope
+                    let state = jitOffsets.executionState
+                    let obj = jitOffsets.object
+                    let cachePtr = UnsafeRawPointer(varCode.variables.start) + varOffset
+                    let globalOnly = varCode !== fn.rootCode
+                    asm.movImmediate(.x0, cachePtr)
+                    asm.ldrb(.x1, base: .x0, offset: env.isGlobal)
+                    asm.cbz(.x1, miss, width: .w32)
+                    asm.ldr(.x1, base: .x0, offset: env.generalLayout)
+                    asm.cbz(.x1, miss)
+                    asm.ldr(.x2, base: .x0, offset: env.generalEpoch)
+                    asm.ldr(.x3, base: Self.rState, offset: state.bindingEpoch)
+                    asm.cmp(.x2, .x3)
+                    asm.b(.ne, miss)
+                    if !globalOnly {
+                        asm.ldr(.x2, base: Self.rFrame, offset: jitOffsets.frame.scope)
+                        asm.ldr(.x3, base: .x2, offset: scope.layoutID)
+                        asm.cmp(.x1, .x3)
+                        asm.b(.ne, miss)
+                    }
+                    asm.ldr(.x2, base: Self.rState, offset: state.globalObject)
+                    asm.ldr(.x3, base: .x2, offset: obj.shapeID, width: .w32)
+                    asm.ldr(.x5, base: .x0, offset: env.globalWritePlaceShape, width: .w32)
+                    asm.cmp(.x3, .x5, width: .w32)
+                    asm.b(.ne, miss)
+                    asm.ldr(.x5, base: .x0, offset: env.globalWritePlaceSlot, width: .w32)
+                    if globalSlot <= 4095 {
+                        asm.cmp(.x5, imm12: UInt32(globalSlot), width: .w32)
+                    } else {
+                        asm.movImmediate(.x3, Int64(globalSlot))
+                        asm.cmp(.x5, .x3, width: .w32)
+                    }
+                    asm.b(.ne, miss)
+                    storeGPR(.x2, to: dst, width: .x64)
 
                 case .loadBoundTarget(let callee):
                     let dst = inst.result!
