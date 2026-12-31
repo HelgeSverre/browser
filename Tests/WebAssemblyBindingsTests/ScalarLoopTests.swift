@@ -69,4 +69,45 @@ struct ScalarLoopTests {
         }
         #expect(try memory.read(at: 128, count: 4) == [0, 0, 64, 195])
     }
+
+    @Test(
+        "Repeated signed loads observe local writes and trap after earlier stores",
+        arguments: [JSJITMode.off, .force]
+    )
+    func repeatedLoads(_ mode: JSJITMode) throws {
+        // One iteration stores signed bytes from src+1 and src+5, assigns
+        // src = next, then stores the byte at the new src+1.
+        let bytes: [UInt8] = [
+            0, 97, 115, 109, 1, 0, 0, 0,
+            1, 6, 1, 96, 2, 127, 127, 0,
+            3, 2, 1, 0, 5, 3, 1, 0, 1,
+            7, 9, 2, 1, 109, 2, 0, 1, 102, 0, 0,
+            10, 45, 1, 43, 0, 3, 64,
+            65, 0, 32, 0, 44, 0, 1, 54, 2, 0,
+            65, 4, 32, 0, 44, 0, 5, 54, 2, 0,
+            32, 1, 33, 0, 65, 8, 32, 0, 44, 0, 1, 54, 2, 0,
+            65, 0, 13, 0, 11, 11,
+        ]
+        let context = JSContext(limits: .init(jitMode: mode))
+        let execution = WebAssemblyExecutionContext(
+            limits: .init(),
+            makeCodeAllocator: { context.makeWasmCodeAllocator() },
+            isCancelled: { false }
+        )
+        let module = try WebAssemblyModule(bytes: bytes).validate()
+        let vm = try WebAssemblyInstance(module: module, execution: execution, imports: { _ in nil })
+        guard case .memory(let memory) = vm.export("m") else {
+            Issue.record("Missing memory")
+            return
+        }
+        try memory.write([7, 9, 0, 0, 0xfe], at: 65531)
+        func run(_ src: Int32, _ next: Int32) throws {
+            _ = try vm.call("f", arguments: [.i32(src), .i32(next)])
+        }
+        try run(65530, 65531)
+        #expect(try memory.read(at: 0, count: 12) == [7, 0, 0, 0, 254, 255, 255, 255, 9, 0, 0, 0])
+        #expect(throws: WebAssemblyTrap.memoryOutOfBounds) { try run(65531, 65530) }
+        #expect(try memory.read(at: 0, count: 4) == [9, 0, 0, 0])
+        #expect(throws: WebAssemblyTrap.memoryOutOfBounds) { try run(65530, -1) }
+    }
 }

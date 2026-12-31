@@ -30,13 +30,57 @@ final class ScalarLoopCache {
         private var words: [UInt32] = []
         private var top: UInt32 = 2
 
+        /// Select the most reused byte-load base before its first assignment.
+        /// A single unsigned range check can cover all its constant offsets.
+        private func repeatedBase(_ code: UnsafePointer<CompiledInstruction>, count: Int)
+            -> (slot: UInt32, end: UInt32)?
+        {
+            var changed = Set<UInt32>()
+            var ranges: [UInt32: (uses: Int, end: UInt32)] = [:]
+            var best: (slot: UInt32, uses: Int, end: UInt32)?
+            for i in 0..<(count - 1) {
+                let slot = code[i].a
+                switch CompiledOpcode(rawValue: code[i].opcode) {
+                case .localSet, .localTee: changed.insert(slot)
+                case .localGet:
+                    let load = code[i + 1]
+                    guard load.opcode == CompiledOpcode.i32Load8S.rawValue, load.b < 4095,
+                        !changed.contains(slot)
+                    else { continue }
+                    var range = ranges[slot, default: (0, 0)]
+                    range.uses += 1
+                    range.end = max(range.end, UInt32(load.b) + 1)
+                    ranges[slot] = range
+                    if range.uses > (best?.uses ?? 1) { best = (slot, range.uses, range.end) }
+                default: break
+                }
+            }
+            return best.map { ($0.slot, $0.end) }
+        }
+
         mutating func compile(_ code: UnsafePointer<CompiledInstruction>, count: Int, locals: Int)
             -> [UInt32]?
         {
             guard count > 1, code[count - 1].opcode == CompiledOpcode.branchIf.rawValue,
                 code[count - 1].a == 0
             else { return nil }
+            // Cache the checked host address in x15 until the local changes
+            // or the operand stack claims that register. Bail out before any
+            // side effects on a failed guard so the interpreter traps in order.
+            var cached = repeatedBase(code, count: count)
+            if let (slot, end) = cached {
+                guard slot < 4096, slot < locals else { return nil }
+                words.append(0xf940_000f | (slot << 10))  // ldr x15, [x0, #slot*8]
+                words.append(0x2a0f_03ef)  // mov w15, w15
+                words.append(0x9100_01f1 | (end << 10))  // add x17, x15, #end
+                words.append(0xeb02_023f)  // cmp x17, x2
+                words.append(0x5400_0069)  // b.ls ready
+                words.append(0xd2f0_0000)  // mov x0, #Int.min (retry interpreted)
+                words.append(0xd65f_03c0)  // ret
+                words.append(0x8b0f_002f)  // add x15, x1, x15
+            }
             for index in 0..<(count - 1) {
+                if top == 15 { cached = nil }
                 let instruction = code[index]
                 guard let op = CompiledOpcode(rawValue: instruction.opcode) else { return nil }
                 switch op {
@@ -46,6 +90,7 @@ final class ScalarLoopCache {
                     guard instruction.a < 4096, instruction.a < locals else { return nil }
                     let offset = instruction.a << 10
                     if op == .localSet || op == .localTee {
+                        if instruction.a == cached?.slot { cached = nil }
                         guard top >= 3 else { return nil }
                         words.append(0xf900_0000 | offset | top)  // str xT, [x0, #slot*8]
                         if op == .localSet { top -= 1 }
@@ -68,6 +113,14 @@ final class ScalarLoopCache {
                     guard instruction.aux == 0, instruction.a == 0, instruction.b < 4096,
                         index <= UInt16.max, top >= (store ? 4 : 3)
                     else { return nil }
+                    if op == .i32Load8S, let cached, instruction.b < cached.end,
+                        index > 0, code[index - 1].opcode == CompiledOpcode.localGet.rawValue,
+                        code[index - 1].a == cached.slot
+                    {
+                        // Replace the preceding local.get with ldrsb wT, [x15, #offset].
+                        words[words.count - 1] = 0x39c0_01e0 | (UInt32(instruction.b) << 10) | top
+                        continue
+                    }
                     let address = store ? top - 1 : top
                     // Zero extend the address and check the exclusive end in 64 bits.
                     words.append(0x2a00_03f0 | (address << 16))  // mov w16, wAddress
