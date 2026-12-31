@@ -972,14 +972,17 @@ final class ScriptBridge {
     }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
-        var task = nextNonRenderingDeadline
+        // Sibling frames compete by posting time, independent of traversal order.
+        let other = nextNonRenderingDeadline(now: timers.now(), animationsDeadline: animations.nextDeadline)
+        var task = includingWindowMessages(other)
         if let frame = animationFrames.nextDeadline { task = min(task ?? frame, frame) }
         if let idle = idleCallbacks.nextDeadline { task = min(task ?? idle, idle) }
         return task
     }
 
-    private var nextNonRenderingDeadline: ContinuousClock.Instant? {
-        nextNonRenderingDeadline(now: timers.now(), animationsDeadline: animations.nextDeadline)
+    private func includingWindowMessages(_ deadline: ContinuousClock.Instant?) -> ContinuousClock.Instant? {
+        guard let posted = windowDocument.inbox.nextDeadline else { return deadline }
+        return min(deadline ?? posted, posted)
     }
 
     private func nextNonRenderingDeadline(
@@ -1018,9 +1021,6 @@ final class ScriptBridge {
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = navigatorChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
-        // Sibling frames compete by deadline. Keep the posting time instead of
-        // letting the order in which we visit their inboxes choose the winner.
-        if let ready = windowDocument.inbox.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents
             || workers?.hasEvents == true || loadedCanvases?.hasFrames == true
         {
@@ -1063,7 +1063,12 @@ final class ScriptBridge {
         // in the same opportunity, so another scroll can't postpone those callbacks.
         let now = timers.now()
         let animDeadline = animations.nextDeadline
-        let next = nextNonRenderingDeadline(now: now, animationsDeadline: animDeadline, includingVideo: false)
+        let nonMessage = nextNonRenderingDeadline(
+            now: now,
+            animationsDeadline: animDeadline,
+            includingVideo: false
+        )
+        let next = includingWindowMessages(nonMessage)
         // A stream of posted messages or expired timers must not hold an
         // append, updateend or playback notification behind the entire queue.
         // Alternate task sources while both are ready, preserving the normal
@@ -1083,12 +1088,24 @@ final class ScriptBridge {
                 return
             }
         }
+        // Keep posting times for task delivery, but let overdue rendering
+        // proceed between messages. Scroll events share that opportunity.
+        let beforeRendering: ContinuousClock.Instant?
+        if let frame = animationFrames.nextDeadline, frame < now, next != nonMessage,
+            case .message? = windowDocument.inbox.first?.message
+        {
+            beforeRendering = nonMessage
+        } else {
+            beforeRendering = next
+        }
         let frameFirst =
             animationFrames.nextDeadline.map { frame in
                 frame <= now
-                    && (next.map { frame < $0 || (frame == $0 && frame == resizeObservers.deadline) } ?? true)
+                    && (beforeRendering.map {
+                        frame < $0 || (frame == $0 && frame == resizeObservers.deadline)
+                    } ?? true)
             } ?? false
-        if frameFirst || (scrollDeadline != nil && scrollDeadline == next) {
+        if frameFirst || (scrollDeadline != nil && scrollDeadline == beforeRendering) {
             try revealPageIfNeeded()
             let targets = pendingScrolls
             pendingScrolls.removeAll()
