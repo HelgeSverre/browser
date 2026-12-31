@@ -8,7 +8,13 @@ import Synchronization
 /// The page shares only structured clones and entangled queues with this realm.
 final class AudioWorkletScope: @unchecked Sendable {
     private let lock = NSLock()
-    private let stopped = Atomic(false)
+    // The audio thread polls this from JS and from Wasm backedges. Keep the
+    // flag independent of the realm so polling needs no weak object loads.
+    private final class StopFlag: Sendable {
+        let value = Atomic(false)
+        var isSet: Bool { value.load(ordering: .relaxed) }
+    }
+    private let stop = StopFlag()
     private let context: JSContext
     private let events: EventInterfaces
     private let modules: ModuleMap
@@ -32,13 +38,18 @@ final class AudioWorkletScope: @unchecked Sendable {
         let context = JSContext(limits: .init(), redactThrownValues: true)
         self.context = context
         self.console = console
-        webAssembly = LazyWebAssembly(in: context, allowsCompilation: policy.allowsWebAssemblyCompilation)
+        let interrupted: @Sendable () -> Bool = { [stop] in stop.isSet }
+        context.setInterruptionCheck(interrupted)
+        webAssembly = LazyWebAssembly(
+            in: context,
+            allowsCompilation: policy.allowsWebAssemblyCompilation,
+            interruptionCheck: interrupted
+        )
         modules = ModuleMap(context: context)
         events = EventInterfaces(context: context, clock: PerformanceClock(), isWindow: false)
         try console.install(in: context)
         _ = DOMException.install(in: context)
         _ = events.ports
-        context.setInterruptionCheck { [weak self] in self?.stopped.load(ordering: .relaxed) != false }
         context.globalObject.defineThrowingAccessor("sampleRate", getter: { .number(sampleRate) })
         context.globalObject.defineThrowingAccessor(
             "currentFrame",
@@ -76,7 +87,7 @@ final class AudioWorkletScope: @unchecked Sendable {
     }
 
     func close() {
-        guard !stopped.exchange(true, ordering: .relaxed) else { return }
+        guard !stop.value.exchange(true, ordering: .relaxed) else { return }
         lock.withLock {
             events.ports.close()
             constructors.removeAll()
@@ -102,7 +113,7 @@ final class AudioWorkletScope: @unchecked Sendable {
         while true {
             try Task.checkCancellation()
             let request = try lock.withLock { () throws -> ModuleMap.Request? in
-                guard !stopped.load(ordering: .relaxed) else { throw CancellationError() }
+                guard !stop.isSet else { throw CancellationError() }
                 if let next = try modules.advance(graph, with: reply) { return next }
                 try evaluate(graph.entry)
                 return nil
@@ -154,7 +165,7 @@ final class AudioWorkletScope: @unchecked Sendable {
         failed: @escaping @Sendable () -> Void
     ) throws -> AudioWorkletProcessor {
         try lock.withLock {
-            guard let constructor = constructors[name], !stopped.load(ordering: .relaxed) else {
+            guard let constructor = constructors[name], !stop.isSet else {
                 throw JSHostException("InvalidStateError", "No processor registered for this name")
             }
             constructing = port
@@ -186,7 +197,7 @@ final class AudioWorkletScope: @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
                 lock.withLock {
-                    guard !stopped.load(ordering: .relaxed) else { return }
+                    guard !stop.isSet else { return }
                     do {
                         try deliverMessages()
                     } catch {
@@ -198,7 +209,7 @@ final class AudioWorkletScope: @unchecked Sendable {
     }
 
     private func deliverMessages() throws {
-        while !stopped.load(ordering: .relaxed), try events.ports.deliverNext() {
+        while !stop.isSet, try events.ports.deliverNext() {
             try context.performMicrotaskCheckpoint()
         }
     }
@@ -217,7 +228,7 @@ final class AudioWorkletScope: @unchecked Sendable {
         -> [AudioBus]
     {
         try lock.withLock {
-            guard !stopped.load(ordering: .relaxed),
+            guard !stop.isSet,
                 let instance = processors.object(forKey: effect.identity)
             else { return [] }
             self.frame = frame

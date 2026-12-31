@@ -8,12 +8,17 @@ import WebAssemblyBindings
 final class LazyWebAssembly {
     var host: WebAssemblyHost?
 
-    init(in context: JSContext, allowsCompilation: Bool = true) {
+    init(
+        in context: JSContext,
+        allowsCompilation: Bool = true,
+        interruptionCheck: (() -> Bool)? = nil
+    ) {
         context.defineLazyGlobals(schema: LazyWebAPIs.webAssembly) { [weak context, weak self] _ in
             guard let context, let self, host == nil else { return }
             host = WebAssemblyHost(
                 context: context,
                 allowsCompilation: allowsCompilation,
+                interruptionCheck: interruptionCheck,
                 consumeResponse: ScriptResponse.consumeWebAssembly
             )
         }

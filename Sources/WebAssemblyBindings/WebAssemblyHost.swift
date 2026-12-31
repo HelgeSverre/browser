@@ -70,6 +70,7 @@ package final class WebAssemblyHost {
         context: JSContext,
         fuel: Int? = nil,
         allowsCompilation: Bool = true,
+        interruptionCheck: (() -> Bool)? = nil,
         consumeResponse: @escaping ConsumeResponse
     ) {
         self.context = context
@@ -77,13 +78,16 @@ package final class WebAssemblyHost {
         var bounds = MemoryBuffer.executionLimits(in: context)
         bounds.fuel = fuel
         limits = bounds
+        let interrupted: () -> Bool =
+            interruptionCheck ?? { [weak context] in
+                context?.interruptionRequested != false
+            }
         execution = WebAssemblyExecutionContext(
             limits: bounds,
             propagatesExceptions: true,
             makeCodeAllocator: { [weak context] in context?.makeWasmCodeAllocator() }
         ) {
-            [weak context] in
-            Task.isCancelled || context?.interruptionRequested != false
+            Task.isCancelled || interrupted()
         }
         namespace = context.installHostNamespace("WebAssembly")
         for name in ["CompileError", "LinkError", "RuntimeError"] {
