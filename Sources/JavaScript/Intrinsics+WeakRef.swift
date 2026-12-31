@@ -48,6 +48,7 @@ final class JSFinalizationRegistry {
     private var cells: [Cell?] = []
     private var headIndex = 0
     private var activeCellCount = 0
+    var hasRegistrations: Bool { activeCellCount > 0 }
 
     init(cleanupCallback: JSObject) {
         self.cleanupCallback = cleanupCallback

@@ -3465,6 +3465,41 @@ struct JavaScriptTests {
         #expect(errorCheckpoint.pendingJobs == 0)
         #expect(try context.evaluate("afterThrow.join()").description == "recovered")
 
+        // Removing the last registration must leave the registry reusable. Even when a
+        // checkpoint ends with a queued job, its pending count includes the new cleanup.
+        let turns = JSContext(limits: JSExecutionLimits(maximumJobsPerCheckpoint: 2))
+        var nested: JSJobCheckpoint?
+        turns.setHostFunction("inspectQueue") { _ in
+            nested = try turns.performMicrotaskCheckpoint()
+            return .undefined
+        }
+        try turns.evaluate(
+            """
+            var events = [];
+            var observer = new FinalizationRegistry(value => events.push(value));
+            var token = {};
+            observer.register({}, 'cancelled', token);
+            observer.unregister(token);
+            """
+        )
+        #expect(try turns.performMicrotaskCheckpoint().jobsRun == 0)
+        try turns.evaluate(
+            """
+            var first = { child: {} }, second = { child: {} };
+            observer.register(first, 'first');
+            observer.register(second, 'second');
+            Promise.resolve()
+                .then(() => { first = null; })
+                .then(() => { inspectQueue(); second = null; })
+                .then(() => events.push('job'));
+            """
+        )
+        #expect(try turns.performMicrotaskCheckpoint().pendingJobs == 3)
+        #expect(nested?.pendingJobs == 1)
+        #expect(try turns.performMicrotaskCheckpoint().pendingJobs == 1)
+        #expect(try turns.performMicrotaskCheckpoint().pendingJobs == 0)
+        #expect(try turns.evaluate("events.join()").description == "job,first,second")
+
         // Self-re-registering cleanup callbacks remain bounded by maximumJobsPerCheckpoint.
         let bounded = JSContext(limits: JSExecutionLimits(maximumJobsPerCheckpoint: 3))
         try bounded.evaluate(

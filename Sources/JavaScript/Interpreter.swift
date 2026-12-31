@@ -1326,9 +1326,8 @@ final class JSInterpreter {
             } else {
                 break
             }
-            // A job can register a short-lived finalization target. Let it
-            // die before choosing the next cleanup or counting pending jobs.
-            defer { realm.finishRegistration() }
+            // Ordinary jobs always run before finalization callbacks.
+            defer { realm.finishRegistration(queuedJobsRemain: pendingJobCount > 0) }
             sourceStack?.unwinding = nil
             jobsRun += 1
             do {
