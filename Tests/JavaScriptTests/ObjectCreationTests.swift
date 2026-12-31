@@ -266,6 +266,29 @@ struct ObjectCreationTests {
         #expect(result.description == "1,3,4,0,1,6,8,9,2,6,41,43,44,2,41,2,4,5,2,2")
     }
 
+    @Test("a field initializer can construct an instance of its own class between constant fields")
+    func recursiveFields() throws {
+        let result = try JSContext().evaluate(
+            """
+            let depth = 0;
+            class Node {
+                a = 1; b = 'b';
+                child = depth++ < 2 ? new Node() : null;
+                c = 3; #d = 4;
+                d() { return this.#d; }
+            }
+            const out = [];
+            for (let i = 0; i < 2; i++) {
+                depth = 0;
+                const node = new Node();
+                out.push(Object.keys(node).join(''), node.child.child.c, node.child.child.child, node.child.d());
+            }
+            out.join();
+            """
+        )
+        #expect(result.description == "abchildc,3,,4,abchildc,3,,4")
+    }
+
     @Test(
         "a small object does not keep the room that a larger one of its constructor used",
         arguments: [

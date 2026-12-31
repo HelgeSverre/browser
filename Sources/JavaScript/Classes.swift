@@ -168,21 +168,29 @@ extension JSInterpreter {
     }
 
     private func defineField(_ elements: JSClassElements, at index: Int, on object: JSObject) throws {
+        // Each part is read where it is. The initializer can run script, so no access to the list lasts
+        // across its call.
+        let (initializer, namesFunction) = elements.fields.withUnsafeMutableBufferPointer {
+            let field = $0.baseAddress.unsafelyUnwrapped + index
+            return (field.pointee.initializer, field.pointee.namesFunction)
+        }
         let value: JSValue
-        if let initializer = elements.fields[index].initializer {
+        if let initializer {
             value = try callClassInitializer(initializer, receiver: .object(object))
         } else {
             value = elements.fields[index].constant
         }
-        if !elements.fields[index].namesFunction, object.allowsPrivateElements,
-            object.addField(&elements.fields[index], value, realm)
+        if !namesFunction, object.allowsPrivateElements,
+            elements.fields.withUnsafeMutableBufferPointer({
+                object.addField(&($0.baseAddress.unsafelyUnwrapped + index).pointee, value, realm)
+            })
         {
             return
         }
         try defineFieldValue(
             key: elements.fields[index].key,
             value: value,
-            namesFunction: elements.fields[index].namesFunction,
+            namesFunction: namesFunction,
             on: object
         )
     }
@@ -226,34 +234,38 @@ extension JSInterpreter {
         let fieldCount = elements.fields.count
         guard fieldCount > 0 else { return }
         let allowsPrivate = object.allowsPrivateElements
-        if fieldCount == 1, allowsPrivate {
-            let hasInit = elements.fields[0].initializer != nil
-            if !hasInit, !elements.fields[0].namesFunction {
-                let added = elements.fields.withUnsafeMutableBufferPointer { fields in
-                    object.addConstantField(&fields.baseAddress.unsafelyUnwrapped.pointee, realm)
+        var index = 0
+        while index < fieldCount {
+            if allowsPrivate {
+                // Adding a field that starts with a constant runs no script, so a run of them shares one
+                // access to the list. A field initializer can construct another instance of the class.
+                index = elements.fields.withUnsafeMutableBufferPointer { fields in
+                    // Reads each field where it is, which a copy of the whole field would retain.
+                    let base = fields.baseAddress.unsafelyUnwrapped
+                    var next = index
+                    while next < fieldCount {
+                        let field = base + next
+                        guard field.pointee.initializer == nil, !field.pointee.namesFunction,
+                            object.addConstantField(&field.pointee, realm)
+                        else { break }
+                        next += 1
+                    }
+                    return next
                 }
-                if added { return }
+                guard index < fieldCount else { return }
             }
-        }
-        for index in 0..<fieldCount {
             if elements.fields[index].initializer != nil {
                 try defineField(elements, at: index, on: object)
-                continue
+            } else {
+                let field = elements.fields[index]
+                try defineFieldValue(
+                    key: field.key,
+                    value: field.constant,
+                    namesFunction: field.namesFunction,
+                    on: object
+                )
             }
-            if !elements.fields[index].namesFunction, allowsPrivate {
-                let added = elements.fields.withUnsafeMutableBufferPointer { fields in
-                    let field = fields.baseAddress.unsafelyUnwrapped + index
-                    return object.addConstantField(&field.pointee, realm)
-                }
-                if added { continue }
-            }
-            let field = elements.fields[index]
-            try defineFieldValue(
-                key: field.key,
-                value: field.constant,
-                namesFunction: field.namesFunction,
-                on: object
-            )
+            index += 1
         }
     }
 
