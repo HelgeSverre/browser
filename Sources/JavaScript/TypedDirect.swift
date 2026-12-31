@@ -42,6 +42,13 @@ extension JSTypedElementKind {
 }
 
 extension JSTypedArray {
+    /// Read a numeric element at a checked byte offset from the start of the buffer.
+    @inline(__always)
+    func ownedNumber(at offset: Int) -> Double? {
+        guard !elementKind.isBigInt, let base = buffer.ownedBase else { return nil }
+        return elementKind.number(at: base + offset)
+    }
+
     /// The address of the first element, unless the buffer belongs to a host or is detached.
     @inline(__always)
     var start: UnsafeMutableRawPointer? { buffer.ownedBase.map { $0 + byteOffset } }

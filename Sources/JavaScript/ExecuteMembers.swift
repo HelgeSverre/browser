@@ -155,9 +155,7 @@ extension JSInterpreter {
             guard case .typedArray(let view) = object.builtinSlots, !object.isProxy,
                 let offset = view.offset(of: key.number)
             else { return nil }
-            if !view.elementKind.isBigInt, let base = view.buffer.ownedBase {
-                return .number(view.elementKind.number(at: base + offset))
-            }
+            if let number = view.ownedNumber(at: offset) { return .number(number) }
             return try view.elementKind.read(from: view.buffer, at: offset)
         }
     }
