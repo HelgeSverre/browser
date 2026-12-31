@@ -543,6 +543,9 @@ final class ClientGeometry {
     func refreshImages(_ images: [String: DecodedImage], provider: @escaping LayoutEngine.ImageProvider)
         -> ObjectIdentifier?
     {
+        // An intrinsic size can move the target even if the host released
+        // the paint tree before the image arrived.
+        automationRegions = nil
         guard let layout else { return nil }
         if layout.refreshImages(images, provider: provider) {
             boxes = nil
@@ -559,6 +562,7 @@ final class ClientGeometry {
         _ images: [String: DecodedImage],
         provider: @escaping LayoutEngine.ImageProvider
     ) -> Bool {
+        automationRegions = nil
         guard layout == nil, let current = measurement, textChange == nil, !current.requiresPaintRebuild
         else { return false }
         if current.refreshImages(images, provider: provider) {

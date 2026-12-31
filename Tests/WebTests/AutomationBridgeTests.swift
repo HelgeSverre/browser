@@ -333,6 +333,43 @@ struct AutomationBridgeTests {
         #expect(result.result.value == .string("a,a,a,gap,b,click-b,b,gap,b,b,gap,b,b,body"))
     }
 
+    @Test func pointerTargetFollowsAnImageGainingIntrinsicSize() async throws {
+        let session = BrowserSession()
+        let page = try await makePreparedPage(
+            html: """
+                <style>body { margin:0 } img, a { display:block } a { height:100px }</style>
+                <body><img><a>Link</a><script>
+                  const hits = [];
+                  document.addEventListener('pointermove', e => hits.push(e.target.localName));
+                  document.querySelector('img').src = 'data:image/svg+xml,' + encodeURIComponent(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="70"></svg>');
+                </script>
+                """,
+            session: session
+        )
+        defer { page.close() }
+        func move(_ x: Double) async throws {
+            _ = try await page.automationDispatchPointer(
+                phase: .move,
+                x: x,
+                y: 32,
+                viewport: Self.defaultViewport.size,
+                session: session
+            )
+        }
+        try await move(10)
+        try await move(11)
+        try await move(12)
+        try await drainImports(on: page, session: session)
+        try await move(13)
+        let result = try await page.automationEvaluate(
+            expression: "hits.join(',')",
+            returnByValue: true,
+            session: session
+        )
+        #expect(result.result.value == .string("a,a,a,img"))
+    }
+
     @Test func programmaticFileInputAndSyntheticInputEvents() async throws {
         let session = BrowserSession()
         let html = """

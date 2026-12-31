@@ -1282,12 +1282,13 @@ extension Page {
     // MARK: - Synthetic Input Dispatch
 
     private func pointerRegions(in viewport: LayoutViewport) -> [DocumentHitRegion] {
-        // Child frames and animations can move targets independently of this
+        // Child frames, media and animations can move targets independently of this
         // document's mutations. Present those frames and pending observer work.
         func canReuse(_ geometry: ClientGeometry) -> Bool {
             guard geometry.viewport == viewport, !geometry.awaitsPresentation,
                 !geometry.needsObserverSample, inlineFrames.isEmpty, !interaction.hasPendingChanges,
                 let scripts, let timeline = scripts.timeline,
+                scripts.video.isEmpty, scripts.mediaPresentation.isEmpty,
                 !scripts.animatedStylesChanged, scripts.loadedCanvases?.hasCaptures != true,
                 timeline.nextDeadline == nil, timeline.activeAnimations().isEmpty
             else { return false }
