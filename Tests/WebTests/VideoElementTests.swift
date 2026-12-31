@@ -404,7 +404,7 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
               const v = document.getElementById("v");
               const q1 = v.getVideoPlaybackQuality();
               const win = await v.requestPictureInPicture();
-              const active = document.pictureInPictureElement === v && win instanceof PictureInPictureWindow && win.width === 640 && win.height === 360;
+              const active = document.pictureInPictureElement === v && win instanceof PictureInPictureWindow && win.width === 400 && win.height === 225;
               await document.exitPictureInPicture();
               const exited = document.pictureInPictureElement === null;
               v.disablePictureInPicture = true;
@@ -417,7 +417,7 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
                 active,
                 exited,
                 disabledErr === "InvalidStateError",
-                window.__pipLog.includes("enter:true:640"),
+                window.__pipLog.includes("enter:true:400"),
                 window.__pipLog.includes("leave:true"),
               ].join("|");
             })();

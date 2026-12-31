@@ -274,6 +274,8 @@ private struct LiveInputOutcome: Sendable {
     let action: LivePostInputAction
     let scrollOffset: Double?
     let title: String?
+    /// What a press asked a context menu on, and where in the viewport, for the window to open.
+    var contextMenu: (target: ContextMenuTarget, point: CGPoint)?
 }
 
 // MARK: - BrowserAutomationAdapter
@@ -1195,6 +1197,10 @@ actor BrowserAutomationAdapter: AutomationBackend {
         await MainActor.run {
             if let title = outcome.title { snapshot.tab.syncAutomationTitle(title) }
             snapshot.tab.viewport.refreshAfterAutomationMutation(scrollOffset: outcome.scrollOffset)
+            // A right click from a client opens the menu the user's own would.
+            if let menu = outcome.contextMenu {
+                snapshot.tab.viewport.openContextMenu(for: menu.target, atPagePoint: menu.point)
+            }
         }
         switch outcome.action {
         case .none:
@@ -2952,7 +2958,11 @@ extension Content {
                 session: session
             )
             invalidateLayout()
-            return postInputOutcome(for: update, page: targetPage, viewport: size)
+            var outcome = postInputOutcome(for: update, page: targetPage, viewport: size)
+            if let target = update?.contextMenu {
+                outcome.contextMenu = (target, CGPoint(x: event.x, y: event.y))
+            }
+            return outcome
         }
     }
 

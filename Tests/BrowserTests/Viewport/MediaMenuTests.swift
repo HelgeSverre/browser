@@ -248,8 +248,8 @@ extension ViewportTests {
         final class Picture: PictureInPicturePresenting {
             var shown: [CGSize] = []
             var isClosed = false
-            let userClosed: @MainActor () -> Void
-            init(_ userClosed: @escaping @MainActor () -> Void) { self.userClosed = userClosed }
+            let actions: PictureInPictureActions
+            init(_ actions: PictureInPictureActions) { self.actions = actions }
             func show(_ source: PictureInPictureSource) { shown.append(source.naturalSize) }
             func close() { isClosed = true }
         }
@@ -259,8 +259,8 @@ extension ViewportTests {
         await load("/media-menu", in: tab)
         let viewport = tab.viewport
         var pictures: [Picture] = []
-        viewport.makePictureInPicture = { userClosed in
-            pictures.append(Picture(userClosed))
+        viewport.makePictureInPicture = { actions in
+            pictures.append(Picture(actions))
             return pictures[pictures.count - 1]
         }
         final class Identity {}
@@ -289,11 +289,76 @@ extension ViewportTests {
 
         // The user closes the picture: nothing shows, and a later report opens a new one.
         viewport.apply(.entered(source(first, in: document)))
-        pictures[2].userClosed()
+        pictures[2].actions.closed()
         #expect(pictures[2].isClosed && viewport.pictureInPicture == nil)
         // A new document takes the place of the one that owned the picture.
         viewport.apply(.entered(source(first, in: document)))
         await load("/start", in: tab)
         #expect(pictures.count == 4 && pictures[3].isClosed && viewport.pictureInPicture == nil)
+    }
+
+    @Test func thePictureHasControlsOfItsOwnThatShowUnderThePointer() throws {
+        let view = PictureInPictureView()
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 225)
+        view.layoutSubtreeIfNeeded()
+        var toggles = 0
+        var closes = 0
+        view.onTogglePlayback = { toggles += 1 }
+        view.onClose = { closes += 1 }
+        func pointer(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(
+                NSEvent.enterExitEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 0,
+                    trackingNumber: 0,
+                    userData: nil
+                )
+            )
+        }
+
+        // Hidden until the pointer is over the picture, and again after it leaves.
+        #expect(!view.showsControls)
+        view.mouseEntered(with: try pointer(.mouseEntered))
+        #expect(view.showsControls)
+        view.mouseExited(with: try pointer(.mouseExited))
+        #expect(!view.showsControls)
+
+        // The middle button plays or pauses and says which; it sits in the middle.
+        #expect(view.playback.accessibilityLabel() == "Play")
+        #expect(view.playback.frame.midX == 200 && abs(view.playback.frame.midY - 112.5) <= 0.5)
+        view.show(nil, playing: true)
+        #expect(view.playback.accessibilityLabel() == "Pause")
+        #expect(view.playback.accessibilityPerformPress() && toggles == 1)
+        // The way back is in the top leading corner.
+        #expect(view.back.accessibilityLabel() == "Back to page")
+        #expect(view.controls.isFlipped && view.back.frame.origin == CGPoint(x: 8, y: 8))
+        #expect(view.back.accessibilityPerformPress() && closes == 1)
+
+        // Space plays or pauses; another key does not.
+        func key(_ characters: String, _ code: UInt16) throws -> NSEvent {
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: characters,
+                    charactersIgnoringModifiers: characters,
+                    isARepeat: false,
+                    keyCode: code
+                )
+            )
+        }
+        view.keyDown(with: try key(" ", 49))
+        #expect(toggles == 2)
+        view.keyDown(with: try key("x", 7))
+        #expect(toggles == 2 && closes == 1)
     }
 }

@@ -343,7 +343,7 @@ final class DocumentInteraction {
             // The element is found again by identity, so a command for one that has left the
             // document does nothing. Choosing a menu item is trusted user input.
             guard let target = element(id) else { break }
-            notifyActivation?(action)
+            if command.isUserChoice { notifyActivation?(action) }
             result.mediaFrame = try mediaCommand?(target, command)
         case .edit(let command, let id):
             guard let field = focus.focused, ObjectIdentifier(field) == id else { break }
@@ -1270,7 +1270,8 @@ extension DocumentInput.Action {
         case .key(let key, down: true): key.key != "Escape"
         // DocumentInput currently delivers mouse pointers only.
         case .pointer(.down, _, _, _): true
-        case .fullscreenVideo, .media: true
+        case .fullscreenVideo: true
+        case .media(let command, _): command.isUserChoice
         default: false
         }
     }

@@ -71,7 +71,9 @@ package struct ContextMenuTarget: Sendable, Equatable {
         }
     }
 
-    /// The element the commands are for.
+    /// The document the element is in, which can be one in a frame, and the element the commands
+    /// are for.
+    package let documentID: ObjectIdentifier
     package let nodeID: ObjectIdentifier
     package let kind: Kind
 }
@@ -87,8 +89,16 @@ package enum MediaCommand: Sendable, Equatable {
     /// Requests or exits picture in picture, as `requestPictureInPicture()` and
     /// `exitPictureInPicture()` do.
     case setPictureInPicture(Bool)
+    /// The window that shows the picture-in-picture video has this content size in CSS pixels.
+    case resizePictureInPicture(width: Double, height: Double)
     /// Answers with the picture the video shows, as a PNG of its natural size.
     case captureFrame
+
+    /// The user chose the command, which counts as user activation. A report from the host's
+    /// window does not.
+    var isUserChoice: Bool {
+        if case .resizePictureInPicture = self { false } else { true }
+    }
 }
 
 /// The document's picture-in-picture element changed, by script or by a host command. The host
@@ -104,6 +114,8 @@ package struct PictureInPictureSource: Sendable {
     package let documentID: ObjectIdentifier
     package let nodeID: ObjectIdentifier
     package let naturalSize: CGSize
+    /// The content size the document's `PictureInPictureWindow` has, for the window to open at.
+    package let windowSize: CGSize
     /// The decoded picture to show now. It is the source the page paints from, so sampling it
     /// leaves playback alone.
     package let frames: VideoFrameProvider
@@ -112,29 +124,68 @@ package struct PictureInPictureSource: Sendable {
         documentID: ObjectIdentifier,
         nodeID: ObjectIdentifier,
         naturalSize: CGSize,
+        windowSize: CGSize? = nil,
         frames: @escaping VideoFrameProvider
     ) {
         self.documentID = documentID
         self.nodeID = nodeID
         self.naturalSize = naturalSize
+        self.windowSize = windowSize ?? Self.initialWindowSize(for: naturalSize)
         self.frames = frames
+    }
+}
+
+extension PictureInPictureSource {
+    /// The widest a picture opens at.
+    package static let initialWidth: CGFloat = 400
+
+    /// The content size a picture-in-picture window opens at: the shape of the video, no wider
+    /// than `initialWidth` and no larger than the video.
+    package static func initialWindowSize(for naturalSize: CGSize) -> CGSize {
+        guard naturalSize.width > 0, naturalSize.height > 0 else { return CGSize(width: 300, height: 150) }
+        let width = min(initialWidth, naturalSize.width)
+        return CGSize(width: width, height: (width * naturalSize.height / naturalSize.width).rounded())
     }
 }
 
 extension Node {
     fileprivate var isMediaElement: Bool { namespace == .html && (tag == "video" || tag == "audio") }
+
+    /// Whether the element shows something of its own at a point inside it: it is a link or in
+    /// one, an image or another replaced element, a form control, or it holds text. An element
+    /// without any of these over a video is part of a player, such as a click shield or a shade.
+    fileprivate var hasContentOfItsOwn: Bool {
+        if namespace == .svg { return true }
+        let content: Set<String> = [
+            "img", "picture", "canvas", "svg", "iframe", "object", "embed", "input", "button", "select",
+            "textarea", "meter", "progress",
+        ]
+        if namespace == .html, content.contains(tag) { return true }
+        if flatTreeElementAncestors.contains(where: { $0.tag == "a" && $0["href"] != nil }) { return true }
+        return children.contains { $0.isText && $0.data.contains { !$0.isWhitespace } }
+    }
 }
 
 extension ScriptBridge {
     /// Describes the media element a `contextmenu` event is for: the nearest one at or around its
-    /// target, or else the topmost one painted under the pointer, which is the video below a
-    /// page's own controls. `stack` gives the elements under the pointer from the top down.
+    /// target, or else the one painted under the pointer below a page's own player parts.
+    /// `stack` gives the elements under the pointer from the top down. A video that is only a
+    /// backdrop is no target: content of its own above it at the pointer keeps the menu its own.
     func contextMenuTarget(for target: Node, under stack: () -> [Node] = { [] }) -> ContextMenuTarget? {
-        guard
-            let node = target.flatTreeElementAncestors.first(where: \.isMediaElement)
-                ?? stack().first(where: \.isMediaElement)
+        func covered() -> Node? {
+            for node in stack() {
+                if node.isMediaElement { return node }
+                if node.hasContentOfItsOwn { return nil }
+            }
+            return nil
+        }
+        guard let node = target.flatTreeElementAncestors.first(where: \.isMediaElement) ?? covered()
         else { return nil }
-        return ContextMenuTarget(nodeID: ObjectIdentifier(node), kind: .media(mediaTarget(for: node)))
+        return ContextMenuTarget(
+            documentID: ObjectIdentifier(document),
+            nodeID: ObjectIdentifier(node),
+            kind: .media(mediaTarget(for: node))
+        )
     }
 
     /// The element state with a timeline: every video, and an audio element that plays a stream.
@@ -231,6 +282,10 @@ extension ScriptBridge {
             } else if pictureInPictureElement === node {
                 try leavePictureInPicture()
             }
+        case .resizePictureInPicture(let width, let height):
+            if pictureInPictureElement === node {
+                try resizePictureInPictureWindow(width: width, height: height)
+            }
         case .captureFrame:
             guard node.tag == "video", let image = video.frame(for: node) else { return nil }
             return VideoFrameFile.png(of: image, naturalSize: video.element(for: node).naturalSize)
@@ -247,11 +302,13 @@ extension ScriptBridge {
         let size = video.element(for: node).naturalSize
         let frames =
             mediaPresentation.image(for: node)?.videoFrame ?? video.image(for: node, poster: nil)?.videoFrame
+        let window = pipWindowObject?.hostState as? ScriptPictureInPictureWindow
         return (
             PictureInPictureSource(
                 documentID: ObjectIdentifier(document),
                 nodeID: ObjectIdentifier(node),
                 naturalSize: size.width > 0 && size.height > 0 ? size : CGSize(width: 300, height: 150),
+                windowSize: window.map { CGSize(width: $0.width, height: $0.height) },
                 frames: frames ?? { _ in (nil, false) }
             ),
             video.decoderID(for: node)
