@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import JavaScript
 import Layout
 
 /// What the pointer and the keyboard last did to one element's native control bar.
@@ -42,30 +43,78 @@ enum VideoControlPointer: Equatable {
 }
 
 extension Node {
-    /// A video element that the browser draws a control bar for.
-    var hasNativeVideoControls: Bool { namespace == .html && tag == "video" && self["controls"] != nil }
+    /// A video or audio element that the browser draws a control bar for.
+    var hasNativeVideoControls: Bool {
+        namespace == .html && (tag == "video" || tag == "audio") && self["controls"] != nil
+    }
 }
 
-extension DocumentVideo {
+/// What the control bar reads from a media element and changes on it.
+protocol MediaControlsElement: AnyObject {
+    var node: Node { get }
+    var controls: VideoControlsInteraction { get set }
+    var paused: Bool { get }
+    var ended: Bool { get }
+    var muted: Bool { get set }
+    var volume: Double { get set }
+    var currentTime: Double { get }
+    var duration: Double { get }
+    var buffered: [ClosedRange<Double>] { get }
+    /// Playback was asked for and has no data to go on with.
+    var starved: Bool { get }
+}
+
+extension VideoElement: MediaControlsElement {
+    var starved: Bool { !paused && !ended && readyState < 3 }
+}
+
+extension AudioElement: MediaControlsElement {
+    var starved: Bool { !paused && !ended && buffering }
+}
+
+/// The coordinator of one kind of media element. The bar asks it for the same
+/// operations script reaches through the element's methods.
+protocol MediaControlsOwner: AnyObject {
+    associatedtype Element: MediaControlsElement
+    static var controlsTag: String { get }
+    func element(for node: Node) -> Element
+    func play(_ element: Element, in bridge: ScriptBridge) throws -> JSValue
+    func pause(_ element: Element, in bridge: ScriptBridge) throws
+    func seek(_ element: Element, to time: Double, in bridge: ScriptBridge) throws
+    func applyVolume(_ element: Element, in bridge: ScriptBridge) throws
+}
+
+extension DocumentVideo: MediaControlsOwner {
+    static let controlsTag = "video"
+}
+
+extension DocumentAudio: MediaControlsOwner {
+    static let controlsTag = "audio"
+}
+
+extension MediaControlsOwner {
+    private var isAudio: Bool { Self.controlsTag == "audio" }
+
     /// A value snapshot for Layout. Calling this creates the element state when
     /// controls are visible before preload or source selection begins.
     func controlsState(for node: Node, in bridge: ScriptBridge? = nil) -> VideoControlsViewState? {
-        guard node.namespace == .html, node.tag == "video" else { return nil }
+        guard node.namespace == .html, node.tag == Self.controlsTag else { return nil }
         let showControls = node["controls"] != nil
-        let captions = bridge?.textTracks.activeCaptionLines(for: node) ?? []
+        let captions = isAudio ? [] : bridge?.textTracks.activeCaptionLines(for: node) ?? []
         guard showControls || !captions.isEmpty else { return nil }
         let element = element(for: node)
         let fullscreenAvailable =
-            bridge.map {
+            !isAudio
+            && (bridge.map {
                 node.root(composed: true) === $0.document && $0.fullscreen.isAvailable(in: $0)
-            } ?? true
-        if element.controls.focused != nil, controlsFocus?(node) == false {
+            } ?? true)
+        if element.controls.focused != nil, bridge?.video.controlsFocus?(node) == false {
             element.controls.focused = nil
         }
         let currentTime = element.currentTime
         if !element.paused || currentTime > 0 { element.controls.hasStarted = true }
         let now = bridge?.timers.now() ?? ContinuousClock.now
-        let reduceMotion = controlsReduceMotion?() ?? false
+        let reduceMotion = bridge?.video.controlsReduceMotion?() ?? false
         var interaction = element.controls
         var wake: ContinuousClock.Instant?
         func wakeBy(_ instant: ContinuousClock.Instant) { wake = min(wake ?? instant, instant) }
@@ -76,7 +125,8 @@ extension DocumentVideo {
             || interaction.focused != nil || interaction.hovered != nil
         let idleAt = interaction.lastActivity.map { $0 + VideoControlsInteraction.idleDelay }
         let active = idleAt.map { now < $0 } ?? false
-        let shown = held || active
+        // An audio element is nothing but its bar, so the bar stays.
+        let shown = isAudio || held || active
         if !held, active, let idleAt { wakeBy(idleAt) }
         func opacity() -> Double {
             let target = interaction.barShown == true ? 1.0 : 0.0
@@ -103,7 +153,7 @@ extension DocumentVideo {
         }
 
         // The ring appears after a short wait, so a quick seek does not flash it.
-        let starved = !element.paused && !element.ended && element.readyState < 3
+        let starved = element.starved
         if !starved {
             interaction.waitingSince = nil
         } else if interaction.waitingSince == nil {
@@ -135,10 +185,15 @@ extension DocumentVideo {
                 interaction.volumeHeldUntil = nil
             }
         }
+        // An audio bar has no frames arriving to repaint it, so it asks for its clock itself.
+        if isAudio, showControls, !element.paused { wakeBy(now + .milliseconds(250)) }
         interaction.wake = wake
         element.controls = interaction
 
-        let tracks = bridge?.textTracks.captionTracks(for: node) ?? (available: false, showing: false)
+        let tracks =
+            (isAudio ? nil : bridge?.textTracks.captionTracks(for: node)) ?? (
+                available: false, showing: false
+            )
         return VideoControlsViewState(
             paused: element.paused,
             muted: element.muted,
@@ -162,13 +217,14 @@ extension DocumentVideo {
             captionsShowing: tracks.showing,
             waiting: waiting,
             started: element.controls.hasStarted,
-            ended: element.ended
+            ended: element.ended,
+            audio: isAudio
         )
     }
 
     /// Whether the pointer is hidden over an element: its bar hid while it plays.
     func hidesCursor(over node: Node) -> Bool {
-        guard node.hasNativeVideoControls else { return false }
+        guard node.hasNativeVideoControls, node.tag == Self.controlsTag else { return false }
         let element = element(for: node)
         return !element.paused && element.controls.barShown == false
     }
@@ -195,7 +251,9 @@ extension DocumentVideo {
         in rect: CGRect,
         bridge: ScriptBridge
     ) throws -> Bool {
-        guard node.namespace == .html, node.tag == "video", node["controls"] != nil else { return false }
+        guard node.namespace == .html, node.tag == Self.controlsTag, node["controls"] != nil else {
+            return false
+        }
         let element = element(for: node)
         let before = element.controls
         let now = bridge.timers.now()
@@ -317,23 +375,6 @@ extension DocumentVideo {
         return state.action(forKey: translated)
     }
 
-    /// Browser-owned media affordances use the same Fullscreen API path as
-    /// script and native controls, but do not require the `controls` attribute.
-    @discardableResult
-    func toggleFullscreen(for node: Node, in bridge: ScriptBridge) throws -> Bool {
-        guard node.namespace == .html, node.tag == "video",
-            node.root(composed: true) === bridge.document,
-            bridge.fullscreen.isAvailable(in: bridge)
-        else { return false }
-        if bridge.document.fullscreenElement === node {
-            _ = try bridge.fullscreen.exit(in: bridge)
-            return true
-        }
-        guard bridge.document.fullscreenElement == nil else { return false }
-        _ = try bridge.fullscreen.request(node, in: bridge)
-        return true
-    }
-
     /// Native media controls invoke the same HTML media operations as the
     /// script-visible methods. The document input path has already dispatched
     /// the associated pointer or keyboard event and supplied user activation.
@@ -364,9 +405,28 @@ extension DocumentVideo {
         case .toggleCaptions:
             try bridge.textTracks.toggleCaptions(for: node, in: bridge)
         case .enterFullscreen:
-            guard try toggleFullscreen(for: node, in: bridge) else { return false }
+            guard try bridge.video.toggleFullscreen(for: node, in: bridge) else { return false }
         }
         bridge.needsPaint = true
+        return true
+    }
+}
+
+extension DocumentVideo {
+    /// Browser-owned media affordances use the same Fullscreen API path as
+    /// script and native controls, but do not require the `controls` attribute.
+    @discardableResult
+    func toggleFullscreen(for node: Node, in bridge: ScriptBridge) throws -> Bool {
+        guard node.namespace == .html, node.tag == "video",
+            node.root(composed: true) === bridge.document,
+            bridge.fullscreen.isAvailable(in: bridge)
+        else { return false }
+        if bridge.document.fullscreenElement === node {
+            _ = try bridge.fullscreen.exit(in: bridge)
+            return true
+        }
+        guard bridge.document.fullscreenElement == nil else { return false }
+        _ = try bridge.fullscreen.request(node, in: bridge)
         return true
     }
 }
@@ -376,22 +436,26 @@ extension Page {
     /// The closures calculate a fresh control geometry from the current layout,
     /// so an image metadata reflow cannot leave stale pointer targets behind.
     func installVideoControls(_ bridge: ScriptBridge) {
+        func owner(of node: Node) -> any MediaControlsOwner {
+            node.tag == "audio" ? bridge.audio : bridge.video
+        }
         bridge.video.controlsFocus = { [weak self] node in self?.interaction.focus.focused === node }
-        bridge.video.controlsReduceMotion = { [weak self] in self?.displayPreferences?.reducedMotion ?? false }
+        bridge.video.controlsReduceMotion = { [weak self] in self?.displayPreferences?.reducedMotion ?? false
+        }
         interaction.videoControlAction = { [weak self, weak bridge] node, point in
             guard let self, let bridge,
-                let state = bridge.video.controlsState(for: node, in: bridge),
+                let state = owner(of: node).controlsState(for: node, in: bridge),
                 let box = self.clientGeometry?.box(for: node), let rect = box.layoutRects.first,
                 let action = VideoControlsGeometry(content: rect, state: state)?
                     .action(at: box.layoutPoint(point))
             else { return false }
-            return try bridge.video.performControl(action, for: node, in: bridge)
+            return try owner(of: node).performControl(action, for: node, in: bridge)
         }
         interaction.videoControlPointer = { [weak self, weak bridge] node, phase, point in
             guard let self, let bridge,
                 let box = self.clientGeometry?.box(for: node), let rect = box.layoutRects.first
             else { return false }
-            return try bridge.video.controlPointer(
+            return try owner(of: node).controlPointer(
                 phase,
                 at: box.layoutPoint(point),
                 for: node,
@@ -401,19 +465,19 @@ extension Page {
         }
         interaction.videoControlDoubleClick = { [weak self, weak bridge] node, point in
             guard let self, let bridge,
-                let state = bridge.video.controlsState(for: node, in: bridge),
+                let state = owner(of: node).controlsState(for: node, in: bridge),
                 let box = self.clientGeometry?.box(for: node), let rect = box.layoutRects.first,
                 let geometry = VideoControlsGeometry(content: rect, state: state),
                 !geometry.bar.contains(box.layoutPoint(point))
             else { return false }
-            return try bridge.video.performControl(.enterFullscreen, for: node, in: bridge)
+            return try owner(of: node).performControl(.enterFullscreen, for: node, in: bridge)
         }
         interaction.videoControlKey = { [weak self, weak bridge] node, details in
             guard !details.modifiers.metaKey, !details.modifiers.ctrlKey, !details.modifiers.altKey,
                 let bridge
             else { return false }
             let rect = self?.clientGeometry?.box(for: node)?.layoutRects.first
-            return try bridge.video.controlKey(details, for: node, in: rect, bridge: bridge)
+            return try owner(of: node).controlKey(details, for: node, in: rect, bridge: bridge)
         }
         interaction.videoFullscreenAction = { [weak bridge] node in
             guard let bridge else { return false }

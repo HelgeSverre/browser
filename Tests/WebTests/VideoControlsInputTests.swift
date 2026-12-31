@@ -161,6 +161,46 @@ struct VideoControlsInputTests {
         #expect(doubleClicks == 1)
     }
 
+    @Test func audioWithControlsGetsTheSameClickPressAndKeyRouting() throws {
+        let (document, _, interaction) = fixture()
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        let bar = Node(tag: "audio", attributes: ["controls": ""])
+        let silent = Node(tag: "audio")
+        _ = body.append(bar)
+        _ = body.append(silent)
+        var clicked: [Node] = []
+        var steps: [VideoControlPointer] = []
+        var keys: [String] = []
+        interaction.videoControlAction = { node, _ in
+            clicked.append(node)
+            return true
+        }
+        interaction.videoControlPointer = { node, phase, _ in
+            #expect(node === bar)
+            steps.append(phase)
+            return false
+        }
+        interaction.videoControlKey = { node, details in
+            #expect(node === bar)
+            keys.append(details.code)
+            return true
+        }
+        let point = CGPoint(x: 10, y: 10)
+        for target in [bar, silent] {
+            try pointer(.move, on: target, at: point, pressed: false, in: interaction)
+            try pointer(.down, on: target, at: point, pressed: true, in: interaction)
+            try pointer(.up, on: target, at: point, pressed: false, in: interaction)
+        }
+        // An audio element without the attribute has no bar to press.
+        #expect(clicked.count == 1 && clicked.first === bar)
+        #expect(steps == [.hover, .down, .up, .leave])
+        interaction.focus.focus(bar, visible: true)
+        _ = try interaction.handle(.key(.init(key: " ", code: "Space"), down: true))
+        interaction.focus.focus(nil, visible: false)
+        _ = try interaction.handle(.key(.init(key: " ", code: "Space"), down: true))
+        #expect(keys == ["Space"])
+    }
+
     @Test func focusedVideoUsesTheNativeKeyHandlerAfterKeydown() throws {
         let (_, video, interaction) = fixture()
         var keys: [String] = []

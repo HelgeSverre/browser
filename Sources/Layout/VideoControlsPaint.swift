@@ -47,6 +47,8 @@ package struct VideoControlsViewState: Sendable, Equatable {
     /// False until the first playback or seek, while the poster shows.
     package var started: Bool
     package var ended: Bool
+    /// An audio element: the bar is the whole element, on a surface of its own.
+    package var audio: Bool
 
     package init(
         paused: Bool,
@@ -71,7 +73,8 @@ package struct VideoControlsViewState: Sendable, Equatable {
         captionsShowing: Bool = false,
         waiting: Bool = false,
         started: Bool = true,
-        ended: Bool = false
+        ended: Bool = false,
+        audio: Bool = false
     ) {
         self.paused = paused
         self.muted = muted
@@ -96,6 +99,7 @@ package struct VideoControlsViewState: Sendable, Equatable {
         self.waiting = waiting
         self.started = started
         self.ended = ended
+        self.audio = audio
     }
 
     package static let unavailable = Self(
@@ -339,14 +343,18 @@ package struct VideoControlsGeometry: Sendable, Equatable {
 
 /// Produces the control bar in CSS pixel coordinates. Its caller owns clipping
 /// to the video's content box. `scale` is the number of device pixels per CSS
-/// pixel, so glyphs are rasterized at the size they are shown.
+/// pixel, so glyphs are rasterized at the size they are shown. An audio element
+/// is drawn in `ink`, the element's text colour, on a surface that contrasts with it.
 package func videoControlsCommands(
     content: CGRect,
     state: VideoControlsViewState,
-    scale: Double = 1
+    scale: Double = 1,
+    ink: Color = Color(1, 1, 1, 1)
 ) -> [DrawCommand] {
     var result: [DrawCommand] = []
-    let foreground = Color(1, 1, 1, 1)
+    let white = Color(1, 1, 1, 1)
+    let foreground = state.audio ? Color(ink.x, ink.y, ink.z, 1) : white
+    func tint(_ alpha: Float) -> Color { Color(foreground.x, foreground.y, foreground.z, alpha) }
     // A bar that is fading out is still painted, and no longer takes clicks.
     let geometry =
         state.showControls && (state.barVisible || state.barOpacity > 0)
@@ -359,47 +367,56 @@ package func videoControlsCommands(
             }
         }
         let bar = geometry.bar
-        // A scrim keeps white glyphs readable over any picture without covering it.
-        let scrimHeight = min(content.height, content.maxY - bar.minY + 52)
-        if let scrim = Gradient(
-            origin: .zero,
-            direction: SIMD2(0, 1),
-            repeating: false,
-            stops: [
-                (0, Color(0, 0, 0, 0)),
-                (scrimHeight * 0.54, Color(0, 0, 0, 0.3)),
-                (scrimHeight, Color(0, 0, 0, 0.66)),
-            ]
-        ) {
-            result.append(
-                .gradient(
-                    scrim,
-                    CGRect(
-                        x: content.minX,
-                        y: content.maxY - scrimHeight,
-                        width: content.width,
-                        height: scrimHeight
+        if state.audio {
+            // Light text means a dark page, so the surface is dark as well.
+            let light = 0.2126 * foreground.x + 0.7152 * foreground.y + 0.0722 * foreground.z > 0.5
+            let surface = light ? Color(0.169, 0.176, 0.2, 1) : white
+            let edge = light ? Color(0.239, 0.251, 0.282, 1) : Color(0.812, 0.824, 0.847, 1)
+            result.append(.fill(content, surface, radius: 10))
+            result.append(.stroke(content, edge, width: 1, radius: 10))
+        } else {
+            // A scrim keeps white glyphs readable over any picture without covering it.
+            let scrimHeight = min(content.height, content.maxY - bar.minY + 52)
+            if let scrim = Gradient(
+                origin: .zero,
+                direction: SIMD2(0, 1),
+                repeating: false,
+                stops: [
+                    (0, Color(0, 0, 0, 0)),
+                    (scrimHeight * 0.54, Color(0, 0, 0, 0.3)),
+                    (scrimHeight, Color(0, 0, 0, 0.66)),
+                ]
+            ) {
+                result.append(
+                    .gradient(
+                        scrim,
+                        CGRect(
+                            x: content.minX,
+                            y: content.maxY - scrimHeight,
+                            width: content.width,
+                            height: scrimHeight
+                        )
                     )
                 )
-            )
+            }
         }
         func button(_ rect: CGRect, _ part: VideoControlPart, _ glyph: ControlGlyph) {
             if state.pressed == part {
-                result.append(.fill(rect, Color(1, 1, 1, 0.28), radius: 8))
+                result.append(.fill(rect, tint(state.audio ? 0.16 : 0.28), radius: 8))
             } else if state.hovered == part {
-                result.append(.fill(rect, Color(1, 1, 1, 0.18), radius: 8))
+                result.append(.fill(rect, tint(state.audio ? 0.1 : 0.18), radius: 8))
             }
-            appendGlyph(glyph, centeredIn: rect, side: 20, scale: scale, to: &result)
+            appendGlyph(glyph, centeredIn: rect, side: 20, scale: scale, ink: foreground, to: &result)
             if state.focused == part {
                 result.append(.stroke(rect.insetBy(dx: -2, dy: -2), focusRing, width: 2, radius: 10))
             }
         }
         button(geometry.playButton, .play, state.ended ? .replay : state.paused ? .play : .pause)
         if let label = geometry.currentLabel {
-            appendLabel(clockText(state.currentTime), in: label, to: &result)
+            appendLabel(clockText(state.currentTime), in: label, color: foreground, to: &result)
         }
         if let badge = geometry.liveBadge {
-            result.append(.fill(badge, Color(1, 1, 1, 0.2), radius: 5))
+            result.append(.fill(badge, tint(0.2), radius: 5))
             result.append(
                 .text(
                     "LIVE",
@@ -415,8 +432,10 @@ package func videoControlsCommands(
             func range(_ fraction: Double) -> CGRect {
                 CGRect(x: track.minX, y: track.minY, width: track.width * fraction, height: track.height)
             }
-            result.append(.fill(track, Color(1, 1, 1, 0.3), radius: radius))
-            result.append(.fill(range(state.bufferedFraction), Color(1, 1, 1, 0.34), radius: radius))
+            result.append(.fill(track, tint(state.audio ? 0.2 : 0.3), radius: radius))
+            result.append(
+                .fill(range(state.bufferedFraction), tint(state.audio ? 0.22 : 0.34), radius: radius)
+            )
             result.append(.fill(range(state.playedFraction), foreground, radius: radius))
             let active = state.hovered == .scrubber || state.pressed == .scrubber
             if active || state.focused == .scrubber {
@@ -427,7 +446,7 @@ package func videoControlsCommands(
                     result.append(.stroke(thumb.insetBy(dx: -2, dy: -2), focusRing, width: 2, radius: 8))
                 }
             }
-            if active, let time = state.pointerTime, state.seekable {
+            if active, !state.audio, let time = state.pointerTime, state.seekable {
                 // The bubble follows the pointer and stays inside the element.
                 let text = clockText(time)
                 let width = ceil(measuredWidth(text, font: bubbleFont)) + 14
@@ -451,7 +470,7 @@ package func videoControlsCommands(
             }
         }
         if let label = geometry.durationLabel {
-            appendLabel(clockText(state.duration), in: label, to: &result)
+            appendLabel(clockText(state.duration), in: label, color: foreground, to: &result)
         }
         if let mute = geometry.muteButton {
             button(
@@ -462,7 +481,7 @@ package func videoControlsCommands(
         }
         if let slider = geometry.volumeTrack {
             let level = state.muted ? 0 : min(1, max(0, state.volume))
-            result.append(.fill(slider, Color(1, 1, 1, 0.3), radius: 2))
+            result.append(.fill(slider, tint(state.audio ? 0.2 : 0.3), radius: 2))
             result.append(
                 .fill(
                     CGRect(
@@ -507,7 +526,9 @@ package func videoControlsCommands(
             button(fullscreen, .fullscreen, state.isFullscreen ? .exitFullscreen : .enterFullscreen)
         }
         let room = bar.minY - content.minY
-        if state.waiting, room >= 56 {
+        if state.audio {
+            // The element is the bar: nothing is drawn above it.
+        } else if state.waiting, room >= 56 {
             appendGlyph(
                 .waiting,
                 centeredIn: CGRect(x: content.midX, y: content.minY + room / 2, width: 0, height: 0),
@@ -582,12 +603,12 @@ private func baseline(in rect: CGRect, font: CTFont) -> CGFloat {
     rect.midY + CTFontGetCapHeight(font) / 2
 }
 
-private func appendLabel(_ text: String, in rect: CGRect, to commands: inout [DrawCommand]) {
+private func appendLabel(_ text: String, in rect: CGRect, color: Color, to commands: inout [DrawCommand]) {
     commands.append(
         .text(
             text,
             labelFont,
-            Color(1, 1, 1, 1),
+            color,
             origin: CGPoint(
                 x: rect.minX + VideoControlsGeometry.labelPadding,
                 y: baseline(in: rect, font: labelFont)
@@ -660,13 +681,14 @@ package enum ControlGlyph: Sendable, Hashable, CaseIterable {
 
     /// The glyph in white on a clear ground, `pixels` wide and tall. `step` turns the
     /// waiting ring; the other glyphs have one drawing.
-    package func image(pixels: Int, step: Int = 0) -> CGImage? {
+    package func image(pixels: Int, step: Int = 0, ink: Color = Color(1, 1, 1, 1)) -> CGImage? {
         guard pixels > 0 else { return nil }
         let step = self == .waiting ? ((step % Self.waitingSteps) + Self.waitingSteps) % Self.waitingSteps : 0
-        return ControlGlyphCache.shared.image(for: self, pixels: pixels, step: step)
+        return ControlGlyphCache.shared.image(for: self, pixels: pixels, step: step, ink: ink)
     }
 
-    fileprivate func draw(pixels: Int, step: Int) -> CGImage? {
+    fileprivate func draw(pixels: Int, step: Int, ink: Color) -> CGImage? {
+        let (red, green, blue) = (CGFloat(ink.x), CGFloat(ink.y), CGFloat(ink.z))
         guard
             let context = CGContext(
                 data: nil,
@@ -690,9 +712,9 @@ package enum ControlGlyph: Sendable, Hashable, CaseIterable {
             context.rotate(by: 2 * .pi * CGFloat(step) / CGFloat(Self.waitingSteps))
             context.translateBy(x: -12, y: -12)
             context.setLineWidth(1.5)
-            context.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.28)
+            context.setStrokeColor(red: red, green: green, blue: blue, alpha: 0.28)
             context.strokeEllipse(in: CGRect(x: 2.5, y: 2.5, width: 19, height: 19))
-            context.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 1)
+            context.setStrokeColor(red: red, green: green, blue: blue, alpha: 1)
             context.addArc(
                 center: CGPoint(x: 12, y: 12),
                 radius: 9.5,
@@ -705,12 +727,12 @@ package enum ControlGlyph: Sendable, Hashable, CaseIterable {
         }
         let paths = paths
         if let fill = paths.fill.flatMap(svgPathData) {
-            context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
             context.addPath(fill)
             context.fillPath()
         }
         if let stroke = paths.stroke.flatMap(svgPathData) {
-            context.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 1)
+            context.setStrokeColor(red: red, green: green, blue: blue, alpha: 1)
             context.setLineWidth(1.75)
             context.addPath(stroke)
             context.strokePath()
@@ -726,16 +748,23 @@ private final class ControlGlyphCache: @unchecked Sendable {
         let glyph: ControlGlyph
         let pixels: Int
         let step: Int
+        let ink: SIMD3<UInt8>
     }
     private let lock = NSLock()
     private var images: [Key: CGImage] = [:]
 
-    func image(for glyph: ControlGlyph, pixels: Int, step: Int) -> CGImage? {
-        let key = Key(glyph: glyph, pixels: pixels, step: step)
+    func image(for glyph: ControlGlyph, pixels: Int, step: Int, ink: Color) -> CGImage? {
+        let channels = SIMD3(ink.x, ink.y, ink.z).clamped(lowerBound: .zero, upperBound: .one) * 255
+        let key = Key(
+            glyph: glyph,
+            pixels: pixels,
+            step: step,
+            ink: SIMD3<UInt8>(channels.rounded(.toNearestOrEven))
+        )
         lock.lock()
         defer { lock.unlock() }
         if let image = images[key] { return image }
-        let image = glyph.draw(pixels: pixels, step: step)
+        let image = glyph.draw(pixels: pixels, step: step, ink: ink)
         images[key] = image
         return image
     }
@@ -747,10 +776,11 @@ private func appendGlyph(
     side: CGFloat,
     scale: Double,
     step: Int = 0,
+    ink: Color = Color(1, 1, 1, 1),
     to commands: inout [DrawCommand]
 ) {
     let pixels = Int((side * max(1, scale)).rounded(.up))
-    guard let image = glyph.image(pixels: pixels, step: step) else { return }
+    guard let image = glyph.image(pixels: pixels, step: step, ink: ink) else { return }
     commands.append(
         .image(image, CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side))
     )

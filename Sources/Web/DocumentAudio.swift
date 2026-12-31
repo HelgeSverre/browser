@@ -21,6 +21,8 @@ final class AudioElement {
     var duration = Double.nan
     /// The target of a seek that the output has not confirmed yet.
     var pendingSeek: Double?
+    /// Pointer and keyboard state of the native control bar.
+    var controls = VideoControlsInteraction()
     /// The position while no output exists, such as before playback and after the end.
     var restingTime = 0.0
     /// Owned by the document's track, which releases it when playback ends.
@@ -158,6 +160,9 @@ final class DocumentAudio {
         if let event = liveInbox.nextDeadline { deadline = min(deadline ?? event, event) }
         for track in tracks.values {
             if let update = track.timeUpdate { deadline = min(deadline ?? update, update) }
+        }
+        for case let element as AudioElement in elements.objectEnumerator()?.allObjects ?? [] {
+            if let wake = element.controls.wake { deadline = min(deadline ?? wake, wake) }
         }
         return deadline
     }
@@ -419,6 +424,16 @@ final class DocumentAudio {
     }
 
     func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
+        // A control bar repaints when it asked to, and with every event that may change what it shows.
+        let bars = (elements.objectEnumerator()?.allObjects ?? []).compactMap { $0 as? AudioElement }
+            .filter { $0.node["controls"] != nil }
+        let instant = bridge.timers.now()
+        for element in bars {
+            guard let due = element.controls.wake, due <= instant else { continue }
+            element.controls.wake = nil
+            bridge.needsPaint = true
+        }
+        if !bars.isEmpty, inbox.nextDeadline.map({ $0 <= instant }) == true { bridge.needsPaint = true }
         var stateChanged = false
         while liveInbox.take(before: nil) != nil { stateChanged = true }
         if stateChanged { updatePlaying() }

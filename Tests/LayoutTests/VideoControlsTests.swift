@@ -309,6 +309,38 @@ struct VideoControlsTests {
         #expect(try #require(still).image !== (try #require(turned)).image)
     }
 
+    @Test func audioBarIsDrawnInTheTextColourOnASurfaceThatContrasts() throws {
+        var state = state
+        state.audio = true
+        state.canEnterFullscreen = false
+        state.hovered = .scrubber
+        state.pointerTime = 42
+        let bar = CGRect(x: 0, y: 0, width: 300, height: 44)
+        let ink = Color(0.1, 0.11, 0.12, 1)
+        let commands = videoControlsCommands(content: bar, state: state, ink: ink)
+        // The surface is the whole element, light under dark text, and there is no scrim.
+        let surface = try #require(fills(commands).first)
+        #expect(surface.rect == bar && surface.color == Color(1, 1, 1, 1))
+        #expect(!commands.contains { if case .gradient = $0 { true } else { false } })
+        // Nothing is drawn outside the element: no time bubble above the bar.
+        #expect(texts(commands) == ["0:20", "1:40"])
+        for case .text(_, _, let color, _, _) in commands { #expect(color == ink) }
+        for fill in fills(commands) { #expect(bar.contains(fill.rect)) }
+        // Glyphs are inked too, and a full screen button has no place here.
+        let glyphs = images(commands)
+        #expect(glyphs.count == 2)
+        #expect(glyphs[0].image === ControlGlyph.play.image(pixels: 20, ink: ink))
+        #expect(glyphs[0].image !== ControlGlyph.play.image(pixels: 20))
+
+        let light = Color(0.93, 0.93, 0.94, 1)
+        let dark = try #require(fills(videoControlsCommands(content: bar, state: state, ink: light)).first)
+        #expect(dark.color.x < 0.3)
+        // A video ignores the ink: its glyphs stay white over the picture.
+        state.audio = false
+        let video = images(videoControlsCommands(content: content, state: state, ink: ink))
+        #expect(video.first?.image === ControlGlyph.play.image(pixels: 20))
+    }
+
     @Test func scrubberGrowsAndNamesTheTimeUnderThePointer() throws {
         var state = state
         let resting = try #require(VideoControlsGeometry(content: content, state: state)?.track)

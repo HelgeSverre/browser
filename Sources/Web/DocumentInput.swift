@@ -436,7 +436,7 @@ final class DocumentInteraction {
                 result.handledKeyboardActivation = true
                 break
             }
-            if down, let focused, focused.tag == "video", focused["controls"] != nil,
+            if down, let focused, focused.hasNativeVideoControls,
                 try videoControlKey?(focused, details) == true
             {
                 result.handledKeyboardActivation = true
@@ -725,7 +725,8 @@ final class DocumentInteraction {
                     } else {
                         let activation = try click(common, mouse: mouse, byPointer: true)
                         let usedVideoControl =
-                            try activation.allowed && common.tag == "video" && mouse.button != 2
+                            try activation.allowed && (common.tag == "video" || common.hasNativeVideoControls)
+                            && mouse.button != 2
                             && (videoDragReleased
                                 || videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
                                     == true)

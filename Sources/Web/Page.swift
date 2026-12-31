@@ -1131,7 +1131,9 @@ public final class Page {
     private var videoControlsProvider: LayoutEngine.VideoControlsProvider {
         { [weak self] node in
             guard let bridge = self?.scripts else { return nil }
-            return bridge.video.controlsState(for: node, in: bridge)
+            return node.tag == "audio"
+                ? bridge.audio.controlsState(for: node, in: bridge)
+                : bridge.video.controlsState(for: node, in: bridge)
         }
     }
 
@@ -1834,6 +1836,8 @@ public final class Page {
                 || elements.contains {
                     ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
                         || ($0.tag == "video" && $0.namespace == .html)
+                        // An audio element with a control bar plays without any script on the page.
+                        || $0.hasNativeVideoControls
                 })
         var policy =
             policies.inheritedPolicy

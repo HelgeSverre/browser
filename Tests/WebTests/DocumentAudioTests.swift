@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -425,6 +426,80 @@ import Testing
         output.finished?(true)
         try await drainAudioTasks(page, session, until: { page.title.contains("ended") })
         #expect(page.title == "0.25:false/ended:4/")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func nativeControlBarPlaysSeeksAndSetsTheVolumeOfAnAudioElement() async throws {
+        let page = Page(
+            html: "<audio controls src='/clip.wav'></audio><audio src='/clip.wav'></audio>",
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = makeSession()
+        let output = TestOutput()
+        output.duration = 4
+        page.audio.makeOutput = { _, finished in
+            output.finished = finished
+            return output
+        }
+        try await page.prepare(session: session)
+        let bridge = try #require(page.scripts)
+        let nodes = page.document.descendants.filter { $0.tag == "audio" }
+        let node = try #require(nodes.first)
+        let element = bridge.audio.element(for: node)
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 44)
+        func geometry() throws -> VideoControlsGeometry {
+            let state = try #require(bridge.audio.controlsState(for: node, in: bridge))
+            return try #require(VideoControlsGeometry(content: rect, state: state))
+        }
+        // Only the element with the attribute has a bar, and the video owner does not answer for it.
+        #expect(bridge.audio.controlsState(for: try #require(nodes.last), in: bridge) == nil)
+        #expect(bridge.video.controlsState(for: node, in: bridge) == nil)
+        // Before the first playback the length is unknown, so the bar has no scrubber yet.
+        var bar = try geometry()
+        #expect(bar.state.audio && bar.state.paused && bar.track == nil && bar.fullscreenButton == nil)
+
+        // A press on the bar is user input, which is what lets an audio element start.
+        page.audio.activated = true
+        #expect(try bridge.audio.performControl(.togglePlayback, for: node, in: bridge))
+        page.audio.activated = false
+        try await drainAudioTasks(page, session, until: { !element.duration.isNaN })
+        bar = try geometry()
+        #expect(!bar.state.paused && bar.state.duration == 4)
+        let track = try #require(bar.track)
+
+        // A press on the scrubber seeks, as on a video.
+        let press = CGPoint(x: track.minX + track.width * 0.75, y: rect.midY)
+        #expect(try bridge.audio.controlPointer(.down, at: press, for: node, in: rect, bridge: bridge))
+        #expect(try bridge.audio.controlPointer(.up, at: press, for: node, in: rect, bridge: bridge))
+        try await drainAudioTasks(page, session)
+        #expect(output.currentTime == 3)
+
+        var key = KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown")
+        #expect(try bridge.audio.controlKey(key, for: node, in: rect, bridge: bridge))
+        #expect(element.volume == 0.95 && output.volume == 0.95)
+        key = KeyboardEventDetails(key: "m", code: "KeyM")
+        #expect(
+            try bridge.audio.controlKey(key, for: node, in: rect, bridge: bridge) && element.muted
+                && output.muted
+        )
+
+        // The bar is the element, so it never hides, and it asks for its own clock repaints.
+        element.controls.lastActivity = bridge.timers.now() - .seconds(10)
+        _ = try bridge.audio.controlPointer(.leave, at: .zero, for: node, in: rect, bridge: bridge)
+        let idle = try geometry().state
+        #expect(idle.barVisible && idle.barOpacity == 1)
+        #expect(!bridge.audio.hidesCursor(over: node))
+        let wake = try #require(element.controls.wake)
+        #expect(wake <= bridge.timers.now() + .milliseconds(250))
+        #expect(page.audio.nextDeadline.map { $0 <= wake } == true)
+        bridge.needsPaint = false
+        element.controls.wake = bridge.timers.now() - .milliseconds(1)
+        try await drainAudioTasks(page, session)
+        #expect(bridge.needsPaint)
+
+        #expect(try bridge.audio.performControl(.togglePlayback, for: node, in: bridge))
+        #expect(element.paused)
         #expect(page.diagnostics.isEmpty)
     }
 
