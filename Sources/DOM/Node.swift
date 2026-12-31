@@ -1117,7 +1117,10 @@ public final class Node: DOMEventTarget {
     /// Include hosts of both shadow roots and template contents in cycle checks.
     package func isHostIncludingInclusiveAncestor(of node: Node) -> Bool {
         if self === node { return true }
-        if storedChildren.isEmpty, shadowRoot == nil, templateContents == nil { return false }
+        if shadowRoot == nil, templateContents == nil {
+            if storedChildren.isEmpty { return false }
+            if storedChildren.count == 1, !storedChildren[0].isParentNode { return false }
+        }
         var ancestor = node.parent ?? node.documentFragmentHost
         while let current = ancestor {
             if current === self { return true }
@@ -1803,42 +1806,41 @@ public final class Node: DOMEventTarget {
     }
 
     /// Returns the first element descendant in document order matching `predicate`,
-    /// without materializing the entire descendant array.
+    /// without materializing the entire descendant array or copying flat child lists.
     package func firstElementDescendant(where predicate: (Node) -> Bool) -> Node? {
-        guard !storedChildren.isEmpty else { return nil }
-        var pending: [Node] = []
-        pending.reserveCapacity(storedChildren.count)
-        for child in storedChildren.reversed() where child.isElement {
-            pending.append(child)
-        }
-        while let node = pending.popLast() {
-            if predicate(node) { return node }
-            if !node.storedChildren.isEmpty {
-                for child in node.storedChildren.reversed() where child.isElement {
-                    pending.append(child)
+        var stack: [(children: [Node], index: Int)] = []
+        var children = storedChildren
+        var index = 0
+        while true {
+            if index < children.count {
+                let child = children[index]
+                index += 1
+                if child.flags.contains(.isElement) {
+                    if predicate(child) { return child }
+                    let grandchildren = child.storedChildren
+                    if !grandchildren.isEmpty {
+                        if index < children.count {
+                            stack.append((children, index))
+                        }
+                        children = grandchildren
+                        index = 0
+                    }
                 }
+            } else if let frame = stack.popLast() {
+                children = frame.children
+                index = frame.index
+            } else {
+                return nil
             }
         }
-        return nil
     }
 
     /// Returns all element descendants in document order matching `predicate`,
-    /// skipping non-element nodes and avoiding an intermediate full descendant array.
+    /// skipping non-element nodes and avoiding copying flat child lists.
     package func matchingElementDescendants(where predicate: (Node) -> Bool) -> [Node] {
-        guard !storedChildren.isEmpty else { return [] }
         var result: [Node] = []
-        var pending: [Node] = []
-        pending.reserveCapacity(storedChildren.count)
-        for child in storedChildren.reversed() where child.isElement {
-            pending.append(child)
-        }
-        while let node = pending.popLast() {
+        forEachElementDescendant { node in
             if predicate(node) { result.append(node) }
-            if !node.storedChildren.isEmpty {
-                for child in node.storedChildren.reversed() where child.isElement {
-                    pending.append(child)
-                }
-            }
         }
         return result
     }

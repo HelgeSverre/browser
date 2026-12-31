@@ -498,4 +498,71 @@ import Testing
         #expect(updatedWidth < resizedParts[0])
         #expect(trace.entries.count == 3)
     }
+
+    @Test func rangePartitionHandlesDirectSlicesNestedPartialsAndDoctype() async throws {
+        try await check(
+            "<div id=wide></div>",
+            """
+            const wide = document.getElementById("wide");
+            for (let i = 0; i < 40; i++) {
+              const el = document.createElement("span");
+              el.setAttribute("data-i", String(i));
+              el.textContent = "n" + i;
+              wide.appendChild(el);
+            }
+
+            // Direct child slice inside a wide container.
+            const slice = document.createRange();
+            slice.setStart(wide, 10);
+            slice.setEnd(wide, 25);
+            const cloned = slice.cloneContents();
+            check(cloned.childNodes.length === 15, "direct clone count");
+            check(cloned.firstChild.getAttribute("data-i") === "10", "direct clone first");
+            check(cloned.lastChild.getAttribute("data-i") === "24", "direct clone last");
+            check(wide.childNodes.length === 40, "direct clone leaves source intact");
+
+            // Nested partial elements on both boundaries with middle siblings.
+            const box = document.createElement("div");
+            box.innerHTML = "<p><b>alpha</b></p><span>mid</span><p><i>omega</i></p>";
+            document.body.appendChild(box);
+            const nested = document.createRange();
+            nested.setStart(box.firstChild.firstChild.firstChild, 2);
+            nested.setEnd(box.lastChild.firstChild.firstChild, 3);
+            const nestedClone = nested.cloneContents();
+            check(nestedClone.childNodes.length === 3, "nested clone count");
+            check(nestedClone.textContent === "phamidome", "nested clone text: " + nestedClone.textContent);
+
+            const extracted = nested.extractContents();
+            check(extracted.textContent === "phamidome", "nested extract text: " + extracted.textContent);
+            check(box.textContent === "alga", "source after extract: " + box.textContent);
+            check(nested.collapsed, "extract collapses range");
+
+            // deleteContents across direct slice and nested partial elements.
+            const delBox = document.createElement("div");
+            delBox.innerHTML = "<p>start</p><span>drop1</span><span>drop2</span><p>finish</p>";
+            document.body.appendChild(delBox);
+            const del = document.createRange();
+            del.setStart(delBox.firstChild.firstChild, 2);
+            del.setEnd(delBox.lastChild.firstChild, 3);
+            del.deleteContents();
+            check(delBox.textContent === "stish", "deleteContents text: " + delBox.textContent);
+            check(delBox.childNodes.length === 2, "deleteContents removed middle siblings");
+
+            // Doctype inside contained slice throws HierarchyRequestError.
+            const xdoc = document.implementation.createDocument(
+              null,
+              "root",
+              document.implementation.createDocumentType("root", "", "")
+            );
+            const docRange = xdoc.createRange();
+            docRange.selectNodeContents(xdoc);
+            let cloneErr = null;
+            try { docRange.cloneContents(); } catch (e) { cloneErr = e.name; }
+            check(cloneErr === "HierarchyRequestError", "clone doctype throws: " + cloneErr);
+            let extractErr = null;
+            try { docRange.extractContents(); } catch (e) { extractErr = e.name; }
+            check(extractErr === "HierarchyRequestError", "extract doctype throws: " + extractErr);
+            """
+        )
+    }
 }

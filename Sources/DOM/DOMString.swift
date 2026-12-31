@@ -72,9 +72,26 @@ package enum DOMString: Hashable, ExpressibleByStringLiteral {
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-        case (.unicode(var a), .unicode(var b)):
-            return a.withUTF8 { ba in
-                b.withUTF8 { bb in
+        case (.unicode(let a), .unicode(let b)):
+            let au = a.utf8
+            let bu = b.utf8
+            if let equal = au.withContiguousStorageIfAvailable({ ba in
+                bu.withContiguousStorageIfAvailable({ bb in
+                    guard ba.count == bb.count else { return false }
+                    if ba.isEmpty { return true }
+                    if ba.count <= 16 {
+                        for i in 0..<ba.count where ba[i] != bb[i] { return false }
+                        return true
+                    }
+                    return memcmp(ba.baseAddress!, bb.baseAddress!, ba.count) == 0
+                })
+            }), let result = equal {
+                return result
+            }
+            var ac = a
+            var bc = b
+            return ac.withUTF8 { ba in
+                bc.withUTF8 { bb in
                     ba.count == bb.count
                         && (ba.isEmpty || memcmp(ba.baseAddress!, bb.baseAddress!, ba.count) == 0)
                 }
@@ -88,6 +105,11 @@ package enum DOMString: Hashable, ExpressibleByStringLiteral {
         switch self {
         case .unicode(let text):
             hasher.combine(UInt8(0))
+            if text.utf8.withContiguousStorageIfAvailable({
+                hasher.combine(bytes: UnsafeRawBufferPointer($0))
+            }) != nil {
+                return
+            }
             var copy = text
             copy.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
         case .unpaired(let units):

@@ -302,6 +302,36 @@ package final class DOMRange {
         node.contains(startContainer) != node.contains(endContainer)
     }
 
+    private func directChildContaining(_ descendant: Node, in ancestor: Node) -> (node: Node, index: Int)? {
+        var current = descendant
+        while let parent = current.parent {
+            if parent === ancestor {
+                guard let index = ancestor.childIndex(of: current) else { return nil }
+                return (current, index)
+            }
+            current = parent
+        }
+        return nil
+    }
+
+    /// Partition `ancestor.children` relative to this non-collapsed range in O(depth)
+    /// instead of calling `comparePoints` on every child.
+    private func boundaryPartition(in ancestor: Node) -> (
+        firstPartial: Node?,
+        containedRange: Range<Int>,
+        lastPartial: Node?
+    ) {
+        let first =
+            startContainer === ancestor ? nil : directChildContaining(startContainer, in: ancestor)
+        let last =
+            endContainer === ancestor ? nil : directChildContaining(endContainer, in: ancestor)
+        let startIndex = first.map { $0.index + 1 } ?? startOffset
+        let endIndex = last?.index ?? endOffset
+        let clampedStart = min(max(0, startIndex), ancestor.children.count)
+        let clampedEnd = min(max(clampedStart, endIndex), ancestor.children.count)
+        return (first?.node, clampedStart..<clampedEnd, last?.node)
+    }
+
     // MARK: - Content manipulation (DOM §5.5)
 
     package func deleteContents() {
@@ -320,14 +350,30 @@ package final class DOMRange {
             return
         }
 
-        var nodesToRemove: [Node] = []
         let ancestor = commonAncestorContainer
-        var pending = Array(ancestor.children.reversed())
-        while let node = pending.popLast() {
-            if contains(node) {
-                nodesToRemove.append(node)
-            } else if partiallyContains(node) {
-                pending.append(contentsOf: node.children.reversed())
+        let (firstPartial, containedRange, lastPartial) = boundaryPartition(in: ancestor)
+        var nodesToRemove: [Node] = []
+        if let firstPartial {
+            var pending = Array(firstPartial.children.reversed())
+            while let node = pending.popLast() {
+                if contains(node) {
+                    nodesToRemove.append(node)
+                } else if partiallyContains(node) {
+                    pending.append(contentsOf: node.children.reversed())
+                }
+            }
+        }
+        if !containedRange.isEmpty {
+            nodesToRemove.append(contentsOf: ancestor.children[containedRange])
+        }
+        if let lastPartial {
+            var pending = Array(lastPartial.children.reversed())
+            while let node = pending.popLast() {
+                if contains(node) {
+                    nodesToRemove.append(node)
+                } else if partiallyContains(node) {
+                    pending.append(contentsOf: node.children.reversed())
+                }
             }
         }
 
@@ -376,13 +422,10 @@ package final class DOMRange {
         }
 
         let ancestor = commonAncestorContainer
-        let firstPartiallyContainedChild: Node? =
-            originalStartNode.contains(originalEndNode)
-            ? nil : ancestor.children.first { partiallyContains($0) }
-        let lastPartiallyContainedChild: Node? =
-            originalEndNode.contains(originalStartNode)
-            ? nil : ancestor.children.last { partiallyContains($0) }
-        let containedChildren = ancestor.children.filter { contains($0) }
+        let (firstPartiallyContainedChild, containedRange, lastPartiallyContainedChild) =
+            boundaryPartition(in: ancestor)
+        let containedChildren =
+            containedRange.isEmpty ? [] : Array(ancestor.children[containedRange])
         if containedChildren.contains(where: { $0.tag == "#doctype" }) {
             throw DOMRangeError.hierarchyRequest
         }
@@ -464,19 +507,15 @@ package final class DOMRange {
         if originalStartNode === originalEndNode && originalStartNode.isCharacterData {
             let clone = try originalStartNode.clone(in: fragment.ownerDocument, subtree: false, step: step)
             clone.domData = originalStartNode.domData.substring(originalStartOffset..<originalEndOffset)
-            fragment.append(clone)
+            fragment.appendClonedChild(clone)
             return fragment
         }
 
         let ancestor = commonAncestorContainer
-        let firstPartiallyContainedChild: Node? =
-            originalStartNode.contains(originalEndNode)
-            ? nil : ancestor.children.first { partiallyContains($0) }
-        let lastPartiallyContainedChild: Node? =
-            originalEndNode.contains(originalStartNode)
-            ? nil : ancestor.children.last { partiallyContains($0) }
-        let containedChildren = ancestor.children.filter { contains($0) }
-        if containedChildren.contains(where: { $0.tag == "#doctype" }) {
+        let (firstPartiallyContainedChild, containedRange, lastPartiallyContainedChild) =
+            boundaryPartition(in: ancestor)
+        let containedSlice = ancestor.children[containedRange]
+        if containedSlice.contains(where: { $0.tag == "#doctype" }) {
             throw DOMRangeError.hierarchyRequest
         }
 
@@ -490,10 +529,10 @@ package final class DOMRange {
                 clone.domData = originalStartNode.domData.substring(
                     originalStartOffset..<originalStartNode.domData.utf16Count
                 )
-                fragment.append(clone)
+                fragment.appendClonedChild(clone)
             } else {
                 let clone = try first.clone(in: fragment.ownerDocument, subtree: false, step: step)
-                fragment.append(clone)
+                fragment.appendClonedChild(clone)
                 let subrange = DOMRange(
                     startContainer: originalStartNode,
                     startOffset: originalStartOffset,
@@ -505,19 +544,19 @@ package final class DOMRange {
             }
         }
 
-        for child in containedChildren {
+        for child in containedSlice {
             let clone = try child.clone(in: fragment.ownerDocument, subtree: true, step: step)
-            fragment.append(clone)
+            fragment.appendClonedChild(clone)
         }
 
         if let last = lastPartiallyContainedChild {
             if last.isCharacterData {
                 let clone = try originalEndNode.clone(in: fragment.ownerDocument, subtree: false, step: step)
                 clone.domData = originalEndNode.domData.substring(0..<originalEndOffset)
-                fragment.append(clone)
+                fragment.appendClonedChild(clone)
             } else {
                 let clone = try last.clone(in: fragment.ownerDocument, subtree: false, step: step)
-                fragment.append(clone)
+                fragment.appendClonedChild(clone)
                 let subrange = DOMRange(
                     startContainer: last,
                     startOffset: 0,
