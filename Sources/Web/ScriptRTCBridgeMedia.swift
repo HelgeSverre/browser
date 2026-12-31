@@ -348,7 +348,9 @@ final class ScriptRTCMediaBridge {
         { [endpoints] mid, frame in endpoints[mid]?.receive(frame) }
     }
 
-    func requestKeyFrame(mid: String) { endpoints[mid]?.requestKeyFrame() }
+    var requestKeyFrame: @Sendable (String) -> Void {
+        { [endpoints] mid in endpoints[mid]?.requestKeyFrame() }
+    }
 
     func remove(mid: String, sender: ScriptRTCRtpSender?, receiver: ScriptRTCRtpReceiver?) {
         activeMids.remove(mid)

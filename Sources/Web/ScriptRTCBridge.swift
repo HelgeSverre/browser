@@ -11,6 +11,13 @@ final class ScriptRTCEventQueue {
     struct Reply: Sendable {
         let identifier: Int
         let event: PeerTransport.Event
+
+        var isChannelTraffic: Bool {
+            switch event {
+            case .message, .bufferedAmountDrained: true
+            default: false
+            }
+        }
     }
 
     let inbox = DocumentInbox<Reply>()
@@ -34,22 +41,19 @@ final class ScriptRTCEventQueue {
         guard let ready = nextDeadline, deadline.map({ ready <= $0 }) ?? true,
             let first = inbox.take(before: deadline)
         else { return false }
-        yieldedAt = nil
         let start = now()
+        // A continuous stream must never leave a stale timestamp at the
+        // front of the queue ahead of unrelated input and capture tasks.
+        defer { yieldedAt = now() }
         try dispatch(first.message)
-        guard case .message = first.message.event else { return true }
+        guard first.message.isChannelTraffic else { return true }
         // Give older input, timers and media a turn ahead of the backlog
         // once a frame's worth of script time has elapsed.
         let limit = start + .seconds(1.0 / 60)
-        while let next = inbox.first, next.ready <= start, case .message = next.message.event {
-            let current = now()
-            if current >= limit {
-                yieldedAt = current
-                break
-            }
+        while let next = inbox.first, next.ready <= start, next.message.isChannelTraffic, now() < limit {
             checkpoint()
             // A microtask can close a connection and remove pending events.
-            guard let candidate = inbox.first, case .message = candidate.message.event,
+            guard let candidate = inbox.first, candidate.message.isChannelTraffic,
                 let reply = inbox.take(before: start)
             else { break }
             try dispatch(reply.message)

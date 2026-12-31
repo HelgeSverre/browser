@@ -1091,14 +1091,24 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         guard transportDelivery == nil else { return }
         let stream = transport.events
         let receiveFrame = mediaBridge.receiveFrame
+        let requestKeyFrame = mediaBridge.requestKeyFrame
         let task = Task {
             for await event in stream {
                 guard !Task.isCancelled else { return }
-                // RTP fragments do not run script. Waiting for a DOM task per
-                // fragment puts decoding behind layout and delays signaling.
-                if case .mediaFrame(let mid, let frame) = event {
+                // Do not schedule a document task for each packet or
+                // diagnostic. Only picture loss needs action on RTCP here.
+                switch event {
+                case .mediaFrame(let mid, let frame):
                     receiveFrame(mid, frame)
-                } else {
+                case .rtcp(let mid, let packets):
+                    if packets.contains(where: { if case .pictureLossIndication = $0 { true } else { false } }
+                    ) {
+                        requestKeyFrame(mid)
+                    }
+                case .mediaError, .error:
+                    // Typed state events carry the observable changes.
+                    break
+                default:
                     deliver(event)
                 }
             }
@@ -1315,25 +1325,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 try channel.closed(on: object, events: events)
             }
 
-        case .mediaFrame:
-            break  // Routed to the decoder by the transport task.
-
         case .mediaState(let mid, let state):
             mediaBridge.transportStateChanged(mid: mid, state: state)
 
-        case .rtcp(let mid, let packets):
-            if packets.contains(where: { if case .pictureLossIndication = $0 { true } else { false } }) {
-                mediaBridge.requestKeyFrame(mid: mid)
-            }
-
-        case .mediaError:
-            break
-
-        case .error:
-            // A diagnostic can come from any layer (for example, a rejected
-            // candidate or a DTLS alert). Typed state events are the source
-            // of truth for the ICE and aggregate connection state machines.
-            break
+        case .mediaFrame, .rtcp, .mediaError, .error:
+            break  // Handled by the transport task.
         }
     }
 
