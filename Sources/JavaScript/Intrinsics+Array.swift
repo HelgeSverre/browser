@@ -1122,8 +1122,28 @@ extension JSInterpreter {
             var offset = 0
             while offset < array.arrayLength {
                 try step()
-                let value =
+                let isFast =
                     offset < array.elements.count && array.elements.isComplete && !array.isProxy
+                if isFast {
+                    let elemPtr = array.elements.storage(at: offset)
+                    if elemPtr.words.pointee.isReferenceFree {
+                        var savedWords = elemPtr.words.pointee
+                        let resultSlot = try session.invoke(2) { args, used in
+                            if used > 0 { args.words.pointee = savedWords }
+                            if used > 1 { (args + 1).setNumber(Double(offset)) }
+                        }
+                        withUnsafePointer(to: &savedWords) { wordsPtr in
+                            wordsPtr.withMemoryRebound(to: JSValue.self, capacity: 1) { valuePtr in
+                                groups.appendToGroup(resultSlot, valuePtr) { makePooledArray() }
+                            }
+                        }
+                        if !resultSlot.words.pointee.isReferenceFree { resultSlot.end() }
+                        offset += 1
+                        continue
+                    }
+                }
+                let value =
+                    isFast
                     ? array.elements[offset]
                     : try element(of: array, at: Double(offset))
                 let resultSlot = try session.invoke(2) { args, used in
@@ -1134,7 +1154,7 @@ extension JSInterpreter {
                 withUnsafePointer(to: &itemValue) { valuePtr in
                     groups.appendToGroup(resultSlot, valuePtr) { makePooledArray() }
                 }
-                if !resultSlot.holdsPlainData { resultSlot.end() }
+                if !resultSlot.words.pointee.isReferenceFree { resultSlot.end() }
                 offset += 1
             }
         }
@@ -1174,13 +1194,35 @@ extension JSInterpreter {
             var offset = 0
             while offset < array.arrayLength {
                 try step()
-                let value =
-                    offset < array.elements.count && array.elements.isComplete && !array.isProxy
-                    ? array.elements[offset]
-                    : try element(of: array, at: Double(offset))
-                let resultSlot = try session.invoke(2) { args, used in
-                    if used > 0 { args.initialize(to: value) }
-                    if used > 1 { (args + 1).setNumber(Double(offset)) }
+                let value: JSValue
+                let resultSlot: UnsafeMutablePointer<JSValue>
+                if offset < array.elements.count && array.elements.isComplete && !array.isProxy {
+                    let elemPtr = array.elements.storage(at: offset)
+                    if elemPtr.words.pointee.isReferenceFree {
+                        let savedWords = elemPtr.words.pointee
+                        resultSlot = try session.invoke(2) { args, used in
+                            if used > 0 { args.words.pointee = savedWords }
+                            if used > 1 { (args + 1).setNumber(Double(offset)) }
+                        }
+                        var copy = savedWords
+                        value = withUnsafePointer(to: &copy) {
+                            $0.withMemoryRebound(to: JSValue.self, capacity: 1) { $0.pointee }
+                        }
+                    } else {
+                        let elem = elemPtr.pointee
+                        value = elem
+                        resultSlot = try session.invoke(2) { args, used in
+                            if used > 0 { args.initialize(to: elem) }
+                            if used > 1 { (args + 1).setNumber(Double(offset)) }
+                        }
+                    }
+                } else {
+                    let elem = try element(of: array, at: Double(offset))
+                    value = elem
+                    resultSlot = try session.invoke(2) { args, used in
+                        if used > 0 { args.initialize(to: elem) }
+                        if used > 1 { (args + 1).setNumber(Double(offset)) }
+                    }
                 }
                 if let packed = resultSlot.words.pointee.inlinePackedASCII {
                     if let cached = lastPacked0,

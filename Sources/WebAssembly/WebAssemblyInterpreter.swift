@@ -1372,6 +1372,33 @@ struct WebAssemblyInterpreter {
                     repeats: true
                 )
                 labelCount += 1
+                // A zero-parameter, stack-neutral loop can run one iteration at a time
+                // without materializing its operands. Keep the regular label for end.
+                if params == 0, !checkStackLimit, !hasFuel, side == nil,
+                    let cache = instance.scalarLoops, let memBase,
+                    instance.storage.primaryMemory?.isShared == false,
+                    let run = cache.iteration(code: code + pc, count: Int(instr.a) - pc, locals: sp - base)
+                {
+                    let start = pc
+                    while true {
+                        let result = run(bits + base, memBase, memCount)
+                        if result == 0 {
+                            pc = Int(instr.a)
+                            break
+                        }
+                        // A negative result encodes the trapping instruction. Otherwise
+                        // poll at the taken backedge, exactly as for interpreted br_if.
+                        try flushSteps(
+                            pc: result < 0 ? start - result : Int(instr.a),
+                            blockStart: &blockStart,
+                            hasFuel: hasFuel,
+                            fuelRemaining: &fuelRemaining,
+                            pollRemaining: &pollRemaining
+                        )
+                        if result < 0 { throw WebAssemblyTrap.memoryOutOfBounds }
+                        blockStart = start
+                    }
+                }
 
             case CompiledOpcode.ifThen.rawValue:
                 sp -= 1

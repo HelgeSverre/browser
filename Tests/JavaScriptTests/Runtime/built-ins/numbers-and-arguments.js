@@ -149,6 +149,37 @@ describe("coercion and numeric formatting", () => {
         expect(Math.hypot(3, 4)).toBe(5);
     });
 
+    test("number methods convert their arguments alike for every kind of value", () => {
+        expect((255).toString(16)).toBe("ff");
+        expect((255).toString(undefined)).toBe("255");
+        expect((255).toString(2.9)).toBe("11111111");
+        expect((255).toString("16")).toBe("ff");
+        expect(new Number(255).toString(16)).toBe("ff");
+        expect(() => (255).toString(1)).toThrow(RangeError);
+        expect(() => (255).toString(37)).toThrow(RangeError);
+        expect((1.5).toFixed()).toBe("2");
+        expect((1.25).toFixed(NaN)).toBe("1");
+        expect((1e21).toFixed(2)).toBe("1e+21");
+        expect(() => (1).toFixed(101)).toThrow(RangeError);
+        expect(() => (1).toFixed(-1)).toThrow(RangeError);
+        expect((123.456).toPrecision()).toBe("123.456");
+        expect((123.456).toPrecision(undefined)).toBe("123.456");
+        expect(NaN.toPrecision(200)).toBe("NaN");
+        expect(() => (1).toPrecision(NaN)).toThrow(RangeError);
+        expect(() => (1).toPrecision(0)).toThrow(RangeError);
+        expect(parseInt(1e21)).toBe(1);
+        expect(parseInt(0.0000005)).toBe(5);
+        expect(parseInt("0x1f")).toBe(31);
+        expect(parseInt("1f", NaN)).toBe(1);
+        expect(parseInt("z", 37)).toBe(NaN);
+        expect(parseInt("Zz", 36)).toBe(1295);
+        expect(parseInt("9007199254740993")).toBe(9007199254740992);
+        expect(parseInt("  -12px", undefined)).toBe(-12);
+        expect(parseInt({ toString() { return "7"; } })).toBe(7);
+        expect(parseFloat(2.5e-7)).toBe(2.5e-7);
+        expect(parseFloat("  .5e1x")).toBe(5);
+    });
+
     test("URI encoding protects reserved characters according to its mode", () => {
         expect(encodeURIComponent("a b&c/é")).toBe("a%20b%26c%2F%C3%A9");
         expect(encodeURI("a b&c/é")).toBe("a%20b&c/%C3%A9");

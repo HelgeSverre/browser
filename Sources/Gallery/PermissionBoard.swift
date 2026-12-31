@@ -181,11 +181,13 @@ extension Board {
         )
         inUse.width = PermissionPromptStyle.wideWidth
         inUse.devices = [camera(preview: false), microphone]
-        inUse.middleAction = Model.Action(
-            title: "Stop Camera and Microphone",
-            kind: .secondary,
-            identifier: "stop"
-        )
+        inUse.middleActions = [
+            Model.Action(
+                title: "Stop Camera and Microphone",
+                kind: .secondary,
+                identifier: "stop"
+            )
+        ]
         inUse.permissionsTitle = "Permissions for this site"
         inUse.permissions = [
             permission(.camera, "Camera", "Allowed this time"),
@@ -194,12 +196,77 @@ extension Board {
             permission(.bell, "Notifications", "Block"),
         ]
 
+        func sound(microphone: String?) -> [Model.Fact] {
+            [
+                Model.Fact(
+                    icon: microphone == nil ? .microphoneOff : .microphone,
+                    label: "Microphone",
+                    value: microphone ?? "Not in use",
+                    identifier: "sound.microphone"
+                ),
+                Model.Fact(
+                    icon: .speaker,
+                    label: "Speaker",
+                    value: "System default",
+                    identifier: "sound.speaker"
+                ),
+                Model.Fact(
+                    icon: .muted,
+                    label: "Computer audio",
+                    value: "Not shared",
+                    identifier: "sound.computer"
+                ),
+            ]
+        }
+
+        // The macOS picker is open. The prompt names the site and has nothing to answer.
+        var choose = Model(icon: .screen, tone: .ask, title: "Choose what example.org can see")
+        choose.details = [
+            "Pick a window or screen in the macOS picker, or close the picker to cancel. "
+                + "The site sees only what you pick, until you stop sharing."
+        ]
+        choose.factsTitle = "Sound"
+        choose.facts = sound(microphone: nil)
+
+        var denied = Model(icon: .screenOff, tone: .quiet, title: "Browser can’t share your screen")
+        denied.details = [
+            "macOS has screen recording turned off for Browser. example.org keeps waiting until you try "
+                + "again or close this.",
+            "macOS may ask you to reopen Browser after you turn it on.",
+        ]
+        denied.middleActions = [
+            Model.Action(title: "Open System Settings", kind: .secondary, identifier: "settings")
+        ]
+        denied.actions = [
+            Model.Action(title: "Not Now", kind: .secondary, identifier: "later"),
+            Model.Action(title: "Try Again", kind: .primary, identifier: "retry"),
+        ]
+
         var screen = Model(icon: .screen, tone: .live, title: "example.org can see one of your windows")
         screen.details = ["You chose it in the macOS picker. The site sees nothing else on your screen."]
-        screen.sources = [Model.Source(title: "Quarterly plan", detail: "Window in another app")]
-        screen.actions = [
-            Model.Action(title: "Share Something Else", kind: .secondary, identifier: "change"),
-            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop"),
+        screen.sources = [Model.Source(title: "Quarterly plan", detail: "Window in Slides")]
+        screen.factsTitle = "Sound"
+        screen.facts = sound(microphone: nil)
+        screen.middleActions = [
+            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing")
+        ]
+
+        // Sharing during a call, with a device name too long for its row.
+        var call = Model(
+            icon: .screen,
+            tone: .live,
+            title: "example.org can see your screen and is using your microphone"
+        )
+        call.details = [
+            "You chose it in the macOS picker. The site sees everything on that screen, notifications "
+                + "included."
+        ]
+        call.sources = [Model.Source(title: "Entire screen", detail: "Everything on one display")]
+        call.factsTitle = "Sound"
+        call.facts = sound(microphone: "Conference room ceiling microphone array, left channel")
+        call.middleActions = [
+            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing"),
+            Model.Action(title: "Stop Microphone", kind: .secondary, identifier: "stop"),
         ]
 
         var blocked = Model(
@@ -241,7 +308,9 @@ extension Board {
         return [
             Scene(name: "ask-media", model: media), Scene(name: "ask-location", model: location),
             Scene(name: "system", model: system), Scene(name: "in-use", model: inUse),
-            Scene(name: "screen", model: screen), Scene(name: "blocked", model: blocked),
+            Scene(name: "share-choose", model: choose), Scene(name: "share-denied", model: denied),
+            Scene(name: "screen", model: screen), Scene(name: "share-call", model: call),
+            Scene(name: "blocked", model: blocked),
             Scene(name: "quiet", model: notifications), Scene(name: "output", model: output),
         ]
     }

@@ -29,12 +29,27 @@
 
         private let lock = NSLock()
         private let enabled: Bool
+        private let microphoneSamples: [Int16]
         private var sources: [UUID: TestMediaCaptureSource] = [:]
 
         /// `testing` is only used by the Browser test target. BrowserTab always
         /// relies on the process-level opt-in above.
-        init(testing: Bool = false) {
+        init(testing: Bool = false, samples: [Int16] = []) {
             enabled = Self.isEnabled || testing
+            if testing {
+                microphoneSamples = samples
+            } else if enabled, let path = ProcessInfo.processInfo.environment["BROWSER_TEST_MICROPHONE_PCM"],
+                let bytes = try? Data(contentsOf: URL(fileURLWithPath: path)), bytes.count.isMultiple(of: 2)
+            {
+                // Loop a mono 48 kHz, signed little-endian 16-bit recording instead of the tone.
+                microphoneSamples = bytes.withUnsafeBytes { raw in
+                    stride(from: 0, to: raw.count, by: 2).map {
+                        Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0, as: Int16.self))
+                    }
+                }
+            } else {
+                microphoneSamples = []
+            }
         }
 
         func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
@@ -151,6 +166,7 @@
                 variant: variant,
                 videoSettings: videoSettings,
                 audioSettings: audioSettings,
+                microphoneSamples: microphoneSamples,
                 stopped: { [weak self] in self?.removeSource(identifier) }
             )
             lock.withLock { sources[identifier] = source }
@@ -188,6 +204,7 @@
     private final class TestMediaCaptureSource: ScriptMediaRawFrameSource, @unchecked Sendable {
         private let kind: ScriptMediaCaptureKind
         private let variant: Int
+        private let microphoneSamples: [Int16]
         private let stopped: @Sendable () -> Void
         private let lock = NSLock()
         private let queue: DispatchQueue
@@ -203,10 +220,12 @@
             variant: Int,
             videoSettings: ScriptVideoSettings?,
             audioSettings: ScriptAudioSettings?,
+            microphoneSamples: [Int16],
             stopped: @escaping @Sendable () -> Void
         ) {
             self.kind = kind
             self.variant = variant
+            self.microphoneSamples = microphoneSamples
             self.stopped = stopped
             currentVideoSettings = videoSettings
             currentAudioSettings = audioSettings
@@ -346,13 +365,19 @@
             else { return nil }
             let frames = max(1, sampleRate / 100)
             let frequency = variant == 0 ? 220.0 : 330.0
-            let start = Double(sequence * UInt64(frames))
+            let start = sequence * UInt64(frames)
             var samples = [Int16]()
             samples.reserveCapacity(frames * settings.channelCount)
             for frame in 0..<frames {
-                let value = Int16(
-                    (sin(2 * .pi * frequency * (start + Double(frame)) / Double(sampleRate)) * 768).rounded()
-                )
+                let index = start + UInt64(frame)
+                let value: Int16
+                if microphoneSamples.isEmpty {
+                    value = Int16(
+                        (sin(2 * .pi * frequency * Double(index) / Double(sampleRate)) * 768).rounded()
+                    )
+                } else {
+                    value = microphoneSamples[Int(index % UInt64(microphoneSamples.count))]
+                }
                 for _ in 0..<settings.channelCount { samples.append(value) }
             }
             guard

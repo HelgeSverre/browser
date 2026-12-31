@@ -310,6 +310,24 @@ struct ScriptWebRTCTests {
         )
     }
 
+    @Test func idlePageKeepsListeningForTransportEventsUntilPeerCloses() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: "<script>const pc = new RTCPeerConnection();</script>",
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let (_, wake) = AsyncStream<Void>.makeStream()
+        defer { wake.finish() }
+
+        #expect(page.observeTasks(wake).fetching)
+        #expect(page.observeTasks(wake, waitForPaint: true).fetching)
+        let scripts = try #require(page.scripts)
+        _ = try scripts.context.evaluate("pc.close()")
+        #expect(!page.observeTasks(wake).fetching)
+    }
+
     @Test func dataChannelPropertiesValidationNegotiationAndClosing() async throws {
         let session = BrowserSession()
         let page = Page(

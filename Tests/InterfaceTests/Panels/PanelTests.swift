@@ -367,6 +367,16 @@ struct PanelTests {
         #expect(!inner.isShown)
         #expect(innerReasons == [.parentChanged])
         #expect(reasons == [.lostKey, .programmatic])
+
+        // A panel that tells what happens in a system window stays when that window takes focus.
+        outer.show(relativeTo: host.anchor)
+        outer.staysOpenWithoutKey = true
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: outer.window)
+        #expect(outer.isShown)
+        outer.staysOpenWithoutKey = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: outer.window)
+        #expect(!outer.isShown)
+        #expect(reasons == [.lostKey, .programmatic, .lostKey])
     }
 
     @Test func aPanelTellsWhyItClosed() throws {

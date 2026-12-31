@@ -176,6 +176,13 @@ struct ScriptPolicy: Sendable {
         )
     }
 
+    /// CSP uses script-src (or default-src) for compilation, even with script-src-elem.
+    var allowsWebAssemblyCompilation: Bool {
+        evalPolicies.allSatisfy { _, tokens in
+            tokens.contains("'wasm-unsafe-eval'") || tokens.contains("'unsafe-eval'")
+        }
+    }
+
     func allowsEval(report: (_ policy: String, _ includeSample: Bool) -> Void) -> Bool {
         var allowed = true
         for (policy, tokens) in evalPolicies {

@@ -82,6 +82,45 @@ struct WorkerMessagingTests {
         #expect(try !host.deliverNext())
     }
 
+    @Test func renderMessagesYieldToOtherPortsAndRunMicrotasksBetweenEvents() throws {
+        let context = JSContext()
+        let host = WorkerHost(context: context, base: URL(string: "https://example.invalid")!)
+        defer { host.close() }
+        let receiver = PortQueue(receivesAudioQuanta: true)
+        let sender = PortQueue()
+        receiver.entangle(with: sender)
+        let ports = host.events.ports
+        context.globalObject["readPort"] = .object(ports.adopt(receiver))
+        context.globalObject["writePort"] = .object(ports.adopt(sender))
+        try context.evaluate(
+            """
+            const log = [], c = new MessageChannel();
+            c.port2.onmessage = e => log.push(e.data);
+            readPort.onmessage = e => {
+              log.push(e.data);
+              Promise.resolve().then(() => log.push(-e.data));
+              if (e.data === 1) writePort.postMessage(5);
+            };
+            writePort.postMessage(1);
+            writePort.postMessage(2);
+            c.port1.postMessage(3);
+            writePort.postMessage(4);
+            """
+        )
+        let time = ContinuousClock.now
+        func deliver() throws {
+            let delivered = try ports.deliverNext(now: { time }) { try context.performMicrotaskCheckpoint() }
+            #expect(delivered)
+            try context.performMicrotaskCheckpoint()
+        }
+        try deliver()
+        #expect(try context.evaluate("log.join()").description == "1,-1,2,-2")
+        try deliver()
+        #expect(try context.evaluate("log.join()").description == "1,-1,2,-2,3")
+        try deliver()
+        #expect(try context.evaluate("log.join()").description == "1,-1,2,-2,3,4,-4,5,-5")
+    }
+
     @Test func portTransferIsAtomicAndPreservesAliases() throws {
         let context = JSContext()
         DOMException.install(in: context)

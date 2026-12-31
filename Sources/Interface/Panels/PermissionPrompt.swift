@@ -48,6 +48,12 @@ public enum PermissionPromptStyle {
     public static let sourceGap = Space.x12
     public static let sourceLineGap = Space.x2
 
+    /// A row that states one thing: an icon, a name and, at the trailing edge, its value.
+    public static let factRow: CGFloat = 22
+    public static let factRowGap = Space.x4
+    /// The least room between a fact's name and its value.
+    public static let factGap = Space.x12
+
     public static let permissionHeading = TextStyle.labelStrong
     /// Under the heading above the site's answers.
     public static let permissionHeadingGap = Space.x8
@@ -131,8 +137,10 @@ public final class PermissionPrompt: KitView {
     private var detailLabels: [WrappedLabel] = []
     private var deviceRows: [DeviceRow] = []
     private var sourceRows: [SourceRow] = []
+    private var factHeading: Label?
+    private var factRows: [FactRow] = []
     private var radio: RadioList?
-    private var middle: Button?
+    private var middles: [Button] = []
     private var rule: NSView?
     private var permissionHeading: Label?
     private var permissionRows: [PermissionRow] = []
@@ -238,6 +246,20 @@ public final class PermissionPrompt: KitView {
             return row
         }
 
+        factHeading = nil
+        if !model.facts.isEmpty, !model.factsTitle.isEmpty {
+            let heading = Label(model.factsTitle, style: PermissionPromptStyle.permissionHeading)
+            heading.automationIdentifier = identifier("facts")
+            addSubview(heading)
+            factHeading = heading
+        }
+        factRows = model.facts.map { fact in
+            let row = FactRow(fact)
+            row.automationIdentifier = identifier(fact.identifier)
+            addSubview(row)
+            return row
+        }
+
         radio = nil
         if !model.choices.isEmpty {
             let list = RadioList(
@@ -255,7 +277,7 @@ public final class PermissionPrompt: KitView {
             radio = list
         }
 
-        middle = model.middleAction.map(button)
+        middles = model.middleActions.map(button)
 
         rule = nil
         permissionHeading = nil
@@ -424,6 +446,21 @@ public final class PermissionPrompt: KitView {
             y += SourceRow.height
         }
 
+        if !factRows.isEmpty {
+            y += style.gap
+            if let factHeading {
+                let height = factHeading.fittingSize.height
+                let line = NSRect(x: left, y: y, width: content, height: height)
+                place(factHeading, x: left, width: content, row: line)
+                y += height + style.permissionHeadingGap
+            }
+            for (index, row) in factRows.enumerated() {
+                if index > 0 { y += style.factRowGap }
+                place(row, NSRect(x: left, y: y, width: content, height: style.factRow))
+                y += style.factRow
+            }
+        }
+
         if let radio {
             y += style.gap
             let height = radio.intrinsicContentSize.height
@@ -431,8 +468,8 @@ public final class PermissionPrompt: KitView {
             y += height
         }
 
-        if let middle {
-            y += style.gap
+        for (index, middle) in middles.enumerated() {
+            y += index == 0 ? style.gap : style.buttonGap
             place(middle, NSRect(x: left, y: y, width: content, height: Height.control))
             y += Height.control
         }
@@ -519,6 +556,8 @@ public final class PermissionPrompt: KitView {
             row.preview?.apply(appearance)
         }
         for row in sourceRows { row.apply(appearance) }
+        factHeading?.ink = appearance.heading
+        for row in factRows { row.apply(appearance) }
         rule?.layer?.backgroundColor = appearance.rule.cgColor
         permissionHeading?.ink = appearance.heading
         for row in permissionRows {
@@ -542,8 +581,10 @@ public final class PermissionPrompt: KitView {
             if let meter = row.meter { children.append(meter) }
         }
         children += sourceRows
+        if let factHeading { children.append(factHeading) }
+        children += factRows
         if let radio { children.append(radio) }
-        if let middle { children.append(middle) }
+        children += middles
         if let permissionHeading { children.append(permissionHeading) }
         children += permissionRows.map(\.selector)
         if let rememberBox { children.append(rememberBox) }
@@ -707,6 +748,78 @@ public final class PermissionPrompt: KitView {
         override func accessibilityValue() -> Any? {
             [source.title, source.detail].filter { !$0.isEmpty }.joined(separator: ", ")
         }
+        override func accessibilityChildren() -> [Any]? { [] }
+    }
+
+    /// One thing the prompt states: an icon and a name, with the value at the trailing edge. A value
+    /// too long for the row is cut at its end and read whole by assistive technology.
+    private final class FactRow: NSView {
+        private let fact: PermissionPromptModel.Fact
+        private let icon: IconView
+        private let name = Label()
+        private let value = Label()
+
+        init(_ fact: PermissionPromptModel.Fact) {
+            self.fact = fact
+            icon = IconView(fact.icon, side: PermissionPromptStyle.permissionIcon)
+            super.init(frame: .zero)
+            name.text = fact.label
+            value.text = fact.value
+            for label in [name, value] {
+                label.takesPointer = false
+                label.setAccessibilityElement(false)
+            }
+            for view in [icon, name, value] { addSubview(view) }
+            toolTip = fact.value
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            let style = PermissionPromptStyle.self
+            let inset = Label.inset
+            func centred(_ height: CGFloat) -> CGFloat { ((bounds.height - height) / 2).rounded() }
+            icon.frame = NSRect(
+                x: 0,
+                y: centred(style.permissionIcon),
+                width: style.permissionIcon,
+                height: style.permissionIcon
+            )
+            // The name is shown whole; the value takes what is left and ends at the trailing edge.
+            let nameX = style.permissionIcon + style.permissionIconGap
+            let nameWidth = min(name.textWidth, max(0, bounds.width - nameX))
+            let nameHeight = name.fittingSize.height
+            name.frame = NSRect(
+                x: nameX - inset,
+                y: centred(nameHeight),
+                width: nameWidth + 2 * inset,
+                height: nameHeight
+            )
+            let room = max(0, bounds.width - nameX - nameWidth - style.factGap)
+            let valueWidth = min(value.textWidth, room)
+            let valueHeight = value.fittingSize.height
+            value.frame = NSRect(
+                x: bounds.width - valueWidth - inset,
+                y: centred(valueHeight),
+                width: valueWidth + 2 * inset,
+                height: valueHeight
+            )
+        }
+
+        func apply(_ appearance: PermissionPromptAppearance) {
+            icon.ink = appearance.permissionIcon
+            name.ink = appearance.title
+            value.ink = appearance.detail
+        }
+
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+        override func accessibilityLabel() -> String? { fact.label }
+        override func accessibilityValue() -> Any? { fact.value }
         override func accessibilityChildren() -> [Any]? { [] }
     }
 }

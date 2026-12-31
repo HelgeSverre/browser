@@ -413,19 +413,15 @@ extension JSInterpreter {
         _ captures: UnsafePointer<Int>
     ) throws -> JSObject {
         let count = program.groupCount + 1
-        let slotClass = JSSlotBuffer.sizeClass(for: 3)
-        let slots = JSSlotBuffer.allocate(slotClass)
-        slots.initialize(to: .number(Double(captures[0])))
-        (slots + 1).initialize(to: .string(text))
-        (slots + 2).initialize(to: .undefined)
-        let result = JSObject(
-            prototype: arrayPrototype,
-            kind: .array,
-            shape: realm.shapes.matchResult,
-            slots,
-            slotClass
-        )
-        realm.add(result)
+        // An array of the realm's pool, which a dropped result goes back to.
+        let result = makeArray()
+        withUnsafeTemporaryAllocation(of: JSValue.self, capacity: 3) { fields in
+            fields.initializeElement(at: 0, to: .number(Double(captures[0])))
+            fields.initializeElement(at: 1, to: .string(text))
+            fields.initializeElement(at: 2, to: .undefined)
+            result.initializeStored(realm.shapes.matchResult, fields)
+            _ = fields.deinitialize()
+        }
         if count == 1 {
             result.appendElement(capture(0, input, captures))
         } else {
@@ -480,7 +476,13 @@ extension JSInterpreter {
             return object
         }
         let object = makeObject(prototype: nil)
-        object.initializeStored(shape, names.map { Self.value(of: $0.groups, capture) })
+        withUnsafeTemporaryAllocation(of: JSValue.self, capacity: names.count) { values in
+            for index in 0..<names.count {
+                values.initializeElement(at: index, to: Self.value(of: names[index].groups, capture))
+            }
+            object.initializeStored(shape, values)
+            _ = values.deinitialize()
+        }
         return object
     }
 

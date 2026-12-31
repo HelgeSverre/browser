@@ -33,7 +33,7 @@ extension BrowserWindow {
 
     private func openChip(at index: Int) {
         guard let tab = shown, !permissionPanel.wasClosed(by: NSApp.currentEvent) else { return }
-        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site)
+        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site, shared: tab.sharedSurfaces)
         guard chips.indices.contains(index) else {
             let shown = serverChips(for: tab)
             if shown.indices.contains(index - chips.count) { open(shown[index - chips.count], of: tab) }
@@ -67,7 +67,7 @@ extension BrowserWindow {
         }
         address.showsSite = tab.site != nil
         address.leadingIcon = tab.folder?.chromeIcon ?? .search
-        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site)
+        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site, shared: tab.sharedSurfaces)
         address.setChips(
             chips.map { ($0.icons, $0.title, $0.tone) }
                 + serverChips(for: tab).map { ([$0.icon], $0.title, .quiet) }

@@ -135,3 +135,11 @@
     }
 
 #endif
+
+extension JSContext {
+    /// Each WebAssembly instance owns its code and releases the pool with its loop cache.
+    package func makeWasmCodeAllocator() -> (([UInt32]) -> UnsafeRawPointer?)? {
+        guard limits.jitMode != .off, JSJITCodePool.isSupported else { return nil }
+        return JSJITCodePool().emit
+    }
+}

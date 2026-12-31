@@ -1472,9 +1472,8 @@ private actor HeadlessTarget {
             guard let current = page else { return }
             // A burst of messages can mutate styles faster than layout can
             // paint them. Keep each task and its microtask checkpoint, but
-            // share a rendering opportunity across already due tasks. Always
-            // sample geometry and install wakeups before going to sleep.
-            let deadline: ContinuousClock.Instant?
+            // share a rendering opportunity across already due tasks.
+            var deadline: ContinuousClock.Instant?
             let fetching: Bool
             let now = ContinuousClock.now
             if !runsDocumentTask, now < nextPresentation,
@@ -1483,15 +1482,25 @@ private actor HeadlessTarget {
                 deadline = due
                 fetching = false
             } else {
-                if !runsDocumentTask, current.automationNeedsPresentation {
+                let needsPresentation = !runsDocumentTask && current.automationNeedsPresentation
+                let deferred = needsPresentation && now < nextPresentation
+                if needsPresentation, !deferred {
                     let layout = current.makeLayout(viewport: viewport, scale: scale)
                     scrollOffset =
                         current.takeRequestedScroll(in: layout, preserving: scrollOffset) ?? scrollOffset
                     _ = layout.paint(scroll: scrollOffset)
                     pumpLayout = layout
+                    // If a frame overruns, give queued tasks at least as much
+                    // time as the frame took before starting the next one.
+                    let finished = ContinuousClock.now
+                    nextPresentation = finished + max(.seconds(1.0 / 60), finished - now)
                 }
                 (deadline, fetching) = current.observeTasks(wake)
-                nextPresentation = .now + .seconds(1.0 / 60)
+                if deferred {
+                    // A brief gap between events must neither force an early
+                    // paint nor lose the last observer sample when input stops.
+                    deadline = min(deadline ?? nextPresentation, nextPresentation)
+                }
             }
             if let deadline, deadline <= .now {
                 do {

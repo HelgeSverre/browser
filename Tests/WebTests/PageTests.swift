@@ -1436,6 +1436,43 @@ import Web
         )
     }
 
+    @Test func computedStyleOnlyMeasuresContainersForDependentElements() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  main { container-type: inline-size; direction: ltr }
+                  @container (width > 100px) { .conditional { direction: rtl } }
+                  small { font-size: 10cqw }
+                </style>
+                <main><div><span></span></div><small></small></main>
+                <script>
+                  const box = document.querySelector('main');
+                  const text = getComputedStyle(document.querySelector('span'));
+                  box.style.width = '150px';
+                  document.title = text.direction;
+                  setTimeout(() => {
+                    box.firstElementChild.className = 'conditional';
+                    const wide = text.direction;
+                    box.style.width = '80px';
+                    const narrow = text.direction;
+                    box.style.width = '120px';
+                    const font = getComputedStyle(document.querySelector('small')).fontSize;
+                    document.title = [wide, narrow, font].join(',');
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 320, height: 200)))
+        #expect(page.title == "ltr")
+        #expect(trace.count == 0)
+        #expect(try await page.runDueTask(session: session)?.title == "rtl,ltr,12px")
+    }
+
     @Test func onlyTheActiveDocumentStartsVisible() async throws {
         let page = Page(
             html: """

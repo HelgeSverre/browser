@@ -385,12 +385,22 @@ extension JSRegExpProgram {
                     )
                     least += minimum
                 } else {
+                    let set = sets[Int(operands[0])]
+                    let wide = input.wide.unsafelyUnwrapped
                     var repetitions = 0
                     while position < count, maximum < 0 || repetitions < maximum {
-                        let (value, length) = input.codePoint(at: position)
-                        guard sets[Int(operands[0])].contains(value) else { break }
-                        position += length
-                        repetitions += 1
+                        let unit = UInt32(wide[position])
+                        let value: UInt32
+                        let length: Int
+                        if unit & 0xFC00 != 0xD800 {
+                            value = unit
+                            length = 1
+                        } else {
+                            (value, length) = input.codePoint(at: position)
+                        }
+                        guard set.contains(value) else { break }
+                        position &+= length
+                        repetitions &+= 1
                         if repetitions <= minimum { least = position }
                     }
                     if repetitions < minimum { least = .max }

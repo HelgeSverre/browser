@@ -382,7 +382,7 @@ final class WorkerHost {
     }
     var hasBlockedWorker: Bool { endpoints.contains { $0.mailbox.isBackpressured } }
 
-    func deliverNext() throws -> Bool {
+    func deliverNext(checkpoint: (() throws -> Void)? = nil) throws -> Bool {
         if let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) {
             let endpoint = endpoints.remove(at: index)
             endpoints.append(endpoint)
@@ -395,7 +395,7 @@ final class WorkerHost {
             try shared.deliver()
             return true
         }
-        return try events.ports.deliverNext()
+        return try events.ports.deliverNext(checkpoint: checkpoint)
     }
 
     func close() {

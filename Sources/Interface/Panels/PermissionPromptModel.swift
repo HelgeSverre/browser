@@ -44,6 +44,21 @@ public struct PermissionPromptModel {
         }
     }
 
+    /// Something the prompt states and the user cannot change in it, such as which sound a site gets.
+    public struct Fact {
+        public var icon: Icon
+        public var label: String
+        public var value: String
+        public var identifier: String
+
+        public init(icon: Icon, label: String, value: String, identifier: String) {
+            self.icon = icon
+            self.label = label
+            self.value = value
+            self.identifier = identifier
+        }
+    }
+
     /// One row of the radio list.
     public struct Choice {
         public var title: String
@@ -97,8 +112,12 @@ public struct PermissionPromptModel {
     /// The rows of the radio list, such as the sound outputs.
     public var choices: [Choice]
     public var selectedChoice: Int
-    /// A button as wide as the prompt, such as "Stop Camera and Microphone".
-    public var middleAction: Action?
+    /// The heading above `facts`.
+    public var factsTitle: String
+    /// Rows that each state one thing, under the sources.
+    public var facts: [Fact]
+    /// Buttons as wide as the prompt, one under the other, such as "Stop Camera and Microphone".
+    public var middleActions: [Action]
     /// The heading above `permissions`.
     public var permissionsTitle: String
     /// The site's answers, each with a selector.
@@ -119,7 +138,9 @@ public struct PermissionPromptModel {
         sources = []
         choices = []
         selectedChoice = 0
-        middleAction = nil
+        factsTitle = ""
+        facts = []
+        middleActions = []
         permissionsTitle = ""
         permissions = []
         remember = nil

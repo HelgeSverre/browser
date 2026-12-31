@@ -57,6 +57,10 @@ public final class PopoverPanel: NSObject {
     /// larger view, as a context menu is, sets this.
     public var closesOnAnchorPress = false
 
+    /// Whether the panel stays open when another window takes keyboard focus. A panel that tells
+    /// what happens in a window of the system, which takes the focus for itself, sets this.
+    public var staysOpenWithoutKey = false
+
     public private(set) var isShown = false
     /// The edge the panel opened on, after any flip.
     public private(set) var edge = PopoverEdge.below
@@ -315,6 +319,7 @@ public final class PopoverPanel: NSObject {
     @objc private func lostKey(_ notification: Notification) {
         // A panel opened from this one took key status and gives it back when it closes.
         if mode == .interactive, hasInteractiveChild { return }
+        if staysOpenWithoutKey { return }
         close(.lostKey)
     }
 

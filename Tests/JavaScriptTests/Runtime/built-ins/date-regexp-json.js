@@ -245,6 +245,25 @@ describe("regular expressions", () => {
         expect(() => new RegExp("\\p{Changes_When_Case_Folded}", "u")).toThrow(SyntaxError);
     });
 
+    test("each match result is a new array with only its own properties", () => {
+        const word = /(\w)(\w)?/g;
+        const first = word.exec("ab c");
+        first.extra = 1;
+        first.push("x");
+        first.index = 99;
+        for (let i = 0; i < 50; i++) {
+            const dropped = /x(y)?/.exec("zx");
+            dropped.tag = i;
+            dropped.push(i);
+        }
+        const second = word.exec("ab c");
+        expect(second === first).toBe(false);
+        expect([second.index, second.length, second[0], second[1], second[2], second.input, second.groups])
+            .toEqual([3, 3, "c", "c", undefined, "ab c", undefined]);
+        expect(Object.keys(second)).toEqual(["0", "1", "2", "index", "input", "groups"]);
+        expect([first.index, first.length, first.extra, second.extra, second.tag]).toEqual([99, 4, 1, undefined, undefined]);
+    });
+
     test("Unicode string properties use longest matches and backtrack across set operations", () => {
         expect(/\p{RGI_Emoji}/v.exec("x👩‍🚀y")[0]).toBe("👩‍🚀");
         expect(/^(\p{RGI_Emoji})\u200D🚀$/v.exec("👩‍🚀")[1]).toBe("👩");

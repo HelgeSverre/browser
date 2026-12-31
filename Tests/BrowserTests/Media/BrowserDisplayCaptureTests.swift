@@ -1,7 +1,11 @@
 #if DEBUG
     import CoreVideo
+    import Foundation
+    import Profile
     import ScreenCaptureKit
+    import Synchronization
     import Testing
+    import Web
 
     @testable import Browser
 
@@ -12,6 +16,232 @@
 
             #expect(configuration.capturesAudio == false)
             #expect(configuration.pixelFormat == kCVPixelFormatType_32BGRA)
+        }
+
+        @Test func onlyARefusalByMacOSCanBeTriedAgain() {
+            let declined = NSError(
+                domain: SCStreamErrorDomain,
+                code: SCStreamError.Code.userDeclined.rawValue
+            )
+            let other = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.failedToStart.rawValue)
+            #expect(BrowserDisplayCaptureSource.failure(for: declined) == .denied)
+            #expect(BrowserDisplayCaptureSource.failure(for: other) == .unavailable)
+            #expect(BrowserDisplayCaptureSource.failure(for: nil) == .unavailable)
+        }
+    }
+
+    /// Stands in for the macOS picker: the test decides what the user picks.
+    private final class Picker: DisplaySurfacePicker, Sendable {
+        private struct State {
+            var begun: [UUID] = []
+            var cancelled: [UUID] = []
+            var completion: BrowserDisplayCapture.Completion?
+        }
+
+        private let state = Mutex(State())
+        var begun: Int { state.withLock { $0.begun.count } }
+        var cancelled: Int { state.withLock { $0.cancelled.count } }
+
+        @MainActor func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool {
+            state.withLock {
+                $0.begun.append(id)
+                $0.completion = completion
+            }
+            return true
+        }
+
+        @MainActor func cancel(id: UUID) { state.withLock { $0.cancelled.append(id) } }
+
+        /// The picker closes with `result`.
+        func finish(_ result: Result<ScriptDisplayCaptureResult, any Error>) {
+            let completion = state.withLock { state -> BrowserDisplayCapture.Completion? in
+                defer { state.completion = nil }
+                return state.completion
+            }
+            completion?(result)
+        }
+    }
+
+    private final class Surface: SharedSurfaceSource, Sendable {
+        let surface: SharedSurface
+        private let handlers = Mutex<[UUID: @Sendable () -> Void]>([:])
+
+        init(_ surface: SharedSurface) { self.surface = surface }
+
+        func stop() {
+            let ended = handlers.withLock { handlers -> [@Sendable () -> Void] in
+                defer { handlers.removeAll() }
+                return Array(handlers.values)
+            }
+            for handler in ended { handler() }
+        }
+
+        func addEndHandler(_ handler: @escaping @Sendable () -> Void) -> UUID? {
+            let token = UUID()
+            handlers.withLock { $0[token] = handler }
+            return token
+        }
+
+        func removeEndHandler(_ token: UUID) { handlers.withLock { _ = $0.removeValue(forKey: token) } }
+        var audioSettings: ScriptAudioSettings? { nil }
+        func configureAudio(_ settings: ScriptAudioSettings) throws {}
+        var videoSettings: ScriptVideoSettings? { nil }
+        func configureVideo(_ settings: ScriptVideoSettings) throws {}
+    }
+
+    /// What the page was told, from whichever thread told it.
+    private final class Replies: Sendable {
+        private let received = Mutex<[String]>([])
+        /// A page keeps what it was given. A result nobody keeps stops its source.
+        private let kept = Mutex<[ScriptDisplayCaptureResult]>([])
+        var all: [String] { received.withLock { $0 } }
+
+        func record(_ result: Result<ScriptDisplayCaptureResult, any Error>) {
+            switch result {
+            case .success(let capture):
+                kept.withLock { $0.append(capture) }
+                received.withLock { $0.append("shared \(capture.label)") }
+            case .failure(let error):
+                received.withLock { $0.append("\(error)") }
+            }
+        }
+    }
+
+    @MainActor @Suite("Sharing a window or screen")
+    struct DisplayCaptureFlowTests {
+        let site = "https://example.test"
+        let permissions = TabPermissions(remembered: UserProfile().permissions)
+        private let picker = Picker()
+        private let replies = Replies()
+
+        private func capture() -> BrowserDisplayCapture {
+            BrowserDisplayCapture(permissions: permissions, picker: picker)
+        }
+
+        /// A page asks, and the test waits until the picker is open.
+        private func ask(_ capture: BrowserDisplayCapture) async {
+            let opened = picker.begun
+            capture.requestDisplayCapture(site: site) { [replies] in replies.record($0) }
+            await eventually { picker.begun > opened }
+        }
+
+        private func pick(_ surface: SharedSurface) -> Surface {
+            let source = Surface(surface)
+            picker.finish(.success(ScriptDisplayCaptureResult(label: "Screen", source: source)))
+            return source
+        }
+
+        @Test(arguments: [
+            SharedSurface(kind: .window, name: "Notes", owner: "Editor"), SharedSurface(kind: .screen),
+        ])
+        func theRequestWaitsWhileThePickerIsOpenAndSharingLastsUntilTheSourceEnds(surface: SharedSurface)
+            async throws
+        {
+            let capture = capture()
+            await ask(capture)
+            let request = try #require(permissions.pending.first)
+            #expect(request.origin == site)
+            #expect(request.capabilities == [.screen])
+            guard case .surface(.choosing) = request.kind else {
+                Issue.record("The request should wait for the picker.")
+                return
+            }
+            #expect(permissions.live.isEmpty, "Nothing is shared before the user picks.")
+            #expect(replies.all.isEmpty)
+
+            let source = pick(surface)
+            await eventually { permissions.pending.isEmpty }
+            #expect(replies.all == ["shared Screen"], "The page learns no name of what was picked.")
+            #expect(permissions.live.map(\.capability) == [.screen])
+            #expect(capture.shared == [surface])
+
+            // The source ends when the shared window closes or macOS stops the stream.
+            source.stop()
+            #expect(permissions.live.isEmpty)
+            #expect(capture.shared.isEmpty)
+        }
+
+        @Test func aRequestTheTabDropsReleasesThePickerAndLeavesNothingShared() async throws {
+            let capture = capture()
+            await ask(capture)
+            permissions.dismiss(try #require(permissions.pending.first))
+            #expect(replies.all == ["cancelled"])
+            await eventually { picker.cancelled == 1 }
+            #expect(permissions.pending.isEmpty)
+            #expect(permissions.live.isEmpty)
+
+            // A choice that arrives after the cancel is dropped, and its source is stopped.
+            let late = pick(SharedSurface(kind: .screen))
+            #expect(permissions.live.isEmpty)
+            #expect(capture.shared.isEmpty)
+            #expect(replies.all == ["cancelled"])
+            _ = late
+
+            // Every request gets a picker of its own.
+            await ask(capture)
+            #expect(picker.begun == 2)
+        }
+
+        @Test func cancellingInThePickerRefusesThePageAndTheRequestLeaves() async {
+            let capture = capture()
+            await ask(capture)
+            picker.finish(.failure(ScriptDisplayCaptureError.cancelled))
+            await eventually { permissions.pending.isEmpty }
+            #expect(replies.all == ["cancelled"])
+            #expect(picker.cancelled == 0)
+            #expect(permissions.live.isEmpty)
+        }
+
+        @Test func aRefusalByMacOSKeepsThePageWaitingUntilTheUserTriesAgainOrCancels() async throws {
+            let capture = capture()
+            await ask(capture)
+            picker.finish(.failure(ScriptDisplayCaptureError.denied))
+            await eventually {
+                if case .surface(.withheld) = permissions.pending.first?.kind { true } else { false }
+            }
+            let request = try #require(permissions.pending.first)
+            #expect(replies.all.isEmpty, "The page is not answered while the user can still try again.")
+            #expect(permissions.live.isEmpty)
+
+            // Trying again opens the picker anew: nothing is reused from the refused attempt.
+            permissions.retry(request)
+            await eventually { picker.begun == 2 }
+            #expect(permissions.pending.count == 1)
+            guard case .surface(.choosing) = request.kind else {
+                Issue.record("The request should wait for the picker again.")
+                return
+            }
+            _ = pick(SharedSurface(kind: .application, name: "Editor"))
+            await eventually { permissions.pending.isEmpty }
+            #expect(replies.all == ["shared Screen"])
+            #expect(capture.shared == [SharedSurface(kind: .application, name: "Editor")])
+
+            // A second request that macOS refuses can also be given up.
+            capture.stopSources()
+            await ask(capture)
+            picker.finish(.failure(ScriptDisplayCaptureError.denied))
+            await eventually {
+                if case .surface(.withheld) = permissions.pending.first?.kind { true } else { false }
+            }
+            permissions.dismiss(try #require(permissions.pending.first))
+            #expect(replies.all == ["shared Screen", "cancelled"])
+            #expect(picker.cancelled == 0, "No picker is open after a refusal.")
+            #expect(permissions.live.isEmpty)
+        }
+
+        @Test func leavingThePageEndsTheRequestAndWhatIsShared() async {
+            let capture = capture()
+            await ask(capture)
+            _ = pick(SharedSurface(kind: .window))
+            await eventually { permissions.pending.isEmpty }
+            await ask(capture)
+            #expect(permissions.pending.count == 1)
+
+            capture.cancelAll()
+            #expect(replies.all == ["shared Screen", "cancelled"])
+            #expect(permissions.live.isEmpty)
+            await eventually { permissions.pending.isEmpty && picker.cancelled == 1 }
+            #expect(permissions.pending.isEmpty)
         }
     }
 #endif

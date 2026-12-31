@@ -279,6 +279,7 @@
                             }
                         } else if feedback.monomorphicBoundCallee(at: w) != nil
                             || (isMethod && feedback.isForwardingCall(at: w))
+                            || feedback.isForwardingApply(at: w)
                         {
                             potentialInlines += 1
                         } else if feedback.monomorphicNativeDirect(at: w) != nil
@@ -485,6 +486,7 @@
                             feedback.monomorphicNativeDirect(at: w) == nil,
                             !(isMethod && feedback.monomorphicMathIntrinsic(at: w) != nil),
                             !(isMethod && feedback.isForwardingCall(at: w)),
+                            !feedback.isForwardingApply(at: w),
                             feedback.monomorphicBoundCallee(at: w) == nil
                         {
                             blockBlocked[b] = true
@@ -565,6 +567,7 @@
                             fb.monomorphicCallee(at: w) == nil,
                             fb.monomorphicNativeDirect(at: w) == nil,
                             !(isMethod && fb.isForwardingCall(at: w)),
+                            !fb.isForwardingApply(at: w),
                             fb.monomorphicBoundCallee(at: w) == nil
                         {
                             blockBlocked.insert(block.id)
@@ -898,7 +901,11 @@
 
             guard maxCleanLoopDepth > 0 else { return false }
             if maxDirtyFallbackDepth >= maxCleanLoopDepth { return false }
-            if maxDirtyCallDepth >= maxCleanLoopDepth { return false }
+            if maxDirtyCallDepth > maxCleanLoopDepth
+                || (maxDirtyCallDepth == maxCleanLoopDepth && !hasTypedArrayLoop)
+            {
+                return false
+            }
             var outerDirtyOps = 0
             for (d, count) in ownDirtyByDepth where d < maxCleanLoopDepth {
                 outerDirtyOps += count
@@ -1042,7 +1049,11 @@
 
             guard maxCleanLoopDepth > 0 else { return false }
             if maxDirtyFallbackDepth >= maxCleanLoopDepth { return false }
-            if maxDirtyCallDepth >= maxCleanLoopDepth { return false }
+            if maxDirtyCallDepth > maxCleanLoopDepth
+                || (maxDirtyCallDepth == maxCleanLoopDepth && !hasCleanTypedArrayLoop)
+            {
+                return false
+            }
             var outerDirtyOps = 0
             for (d, count) in ownDirtyByDepth where d < maxCleanLoopDepth {
                 outerDirtyOps += count
@@ -1395,7 +1406,9 @@
             if maxDirtyFallbackDepth >= maxCleanLoopDepth {
                 return false
             }
-            if maxDirtyCallDepth >= maxCleanLoopDepth {
+            if maxDirtyCallDepth > maxCleanLoopDepth
+                || (maxDirtyCallDepth == maxCleanLoopDepth && !hasCleanTypedArrayLoop)
+            {
                 return false
             }
             // Reject functions whose outer loops execute heavy dirty work around a tiny clean
@@ -1622,6 +1635,8 @@
             let constInt32ByID: [Int: Int32]
             /// Constant `Double` values keyed by SSA valueID (for constant-divisor `remF64` specialization).
             let constFloat64ByID: [Int: Double]
+            /// Inline string `JSValue` bits keyed by SSA valueID (for bit-exact `strictEq` fast paths).
+            var constInlineStringByID: [Int: (low: UInt64, high15: UInt64)] = [:]
             /// Pairs of caller-saved GPRs (`x8..x15`) actually allocated by regalloc (saved/restored around C calls).
             let usedCallerGPRPairs: [(ARM64Reg, ARM64Reg, Int)]
             /// Free callee-saved GPR (`x27`) dedicated to caching `state->stepsRemaining` across loops.
@@ -1657,6 +1672,7 @@
                 let deoptLabel: ARM64Assembler.Label
                 let dividendReg: ARM64Reg
                 let divisor: UInt64
+                let ignoreNegZero: Bool
             }
             var remNegStubs: [RemNegStub] = []
             /// When non-nil, `deoptLabel(for:)` redirects to this local bailout label (used inside
@@ -1776,6 +1792,22 @@
                 prepopulateDeoptPoints()
                 let table = JSJITDeoptTable(points: deoptPoints, retainedConstants: retainedConstants)
                 self.constantPointerTable = table
+                for (bIdx, block) in fn.blocks.enumerated() {
+                    for (iIdx, inst) in block.instructions.enumerated() {
+                        if case .constString = inst.op, let res = inst.result,
+                            let cIdx = constIndexByInst[bIdx * 1_000_000 + iIdx]
+                        {
+                            let ptr = table.constantPointer(at: cIdx)
+                            if ptr.assumingMemoryBound(to: JSValue.self).words.pointee.isInlineString {
+                                let low = ptr.load(fromByteOffset: 0, as: UInt64.self)
+                                let high15 =
+                                    ptr.load(fromByteOffset: 8, as: UInt64.self)
+                                    & 0x00FF_FFFF_FFFF_FFFF
+                                self.constInlineStringByID[res.id] = (low: low, high15: high15)
+                            }
+                        }
+                    }
+                }
 
                 emitPrologue()
 
@@ -1798,6 +1830,12 @@
                         switch insns[insns.count - 2].op {
                         case .cmpI32, .cmpF64, .checkShape:
                             fusedCompareIndex = insns.count - 2
+                        case .strictEq(let sa, let sb), .strictNe(let sa, let sb):
+                            if constInlineStringByID[sa.id] != nil
+                                || constInlineStringByID[sb.id] != nil
+                            {
+                                fusedCompareIndex = insns.count - 2
+                            }
                         default:
                             break
                         }
@@ -2014,7 +2052,9 @@
                     asm.movImmediate(.x2, stub.divisor)
                     asm.sdiv(.x1, stub.dividendReg, .x2, width: .w32)
                     asm.msub(.x0, .x1, .x2, stub.dividendReg, width: .w32)
-                    asm.cbz(.x0, stub.deoptLabel, width: .w32)
+                    if !stub.ignoreNegZero {
+                        asm.cbz(.x0, stub.deoptLabel, width: .w32)
+                    }
                     asm.b(stub.returnLabel)
                 }
 
@@ -2608,7 +2648,9 @@
                     asm.movImmediate(.x2, stub.divisor)
                     asm.sdiv(.x1, stub.dividendReg, .x2, width: .w32)
                     asm.msub(.x0, .x1, .x2, stub.dividendReg, width: .w32)
-                    asm.cbz(.x0, stub.deoptLabel, width: .w32)
+                    if !stub.ignoreNegZero {
+                        asm.cbz(.x0, stub.deoptLabel, width: .w32)
+                    }
                     asm.b(stub.returnLabel)
                 }
 
@@ -4381,15 +4423,17 @@
                     asm.mul(rD, rA, rB, width: .w32)
                     storeGPR(rD, to: dst, width: .w32)
 
-                case .remI32(let a, let b, let deoptID):
+                case .remI32(let a, let b, let deoptID, let ignoreNegZero):
                     let dst = inst.result!
                     let deopt = deoptLabel(for: deoptID)
                     let done = asm.makeLabel()
                     let rA = loadGPR(a, scratch: .x3, width: .w32)
                     if let d = constInt32ByID[b.id], d > 0 {
                         if d == 1 {
-                            asm.cmp(rA, imm12: 0, width: .w32)
-                            asm.b(.lt, deopt)
+                            if !ignoreNegZero {
+                                asm.cmp(rA, imm12: 0, width: .w32)
+                                asm.b(.lt, deopt)
+                            }
                             asm.movz(.x0, 0, width: .w32)
                         } else if (d & (d - 1)) == 0 {
                             let negPath = asm.makeLabel()
@@ -4399,7 +4443,8 @@
                                     returnLabel: done,
                                     deoptLabel: deopt,
                                     dividendReg: rA,
-                                    divisor: UInt64(UInt32(bitPattern: d))
+                                    divisor: UInt64(UInt32(bitPattern: d)),
+                                    ignoreNegZero: ignoreNegZero
                                 )
                             )
                             asm.cmp(rA, imm12: 0, width: .w32)
@@ -4419,7 +4464,8 @@
                                     returnLabel: done,
                                     deoptLabel: deopt,
                                     dividendReg: rA,
-                                    divisor: ud
+                                    divisor: ud,
+                                    ignoreNegZero: ignoreNegZero
                                 )
                             )
                             asm.cmp(rA, imm12: 0, width: .w32)
@@ -4435,9 +4481,11 @@
                         asm.cbz(rB, deopt, width: .w32)
                         asm.sdiv(.x1, rA, rB, width: .w32)
                         asm.msub(.x0, .x1, rB, rA, width: .w32)
-                        asm.cbnz(.x0, done, width: .w32)
-                        asm.cmp(rA, imm12: 0, width: .w32)
-                        asm.b(.lt, deopt)
+                        if !ignoreNegZero {
+                            asm.cbnz(.x0, done, width: .w32)
+                            asm.cmp(rA, imm12: 0, width: .w32)
+                            asm.b(.lt, deopt)
+                        }
                     }
                     asm.bind(done)
                     storeGPR(.x0, to: dst, width: .w32)
@@ -4624,11 +4672,11 @@
                         storeFPR(dD, to: dst)
                         asm.b(done)
                     } else {
-                        // Inline fast path for exact non-negative Int32 `a % b` with `b > 0`.
+                        // Inline fast path for exact Int32 `a % b` with `b > 0` (preserves `-0.0`
+                        // when `a < 0 && a % b == 0`).
                         asm.fjcvtzs(.x0, dA)
                         asm.b(.ne, slowFmod)
-                        asm.cmp(.x0, imm12: 0, width: .w32)
-                        asm.b(.lt, slowFmod)
+                        asm.mov(.x3, .x0, width: .w32)
                         if let constB = constFloat64ByID[b.id],
                             let divI32 = Int32(exactly: constB),
                             divI32 > 0
@@ -4638,7 +4686,16 @@
                                 if mask == 0 {
                                     asm.movz(.x0, 0, width: .w32)
                                 } else {
+                                    let negPow2 = asm.makeLabel()
+                                    let pow2Done = asm.makeLabel()
+                                    asm.tbnz(.x3, bit: 31, negPow2)
                                     asm.and(.x0, .x0, bitmask: mask, width: .w32)
+                                    asm.b(pow2Done)
+                                    asm.bind(negPow2)
+                                    asm.movImmediate(.x1, UInt64(UInt32(bitPattern: divI32)))
+                                    asm.sdiv(.x2, .x0, .x1, width: .w32)
+                                    asm.msub(.x0, .x2, .x1, .x0, width: .w32)
+                                    asm.bind(pow2Done)
                                 }
                             } else {
                                 asm.movImmediate(.x1, UInt64(UInt32(bitPattern: divI32)))
@@ -4654,7 +4711,12 @@
                             asm.sdiv(.x2, .x0, .x1, width: .w32)
                             asm.msub(.x0, .x2, .x1, .x0, width: .w32)
                         }
+                        let remSignOk = asm.makeLabel()
                         asm.scvtf(dD, .x0, width: .w32)
+                        asm.cbnz(.x0, remSignOk, width: .w32)
+                        asm.tbz(.x3, bit: 31, remSignOk)
+                        asm.fneg(dD, dD)
+                        asm.bind(remSignOk)
                         storeFPR(dD, to: dst)
                         asm.b(done)
                     }
@@ -4674,6 +4736,17 @@
                 case .powF64(let a, let b):
                     let dst = inst.result!
                     let dA = loadFPR(a, scratch: .d0)
+                    let dD = preferredFPR(for: dst, scratch: .d0)
+                    if constFloat64ByID[b.id] == 1.0 {
+                        if dD != dA { asm.fmov(dD, dA) }
+                        storeFPR(dD, to: dst)
+                        return true
+                    }
+                    if constFloat64ByID[b.id] == 2.0 {
+                        asm.fmul(dD, dA, dA)
+                        storeFPR(dD, to: dst)
+                        return true
+                    }
                     let dB = loadFPR(b, scratch: .d1)
                     if dA != .d0 { asm.fmov(.d0, dA) }
                     if dB != .d1 { asm.fmov(.d1, dB) }
@@ -6296,8 +6369,67 @@
                         return
                     }
                     cond = .eq
+                case .strictEq(let a, let b), .strictNe(let a, let b):
+                    let negate: Bool = if case .strictNe = cmpOp { true } else { false }
+                    let (dynVal, expected): (IRValue, (low: UInt64, high15: UInt64)) =
+                        if let e = constInlineStringByID[b.id] {
+                            (a, e)
+                        } else {
+                            (b, constInlineStringByID[a.id]!)
+                        }
+                    emitTaggedSlotAddress(into: .x1, value: dynVal)
+                    asm.ldp(.x3, .x4, base: .x1, offset: 0)
+                    asm.movImmediate(.x5, expected.low)
+                    let eqFail = asm.makeLabel()
+                    let matchLbl = edgeTargetLabel(
+                        from: fromBlockID,
+                        to: negate ? falseTarget : trueTarget
+                    )
+                    let missLbl = edgeTargetLabel(
+                        from: fromBlockID,
+                        to: negate ? trueTarget : falseTarget
+                    )
+                    let matchIsNext = (negate ? falseTarget : trueTarget) == nextBlockID
+                    let missIsNext = (negate ? trueTarget : falseTarget) == nextBlockID
+                    asm.cmp(.x3, .x5)
+                    if missIsNext {
+                        asm.b(.ne, eqFail)
+                        asm.and(.x4, .x4, bitmask: 0x00FF_FFFF_FFFF_FFFF, width: .x64)
+                        asm.movImmediate(.x6, expected.high15)
+                        asm.cmp(.x4, .x6)
+                        asm.b(.eq, matchLbl)
+                        asm.bind(eqFail)
+                        let mKey = Tier2RegAlloc.Allocation.EdgeKey(
+                            from: fromBlockID,
+                            to: negate ? trueTarget : falseTarget
+                        )
+                        if let mMoves = alloc.edgeMoves[mKey], !mMoves.isEmpty {
+                            emitPhiMoves(mMoves)
+                        }
+                    } else if matchIsNext {
+                        asm.b(.ne, missLbl)
+                        asm.and(.x4, .x4, bitmask: 0x00FF_FFFF_FFFF_FFFF, width: .x64)
+                        asm.movImmediate(.x6, expected.high15)
+                        asm.cmp(.x4, .x6)
+                        asm.b(.ne, missLbl)
+                        let mKey = Tier2RegAlloc.Allocation.EdgeKey(
+                            from: fromBlockID,
+                            to: negate ? falseTarget : trueTarget
+                        )
+                        if let mMoves = alloc.edgeMoves[mKey], !mMoves.isEmpty {
+                            emitPhiMoves(mMoves)
+                        }
+                    } else {
+                        asm.b(.ne, missLbl)
+                        asm.and(.x4, .x4, bitmask: 0x00FF_FFFF_FFFF_FFFF, width: .x64)
+                        asm.movImmediate(.x6, expected.high15)
+                        asm.cmp(.x4, .x6)
+                        asm.b(.eq, matchLbl)
+                        asm.b(missLbl)
+                    }
+                    return
                 default:
-                    preconditionFailure("expected cmpI32/cmpF64/checkShape")
+                    preconditionFailure("expected cmpI32/cmpF64/checkShape/strictEq/strictNe")
                 }
 
                 if falseTarget == nextBlockID {
@@ -6594,9 +6726,28 @@
             }
 
             private mutating func emitStrictEq(_ a: IRValue, _ b: IRValue, dst: IRValue, negate: Bool) {
+                let rD = preferredGPR(for: dst, scratch: .x0)
+                // Fast inline bit-exact compare when one side is a compile-time inline string.
+                // No heap string can equal an inline string, and byte 15 is masked off.
+                if let expected = constInlineStringByID[b.id] ?? constInlineStringByID[a.id] {
+                    let dynVal = constInlineStringByID[b.id] != nil ? a : b
+                    let done = asm.makeLabel()
+                    emitTaggedSlotAddress(into: .x1, value: dynVal)
+                    asm.ldp(.x3, .x4, base: .x1, offset: 0)
+                    asm.movImmediate(.x5, expected.low)
+                    asm.cmp(.x3, .x5)
+                    asm.movz(rD, negate ? 1 : 0, width: .w32)
+                    asm.b(.ne, done)
+                    asm.and(.x4, .x4, bitmask: 0x00FF_FFFF_FFFF_FFFF, width: .x64)
+                    asm.movImmediate(.x6, expected.high15)
+                    asm.cmp(.x4, .x6)
+                    asm.cset(rD, negate ? .ne : .eq, width: .w32)
+                    asm.bind(done)
+                    storeGPR(rD, to: dst, width: .w32)
+                    return
+                }
                 let slow = asm.makeLabel()
                 let done = asm.makeLabel()
-                let rD = preferredGPR(for: dst, scratch: .x0)
 
                 emitTaggedSlotAddress(into: .x1, value: a)
                 emitTaggedSlotAddress(into: .x2, value: b)
