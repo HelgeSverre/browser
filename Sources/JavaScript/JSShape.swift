@@ -532,13 +532,13 @@ final class JSShape {
 
     @inline(__always)
     func index(of key: JSShapeKey) -> Int? {
-        guard let index = table.index(of: key), index < Int(count) else { return nil }
+        guard count > 0, let index = table.index(of: key), index < Int(count) else { return nil }
         return index
     }
 
     @inline(__always)
     func index(packed: PackedASCII) -> Int? {
-        guard let index = table.index(packed: packed), index < Int(count) else { return nil }
+        guard count > 0, let index = table.index(packed: packed), index < Int(count) else { return nil }
         return index
     }
 

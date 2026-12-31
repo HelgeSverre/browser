@@ -2024,26 +2024,39 @@ extension JSObject {
             let count = Int(shape.slotCount)
             for index in 0..<count {
                 let slot = slots + index
-                if slot.holdsPlainData { continue }
+                if slot.words.pointee.isReferenceFree { continue }
                 if slot.isObject {
                     let taken = slot.knownObject
-                    if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
-                        slot.setUndefined()
-                        if taken._withUnsafeGuaranteedRef({ $0.isRegistered }) {
-                            taken.release()
-                        } else if taken.isOnlyReference {
+                    if !keepSlotsBuffer { slot.setUndefined() }
+                    let action: UInt8 = taken._withUnsafeGuaranteedRef { obj in
+                        if !obj.isShallow {
+                            return obj.isRegistered ? 1 : 2
+                        }
+                        if let realm, obj.isPoolable && obj.realm === realm {
+                            return 3
+                        }
+                        return 0
+                    }
+                    switch action {
+                    case 1:
+                        taken.release()
+                        continue
+                    case 2:
+                        if taken.isOnlyReference {
                             heap.discard(taken)
                         } else {
                             taken.release()
                         }
                         continue
-                    }
-                    if let realm,
-                        taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
-                        taken.isOnlyReference
-                    {
-                        slot.setUndefined()
-                        realm.recycleShallow(taken, in: heap)
+                    case 3:
+                        if taken.isOnlyReference {
+                            if let realm { realm.recycleShallow(taken, in: heap) }
+                            continue
+                        }
+                        taken.release()
+                        continue
+                    default:
+                        taken.release()
                         continue
                     }
                 }
@@ -2216,7 +2229,9 @@ extension JSObject {
             }
         }
         assert(builtinSlotRef == nil && builtinSlotTagBits == 0)
-        elements = JSDenseElements(holes: 0)
+        if !elements.isEmpty || elements.length != 0 {
+            elements = JSDenseElements(holes: 0)
+        }
         if keepSlots {
             flags = Flags(rawValue: Flags.lengthWritable.rawValue | Flags.pooledSlots.rawValue)
         } else {
@@ -2942,9 +2957,18 @@ extension JSObject {
         if shape === sourceShape {
             // All of these slots are already writable own properties on both objects.
             try charge(sourceCount)
+            guard let sourceSlots = source.slots, let destSlots = slots else { return true }
+            if source.holdsObjects && !holdsObjects { beginHoldingObjects() }
+            let properties = sourceShape.table.properties
             for index in 0..<sourceCount {
-                let slot = sourceShape.property(at: index).slot
-                storeSlot(slot, source.slot(slot))
+                let slotOffset = Int(properties[index].slot)
+                let src = sourceSlots + slotOffset
+                let dst = destSlots + slotOffset
+                if dst.words.pointee.isReferenceFree && src.words.pointee.isReferenceFree {
+                    dst.words.pointee = src.words.pointee
+                } else {
+                    dst.store(src.pointee)
+                }
             }
             return true
         }
@@ -2994,14 +3018,32 @@ extension JSObject {
                 guard case .string(let name) = keys[index] else { continue }
                 appendData(name, sourceSlots[Int(sourceProperties[index].slot)], origin: .data)
             }
+        } else if absentCount == 0 {
+            guard let destSlots = slots else { return true }
+            if source.holdsObjects && !holdsObjects { beginHoldingObjects() }
+            for index in 0..<sourceCount {
+                guard let existing = shape.index(of: keys[index]) else { continue }
+                let src = sourceSlots + Int(sourceProperties[index].slot)
+                let dst = destSlots + Int(shape.property(at: existing).slot)
+                if dst.words.pointee.isReferenceFree && src.words.pointee.isReferenceFree {
+                    dst.words.pointee = src.words.pointee
+                } else {
+                    dst.store(src.pointee)
+                }
+            }
         } else {
             for index in 0..<sourceCount {
                 guard case .string(let name) = keys[index] else { continue }
-                let value = sourceSlots[Int(sourceProperties[index].slot)]
+                let src = sourceSlots + Int(sourceProperties[index].slot)
                 if let existing = shape.index(of: keys[index]) {
-                    storeSlot(shape.property(at: existing).slot, value)
+                    let dst = slots.unsafelyUnwrapped + Int(shape.property(at: existing).slot)
+                    if dst.words.pointee.isReferenceFree && src.words.pointee.isReferenceFree {
+                        dst.words.pointee = src.words.pointee
+                    } else {
+                        storeSlot(shape.property(at: existing).slot, src.pointee)
+                    }
                 } else {
-                    appendData(name, value, origin: .data)
+                    appendData(name, src.pointee, origin: .data)
                 }
             }
         }
