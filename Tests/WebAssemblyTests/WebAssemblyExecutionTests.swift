@@ -535,6 +535,46 @@ struct WebAssemblyExecutionTests {
         #expect(values == [ref, negativeZero])
     }
 
+    @Test("Loads from a local address preserve bits, bounds and execution limits")
+    func loadsFromLocalAddress() throws {
+        for (opcode, result, expected) in [
+            (UInt8(0x28), UInt8(0x7f), WebAssemblyValue.i32(.min)),
+            (0x2a, 0x7d, .f32(0x8000_0000)),
+        ] {
+            // An offset of 3 gives both an unaligned read and the last full word in the page.
+            let module = try wasmTestModule([
+                (1, [1, 0x60, 1, 0x7f, 1, result]),
+                (2, [1, 1, 101, 1, 109, 2, 0, 1]),
+                (3, [1, 0]),
+                (7, [1, 1, 102, 0, 0]),
+                (10, wasmCode([[0, 0x20, 0, opcode, 2, 3, 0x0b]])),
+            ])
+            // Import the page so clearing it does not consume the instruction budget.
+            let memory = try WebAssemblyMemoryInstance(minimum: 1)
+            func makeInstance(stack: Int = 2, fuel: Int = 3) throws -> WebAssemblyInstance {
+                try WebAssemblyInstance(
+                    module: module,
+                    limits: .init(maximumStackValues: stack, fuel: fuel),
+                    imports: { _ in .memory(memory) }
+                )
+            }
+            let instance = try makeInstance()
+            for address: Int32 in [2, 65529] {
+                try memory.write([0, 0, 0, 0x80], at: Int(address) + 3)
+                #expect(try instance.call("f", arguments: [.i32(address)]) == [expected])
+            }
+            for address: Int32 in [65530, -1] {
+                #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
+                    try instance.call("f", arguments: [.i32(address)])
+                }
+            }
+            let short = try makeInstance(fuel: 2)
+            #expect(throws: WebAssemblyTrap.fuelExhausted) { try short.call("f", arguments: [.i32(0)]) }
+            let shallow = try makeInstance(stack: 1)
+            #expect(throws: WebAssemblyTrap.stackOverflow) { try shallow.call("f", arguments: [.i32(0)]) }
+        }
+    }
+
     @Test("batched fuel traps before side effects or later arithmetic traps")
     func batchedFuelExactness() throws {
         // global.set after scalar work must not mutate the global if fuel runs out first.

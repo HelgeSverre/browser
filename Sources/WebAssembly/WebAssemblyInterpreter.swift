@@ -505,6 +505,11 @@ struct WebAssemblyInterpreter {
         return true
     }
 
+    @inline(__always)
+    private static func load32(_ memory: UnsafeMutableRawPointer, at offset: UInt64) -> UInt64 {
+        UInt64(UInt32(littleEndian: memory.loadUnaligned(fromByteOffset: Int(offset), as: UInt32.self)))
+    }
+
     /// Inner interpreter loop. Keep every hot cursor in a plain local variable
     /// without nested closures capturing mutable state so the compiler can
     /// pin them in hardware registers for the entire execution.
@@ -590,11 +595,20 @@ struct WebAssemblyInterpreter {
             case CompiledOpcode.nop.rawValue:
                 break
 
-            case CompiledOpcode.binaryLocals.rawValue:
-                // The validated peak includes both pushes. If space is tight
-                // execute each get normally so the exact failing step is charged.
+            case CompiledOpcode.binaryLocals.rawValue, CompiledOpcode.load32Local.rawValue:
+                // The validated peak includes the original pushes. On failure, execute each
+                // instruction normally so traps and fuel are charged at the exact step.
                 if !checkStackLimit && side == nil {
                     let lhs = UInt32(truncatingIfNeeded: bits[base &+ Int(instr.a)])
+                    if instr.opcode == CompiledOpcode.load32Local.rawValue {
+                        // Both the address and the validated memory32 offset fit in 32 bits.
+                        let effective = UInt64(lhs) &+ instr.b
+                        guard memLimit4 >= 0, effective <= UInt64(memLimit4) else { fallthrough }
+                        bits[sp] = Self.load32(memBase!, at: effective)
+                        sp &+= 1
+                        pc &+= 1
+                        continue
+                    }
                     let rhs = UInt32(truncatingIfNeeded: bits[base &+ Int(truncatingIfNeeded: instr.b)])
                     let result: UInt32
                     switch instr.aux {
@@ -725,14 +739,7 @@ struct WebAssemblyInterpreter {
                         instr
                     )
                 }
-                bits[sp &- 1] = UInt64(
-                    UInt32(
-                        littleEndian: memBase!.loadUnaligned(
-                            fromByteOffset: Int(effective),
-                            as: UInt32.self
-                        )
-                    )
-                )
+                bits[sp &- 1] = Self.load32(memBase!, at: effective)
 
             case CompiledOpcode.i64Load.rawValue, CompiledOpcode.f64Load.rawValue:
                 let rawAddr = bits[sp &- 1]
@@ -1070,10 +1077,7 @@ struct WebAssemblyInterpreter {
                         instr
                     )
                 }
-                let raw = UInt32(
-                    littleEndian: memBase!.loadUnaligned(fromByteOffset: Int(effective), as: UInt32.self)
-                )
-                bits[sp - 1] = UInt64(raw)
+                bits[sp - 1] = Self.load32(memBase!, at: effective)
 
             // MARK: Linear memory stores
             case CompiledOpcode.i32Store.rawValue, CompiledOpcode.f32Store.rawValue:
