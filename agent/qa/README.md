@@ -11,7 +11,7 @@ These files repeat the live run of [issue 422](https://github.com/HelgeSverre/br
 ## A run
 
 ```sh
-swift build
+agent/build --product Browser
 agent/qa/serve &                       # as a background task
 agent/qa/launch /tmp/qa-profile &      # as a background task; the same directory again restores the session
 agent/qa/qa tree                       # the accessibility tree of every window
