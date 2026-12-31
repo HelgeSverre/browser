@@ -302,7 +302,7 @@ struct MediaContextMenuTests {
         #expect(!forced.canEnterPictureInPicture)
 
         let sound = try #require(media(try await rightClick(try node("sound"), in: page, session: session)))
-        #expect(sound.element == .audio && sound.paused && sound.playbackRate == nil)
+        #expect(sound.element == .audio && sound.paused && sound.playbackRate == 1)
         #expect(sound.source == URL(string: "https://media.test/sound.mp3") && sound.canFetchSource)
         #expect(!sound.canEnterFullscreen && !sound.canEnterPictureInPicture && !sound.hasFrame)
 

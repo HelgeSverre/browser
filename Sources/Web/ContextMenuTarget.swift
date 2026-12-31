@@ -161,7 +161,7 @@ extension ScriptBridge {
             muted: timeline?.muted ?? audio.element(for: node).muted,
             loop: node["loop"] != nil,
             controls: node["controls"] != nil,
-            playbackRate: timeline?.playbackRate,
+            playbackRate: timeline?.playbackRate ?? (isVideo ? nil : audio.element(for: node).playbackRate),
             hasFrame: isVideo && video.hasFrame(for: node),
             source: isStream ? nil : source,
             canFetchSource: !isStream && source.map { !$0.hasScheme(.blob) } == true,
@@ -202,7 +202,7 @@ extension ScriptBridge {
             } else {
                 let element = audio.element(for: node)
                 element.muted.toggle()
-                audio.applyMute(to: element)
+                audio.applyVolume(element, in: self)
             }
         case .toggleLoop, .toggleControls:
             let name = command == .toggleLoop ? "loop" : "controls"
@@ -214,9 +214,15 @@ extension ScriptBridge {
             attributeDidChange(name, on: node)
         case .setPlaybackRate(let rate):
             // Both native clocks take a Float rate and decode forward.
-            guard let timeline, rate >= 0, Float(rate).isFinite else { return nil }
-            timeline.playbackRate = rate
-            video.applyRate(timeline, in: self)
+            guard rate >= 0, Float(rate).isFinite else { return nil }
+            if let timeline {
+                timeline.playbackRate = rate
+                video.applyRate(timeline, in: self)
+            } else if node.tag == "audio" {
+                let element = audio.element(for: node)
+                element.playbackRate = rate
+                audio.applyRate(element, in: self)
+            }
         case .setPictureInPicture(let shown):
             guard node.tag == "video" else { return nil }
             if shown {
