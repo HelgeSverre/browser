@@ -12,18 +12,30 @@ final class AudioWorkletScope: @unchecked Sendable {
     private let context: JSContext
     private let events: EventInterfaces
     private let modules: ModuleMap
+    private let console: PageConsole
+    private let webAssembly: LazyWebAssembly
+    // The graph holds only an identity. JS objects stay in the realm and are
+    // released on close even if script keeps the context and nodes alive.
+    fileprivate final class Identity: Sendable {}
+    private let processors = NSMapTable<Identity, JSObject>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .strongMemory
+    )
     private let sampleRate: Double
     private var constructors: [String: JSObject] = [:]
     private var constructing: PortQueue?
     private var frame = 0
     private static let port = JSHostSlot("processor port")
 
-    init(sampleRate: Double) {
+    init(sampleRate: Double, console: PageConsole, policy: ScriptPolicy) throws {
         self.sampleRate = sampleRate
         let context = JSContext(limits: .init(), redactThrownValues: true)
         self.context = context
+        self.console = console
+        webAssembly = LazyWebAssembly(in: context, allowsCompilation: policy.allowsWebAssemblyCompilation)
         modules = ModuleMap(context: context)
         events = EventInterfaces(context: context, clock: PerformanceClock(), isWindow: false)
+        try console.install(in: context)
         _ = DOMException.install(in: context)
         _ = events.ports
         context.setInterruptionCheck { [weak self] in self?.stopped.load(ordering: .relaxed) != false }
@@ -68,6 +80,8 @@ final class AudioWorkletScope: @unchecked Sendable {
         lock.withLock {
             events.ports.close()
             constructors.removeAll()
+            processors.removeAllObjects()
+            webAssembly.host = nil
             context.invalidate()
         }
     }
@@ -150,13 +164,42 @@ final class AudioWorkletScope: @unchecked Sendable {
             guard case .object(let object) = instance, Self.port[object] != nil else {
                 throw JSError.type("Expected an AudioWorkletProcessor instance")
             }
+            let identity = Identity()
+            processors.setObject(object, forKey: identity)
+            try context.performMicrotaskCheckpoint()
+            observeMessages()
             return AudioWorkletProcessor(
                 scope: self,
-                instance: instance,
+                identity: identity,
                 outputs: outputs,
                 channels: channels,
                 failed: failed
             )
+        }
+    }
+
+    /// A processor can request its initialization data before there is a
+    /// graph to render. Wake the realm on an empty-to-nonempty transition.
+    /// Rendering uses the same lock and can drain the queue first.
+    private func observeMessages() {
+        events.ports.observe { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                lock.withLock {
+                    guard !stopped.load(ordering: .relaxed) else { return }
+                    do {
+                        try deliverMessages()
+                    } catch {
+                        console.append(.error, .exception, String(describing: error))
+                    }
+                }
+            }
+        }
+    }
+
+    private func deliverMessages() throws {
+        while !stopped.load(ordering: .relaxed), try events.ports.deliverNext() {
+            try context.performMicrotaskCheckpoint()
         }
     }
 
@@ -174,9 +217,11 @@ final class AudioWorkletScope: @unchecked Sendable {
         -> [AudioBus]
     {
         try lock.withLock {
-            guard !stopped.load(ordering: .relaxed) else { return [] }
+            guard !stopped.load(ordering: .relaxed),
+                let instance = processors.object(forKey: effect.identity)
+            else { return [] }
             self.frame = frame
-            while try events.ports.deliverNext() { try context.performMicrotaskCheckpoint() }
+            try deliverMessages()
             let input = try context.makeArray(
                 inputs.map { bus in
                     try context.makeArray(
@@ -192,7 +237,7 @@ final class AudioWorkletScope: @unchecked Sendable {
             let output = try context.makeArray(buffers.map { try context.makeArray($0) })
             let result = try context.invokeMethod(
                 "process",
-                on: effect.instance,
+                on: .object(instance),
                 arguments: [input, output, .object(try context.makeObject())]
             )
             effect.active = result.isTruthy
@@ -216,9 +261,9 @@ final class AudioWorkletScope: @unchecked Sendable {
 
 /// Only the render graph touches the processor between quanta. A false
 /// return ends autonomous processing, but active inputs still drive it.
-struct AudioWorkletProcessor: @unchecked Sendable {
+struct AudioWorkletProcessor: Sendable {
     private let scope: AudioWorkletScope
-    fileprivate let instance: JSValue
+    fileprivate let identity: AudioWorkletScope.Identity
     fileprivate let outputs: Int
     fileprivate let channels: [Int]?
     private let failed: @Sendable () -> Void
@@ -228,13 +273,13 @@ struct AudioWorkletProcessor: @unchecked Sendable {
 
     fileprivate init(
         scope: AudioWorkletScope,
-        instance: JSValue,
+        identity: AudioWorkletScope.Identity,
         outputs: Int,
         channels: [Int]?,
         failed: @escaping @Sendable () -> Void
     ) {
         self.scope = scope
-        self.instance = instance
+        self.identity = identity
         self.outputs = outputs
         self.channels = channels
         self.failed = failed

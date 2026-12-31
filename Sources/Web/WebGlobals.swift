@@ -7,6 +7,17 @@ import WebAssemblyBindings
 /// script first accesses `globalThis.WebAssembly`.
 final class LazyWebAssembly {
     var host: WebAssemblyHost?
+
+    init(in context: JSContext, allowsCompilation: Bool = true) {
+        context.defineLazyGlobals(schema: LazyWebAPIs.webAssembly) { [weak context, weak self] _ in
+            guard let context, let self, host == nil else { return }
+            host = WebAssemblyHost(
+                context: context,
+                allowsCompilation: allowsCompilation,
+                consumeResponse: ScriptResponse.consumeWebAssembly
+            )
+        }
+    }
 }
 
 /// HTML's WindowOrWorkerGlobalScope operations shared by both kinds of realm.
@@ -51,16 +62,7 @@ enum WebGlobals {
         )
         let matrixPrototype: () -> JSObject = { ensureMatrix().mutable }
         let textEncoding = TextEncodingInstaller(context: context)
-        let webAssembly = LazyWebAssembly()
-        context.defineLazyGlobals(schema: LazyWebAPIs.webAssembly) { [weak context, weak webAssembly] _ in
-            guard let context, let webAssembly else { return }
-            if webAssembly.host == nil {
-                webAssembly.host = WebAssemblyHost(
-                    context: context,
-                    consumeResponse: ScriptResponse.consumeWebAssembly
-                )
-            }
-        }
+        let webAssembly = LazyWebAssembly(in: context)
         let performance = PerformanceTimeline(
             context: context,
             events: events,

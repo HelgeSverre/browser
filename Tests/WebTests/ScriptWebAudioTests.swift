@@ -376,6 +376,158 @@ struct ScriptWebAudioTests {
         #expect(page.scripts?.webAudio.hasPending == false)
     }
 
+    @Test func workletBootstrapsBeforeConnection() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const ctx = new AudioContext({sinkId: {type: "none"}});
+                  const url = URL.createObjectURL(new Blob([`
+                    class Inverter extends AudioWorkletProcessor {
+                      constructor() {
+                        super();
+                        console.log("starting processor");
+                        this.port.onmessage = ({data}) => {
+                          try {
+                            const module = new WebAssembly.Module(data);
+                            this.invert = new WebAssembly.Instance(module).exports.f;
+                            this.port.postMessage("ready");
+                          } catch (e) {
+                            console.error(e.name);
+                            this.port.postMessage(e.name);
+                          }
+                        };
+                        this.port.postMessage("request");
+                      }
+                      process(inputs, outputs) {
+                        if (this.invert && inputs[0].length) {
+                          outputs[0][0][0] = this.invert(inputs[0][0][0]);
+                          this.port.postMessage(outputs[0][0][0]);
+                          this.invert = null;
+                        }
+                        return true;
+                      }
+                    }
+                    registerProcessor("invert", Inverter);
+                  `], {type: "text/javascript"}));
+                  await ctx.audioWorklet.addModule(url);
+                  URL.revokeObjectURL(url);
+                  const node = new AudioWorkletNode(ctx, "invert");
+                  // (func (export "f") (param f32) (result f32) local.get 0 f32.neg)
+                  const binary = new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,125,1,125,
+                    3,2,1,0,7,5,1,1,102,0,0,10,7,1,5,0,32,0,140,11]);
+                  const trace = [];
+                  node.port.onmessage = async ({data}) => {
+                    trace.push(data);
+                    if (data === "request") {
+                      node.port.postMessage(new ArrayBuffer(0));
+                    } else if (data === "CompileError") {
+                      node.port.postMessage(binary.buffer, [binary.buffer]);
+                      trace.push(binary.byteLength);
+                    } else if (data === "ready") {
+                      const source = ctx.createConstantSource();
+                      source.offset.value = 0.25;
+                      source.connect(node).connect(ctx.destination);
+                      source.start();
+                    } else {
+                      await ctx.close();
+                      document.title = [...trace, ctx.state].join("|");
+                    }
+                  };
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await finishTasks(of: page, session: session) { page.document.documentTitle != nil }
+        #expect(page.title == "request|CompileError|0|ready|-0.25|closed")
+        #expect(page.console.snapshot.contains { $0.level == .log && $0.text.contains("starting processor") })
+        #expect(page.console.snapshot.contains { $0.level == .error && $0.text.contains("CompileError") })
+        #expect(page.scripts?.webAudio.hasPending == false)
+    }
+
+    @Test(arguments: [false, true])
+    func workletRespectsCompilationPolicy(allow: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <meta http-equiv="Content-Security-Policy"
+                      content="script-src 'unsafe-inline' blob: \(allow ? "'wasm-unsafe-eval'" : "")">
+                <script>
+                (async () => {
+                  const ctx = new OfflineAudioContext(1, 128, 48000);
+                  const url = URL.createObjectURL(new Blob([`
+                    registerProcessor("check", class extends AudioWorkletProcessor {
+                      process() {
+                        try {
+                          new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
+                          this.port.postMessage("compiled");
+                        } catch (e) { this.port.postMessage(e.name); }
+                        return false;
+                      }
+                    });
+                  `], {type: "text/javascript"}));
+                  await ctx.audioWorklet.addModule(url);
+                  URL.revokeObjectURL(url);
+                  const node = new AudioWorkletNode(ctx, "check");
+                  node.port.onmessage = e => document.title = e.data;
+                  node.connect(ctx.destination);
+                  await ctx.startRendering();
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await finishTasks(of: page, session: session)
+        #expect(page.title == (allow ? "compiled" : "CompileError"))
+    }
+
+    @Test func closingWorkletInterruptsPendingProcessorWork() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const ctx = new AudioContext({sinkId: {type:"none"}});
+                  const url = URL.createObjectURL(new Blob([`
+                    registerProcessor("busy", class extends AudioWorkletProcessor {
+                      constructor() {
+                        super();
+                        this.port.onmessage = () => {
+                          this.port.postMessage("started");
+                          const end = Date.now() + 3000;
+                          while (Date.now() < end) {}
+                          console.error("ran past close");
+                        };
+                      }
+                      process() { return true; }
+                    });
+                  `], {type: "text/javascript"}));
+                  await ctx.audioWorklet.addModule(url);
+                  URL.revokeObjectURL(url);
+                  const node = new AudioWorkletNode(ctx, "busy");
+                  node.port.onmessage = async e => {
+                    await ctx.close();
+                    document.title = e.data + "-" + ctx.state;
+                  };
+                  node.port.postMessage(1);
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await finishTasks(of: page, session: session) { page.document.documentTitle != nil }
+        #expect(page.title == "started-closed")
+        #expect(!page.console.snapshot.contains { $0.text.contains("ran past close") })
+    }
+
     @Test func workletRegistrationAndModuleFailures() async throws {
         let session = BrowserSession()
         let page = Page(

@@ -8,6 +8,7 @@ package final class WebAssemblyHost {
     let context: JSContext
     let namespace: JSObject
     let limits: WebAssemblyExecutionLimits
+    private let allowsCompilation: Bool
     let jsTag = WebAssemblyTag(parameters: [.nullable(.external)])
     private let execution: WebAssemblyExecutionContext
 
@@ -68,9 +69,11 @@ package final class WebAssemblyHost {
     package init(
         context: JSContext,
         fuel: Int? = nil,
+        allowsCompilation: Bool = true,
         consumeResponse: @escaping ConsumeResponse
     ) {
         self.context = context
+        self.allowsCompilation = allowsCompilation
         var bounds = MemoryBuffer.executionLimits(in: context)
         bounds.fuel = fuel
         limits = bounds
@@ -213,7 +216,10 @@ package final class WebAssemblyHost {
         method("validate", on: namespace, length: 1) { host, args in
             let bytes = try host.bytes(args.first ?? .undefined)
             let options = try host.parseCompileOptions(args.count > 1 ? args[1] : nil)
-            return .boolean((try? host.compile(bytes, options: options)) != nil)
+            return .boolean(
+                (try? host.validate({ try WebAssemblyModule(bytes: bytes).validate() }, options: options))
+                    != nil
+            )
         }
         method("compile", on: namespace, length: 1) { host, args in
             try host.promise { promise in
@@ -337,9 +343,22 @@ package final class WebAssemblyHost {
         _ validate: () throws -> WebAssemblyValidatedModule,
         options: CompileOptions = CompileOptions()
     ) throws -> Compiled {
+        guard allowsCompilation else {
+            throw context.hostError(
+                "CompileError",
+                "Content Security Policy disallows WebAssembly compilation"
+            )
+        }
+        return try self.validate(validate, options: options)
+    }
+
+    private func validate(
+        _ decode: () throws -> WebAssemblyValidatedModule,
+        options: CompileOptions
+    ) throws -> Compiled {
         let module: WebAssemblyValidatedModule
         do {
-            module = try validate()
+            module = try decode()
         } catch {
             throw context.hostError("CompileError", String(describing: error))
         }
