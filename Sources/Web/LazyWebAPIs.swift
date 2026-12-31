@@ -110,6 +110,7 @@ enum LazyWebAPIs {
     ])
     static let mediaStreamTrackEvent = schema(["MediaStreamTrackEvent"])
     static let canvasCapture = schema(["CanvasCaptureMediaStreamTrack"])
+    static let audioWorklet = schema(["Worklet", "AudioWorklet", "AudioWorkletNode"])
     static let webAudio = schema([
         "AudioBuffer",
         "PeriodicWave",
