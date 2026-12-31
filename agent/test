@@ -394,7 +394,8 @@ for product in $products; do
     if ((code)); then
         result=$code
         # A crash or a failed launch may print none of the lines above.
-        [[ -n $verbose ]] || grep -vE "$progress" "$log" | grep -qE 'error:|✘' || tail -n 20 "$log"
+        # Read the whole pipe. An early match with grep -q can give the first grep SIGPIPE under pipefail.
+        [[ -n $verbose ]] || grep -vE "$progress" "$log" | grep -E 'error:|✘' >/dev/null || tail -n 20 "$log"
     elif ! grep -qE '(Test run with|Executed) [1-9][0-9]* test' "$log"; then
         # swift test exits 0 when a filter matches nothing.
         echo "agent/test: no test ran in $product" >&2
