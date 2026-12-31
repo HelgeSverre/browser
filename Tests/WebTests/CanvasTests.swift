@@ -166,6 +166,7 @@ import Testing
                 b, i { position:absolute; top:0; height:20px }
                 b { left:0; width:100%; background:green; clip-path:inset(0 100% 0 0) }
                 i { left:0; width:8px; background:blue }
+                i::before { content:''; position:absolute; left:-3px; top:12px; width:14px; height:4px; background:red }
                 main[aria-valuenow="90"] i { width:16px }
                 </style>
                 <canvas width=2 height=1></canvas><main role=slider><b></b><i></i></main>

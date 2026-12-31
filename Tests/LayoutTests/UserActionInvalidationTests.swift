@@ -536,7 +536,10 @@ struct UserActionInvalidationTests {
         let viewport = CGSize(width: 300, height: 200)
         let engine = LayoutEngine(
             document,
-            css: "body, p { margin: 0; }",
+            css: """
+                body, p { margin: 0; }
+                #badge::after { content:""; position:absolute; right:-10px; bottom:-6px; width:20px; height:12px }
+                """,
             viewport: viewport,
             images: [:],
             fonts: [:]
@@ -562,6 +565,15 @@ struct UserActionInvalidationTests {
         #expect(engine.updateForGeometry() == .repositionedOutOfFlow)
         let movedBox = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(badge)])
         #expect(movedBox.rects.first == CGRect(x: 50, y: 40, width: 40, height: 20))
+
+        // The badge alone still fits at both edges, but its decoration would extend the scroll range.
+        for shift in ["left:200px;top:40px", "left:50px;top:140px"] {
+            badge.setAttribute("style", value: "position:absolute;width:40px;height:20px;\(shift)")
+            #expect(engine.updateForGeometry() == .rebuild)
+            let retained = engine.clientBoxes(scroll: 0)[ObjectIdentifier(badge)]
+            #expect(retained?.rects.first == movedBox.rects.first)
+        }
+        badge.setAttribute("style", value: "position:absolute;left:50px;top:40px;width:40px;height:20px")
 
         // Width change falls back cleanly to `.rebuild` without mutating prior boxes.
         copy.setAttribute("style", value: "width:180px;height:24px;background-color:#112233;color:#ff0000")

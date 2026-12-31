@@ -287,9 +287,15 @@ extension Engine {
         func isOverflowInvariant(
             oldOrigin: CGPoint,
             newOrigin: CGPoint,
-            size: CGSize,
+            box: Box,
             ancestors: [AncestorFrame]
         ) -> Bool {
+            // Descendants can paint past the border box. Include their full trailing
+            // overflow at both positions so no ancestor's scroll range can change.
+            let size = CGSize(
+                width: box.frame.width + box.overflowExtent.width,
+                height: box.frame.height + box.overflowExtent.height
+            )
             var oldRect = CGRect(origin: oldOrigin, size: size)
             var newRect = CGRect(origin: newOrigin, size: size)
             for ancestor in ancestors.reversed() {
@@ -454,7 +460,7 @@ extension Engine {
                         sheet.positionTryRules.isEmpty,
                         !hasStickyBoxes, !hasAutoContentVisibility,
                         box.bypassedScrollers.isEmpty,
-                        box.overflowExtent == .zero, box.startOverflow == 0,
+                        box.startOverflow == 0, !box.isViewportFixed || box.overflowExtent == .zero,
                         !Self.hasAnchorDependence(box.cascadedStyle), !Self.hasAnchorDependence(updated),
                         !hasViewportFixedOrAnchorDescendant(box)
                     else {
@@ -525,7 +531,7 @@ extension Engine {
                         !isOverflowInvariant(
                             oldOrigin: oldOrigin,
                             newOrigin: placed.origin,
-                            size: box.frame.size,
+                            box: box,
                             ancestors: ancestors
                         )
                     {
