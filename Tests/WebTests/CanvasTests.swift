@@ -3,7 +3,8 @@ import Graphics
 import ImageIO
 import Networking
 import Testing
-import Web
+
+@testable import Web
 
 @Suite struct CanvasTests {
     private let url = URL(string: "https://example.org/")!
@@ -62,6 +63,94 @@ import Web
             #expect(list.commands.contains { if case .image = $0 { true } else { false } } == painted)
         }
         #expect(page.title == "300x1")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func canvasPaintReusesGeometryAndPresentsLatestPixels() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  main { container-type: inline-size; }
+                  @container (width > 0px) { canvas { color: black; } }
+                </style>
+                <main><canvas id=bitmap width=2 height=1></canvas><canvas id=text width=48 height=24></canvas></main>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 120, height: 80)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        // Establish the geometry cache before observing paint-only canvas changes.
+        _ = try context.evaluate("document.querySelector('#bitmap').getBoundingClientRect().width")
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        let result = try context.evaluate(
+            """
+            (() => {
+              const bitmap = document.querySelector('#bitmap').getContext('2d');
+              bitmap.fillStyle = '#ff0000';
+              bitmap.fillRect(0, 0, 1, 1);
+              bitmap.fillStyle = '#0000ff';
+              bitmap.fillRect(1, 0, 1, 1);
+
+              const text = document.querySelector('#text').getContext('2d');
+              text.font = '20px sans-serif';
+              text.textAlign = 'start';
+              const span = () => {
+                const data = text.getImageData(0, 0, 48, 24).data;
+                let first = 48;
+                for (let x = 0; x < 48; x++) {
+                  for (let y = 0; y < 24; y++) if (data[(y * 48 + x) * 4 + 3]) first = Math.min(first, x);
+                }
+                return first;
+              };
+              text.fillText('I', 24, 20);
+              text.fillText('I', 28, 20);
+              window.__canvasText = { text, span, ltr: span() };
+              return window.__canvasText.ltr;
+            })()
+            """
+        ).description
+        let ltr = try #require(Int(result), Comment(rawValue: result))
+
+        // Repeated bitmap-only draws do not invalidate the established geometry.
+        #expect(trace.count == 0)
+        let rtl = try context.evaluate(
+            """
+            (() => {
+              document.documentElement.style.direction = 'rtl';
+              const {text, span} = window.__canvasText;
+              text.clearRect(0, 0, 48, 24);
+              text.fillText('I', 24, 20);
+              return span();
+            })()
+            """
+        ).description
+        let rtlStart = try #require(Int(rtl), Comment(rawValue: rtl))
+        #expect(rtlStart < ltr)
+
+        func presentedBitmapBytes() throws -> [UInt8] {
+            let images = page.layout(viewport: CGSize(width: 120, height: 80)).displayList.commands.compactMap
+            {
+                command -> CGImage? in
+                guard case .image(let image, _, _) = command else { return nil }
+                return image
+            }
+            let bitmap = try #require(images.first)
+            let bytes = try #require(bitmap.dataProvider?.data) as Data
+            return Array(bytes[..<8])
+        }
+        #expect(try presentedBitmapBytes() == [255, 0, 0, 255, 0, 0, 255, 255])
+        _ = try context.evaluate(
+            """
+            const bitmap = document.querySelector('#bitmap').getContext('2d');
+            bitmap.fillStyle = '#00ff00';
+            bitmap.fillRect(0, 0, 2, 1);
+            """
+        )
+        #expect(try presentedBitmapBytes() == [0, 255, 0, 255, 0, 255, 0, 255])
         #expect(page.diagnostics.isEmpty)
     }
 

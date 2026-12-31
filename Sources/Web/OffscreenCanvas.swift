@@ -396,7 +396,7 @@ final class ElementSurface: CanvasSurface, DOMMutationObserver {
         return CanvasFontStyleSource(node, in: bridge)
     }
 
-    func didPaint() { bridge?.needsLayout = true }
+    func didPaint() { bridge?.changedOutsideDocument() }
 
     func enqueueMutation(_ mutation: DOMMutation) { backing?.canvasDidResize() }
 
