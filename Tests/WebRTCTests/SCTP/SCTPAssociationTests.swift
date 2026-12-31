@@ -193,8 +193,8 @@ struct SCTPAssociationTests {
         let payload = Data(repeating: 0xAB, count: 40)
         let output = try await first.send(streamID: 2, ppid: 53, payload: payload, ordered: false, at: 0)
         var events: [SCTPEvent] = []
-        for packet in output {
-            let received = await second.receive(try datagram(from: [packet]), at: 1)
+        for case .datagram(let packet) in output {
+            let received = await second.receive(packet, at: 1)
             events += received.compactMap {
                 if case .event(let event) = $0 { return event }
                 return nil
@@ -203,7 +203,7 @@ struct SCTPAssociationTests {
         #expect(events == [.message(streamID: 2, ppid: 53, payload: payload, unordered: true)])
     }
 
-    @Test("reports released payload bytes on SACK acknowledgement and partial-reliability abandonment")
+    @Test("releases payload as each fragment is first sent, before acknowledgement")
     func payloadReleasedMatchesSentBytes() async throws {
         let first = SCTPAssociation(
             configuration: SCTPConfiguration(
@@ -235,13 +235,18 @@ struct SCTPAssociationTests {
                 if case .datagram(let data) = output { return data }
                 return nil
             }
+            let previouslyReleased = releasedBytes
             for output in pending {
                 if case .event(.payloadReleased(streamID: 0, ppid: 53, let bytes)) = output {
                     releasedBytes += bytes
                 }
             }
             pending = []
+            var sentBytes = 0
             for packet in datagrams {
+                for case .data(let chunk) in try SCTPCodec.decode(packet).chunks {
+                    sentBytes += chunk.payload.count
+                }
                 #expect(packet.count <= 1_136)
                 let received = await second.receive(packet, at: time)
                 time += 1
@@ -255,20 +260,11 @@ struct SCTPAssociationTests {
                     }
                 }
             }
+            #expect(releasedBytes - previouslyReleased == sentBytes)
         }
 
         #expect(delivered == [.message(streamID: 0, ppid: 53, payload: payload, unordered: false)])
         #expect(releasedBytes == payload.count)
-
-        _ = try await second.send(
-            streamID: 1,
-            ppid: 51,
-            payload: Data("ephemeral".utf8),
-            reliability: .maxRetransmits(0),
-            at: time
-        )
-        let abandoned = await second.advance(to: time + 3_000)
-        #expect(abandoned.contains(.event(.payloadReleased(streamID: 1, ppid: 51, bytes: 9))))
     }
 
     @Test("retransmits a reliable unacknowledged chunk and abandons a partial one")
@@ -282,7 +278,8 @@ struct SCTPAssociationTests {
         let repeatedReliablePacket = try datagram(from: repeated)
         #expect(initialReliablePacket == repeatedReliablePacket)
 
-        _ = try await responder.send(
+        #expect(repeated == [.datagram(initialReliablePacket)])
+        let partial = try await responder.send(
             streamID: 1,
             ppid: 53,
             payload: Data("p".utf8),
@@ -290,6 +287,9 @@ struct SCTPAssociationTests {
             at: 0
         )
         let abandoned = await responder.advance(to: 3_000)
+        let release = SCTPOutput.event(.payloadReleased(streamID: 1, ppid: 53, bytes: 1))
+        #expect(partial.contains(release))
+        #expect(!abandoned.contains(release))
         let decoded = try SCTPCodec.decode(try datagram(from: abandoned))
         #expect(
             decoded.chunks.contains {
@@ -349,6 +349,16 @@ struct SCTPAssociationTests {
         _ = await initiator.receive(zeroWindow, at: 10)
         let blocked = try await initiator.send(streamID: 0, ppid: 51, payload: Data("queued".utf8), at: 10)
         #expect(blocked.isEmpty)
+        let expiring = try await initiator.send(
+            streamID: 1,
+            ppid: 53,
+            payload: Data([1, 2]),
+            reliability: .maxLifetime(milliseconds: 1),
+            at: 10
+        )
+        #expect(expiring.isEmpty)
+        let expired = await initiator.advance(to: 11)
+        #expect(expired == [.event(.payloadReleased(streamID: 1, ppid: 53, bytes: 2))])
 
         let windowUpdate = try SCTPCodec.encode(
             SCTPPacket(
@@ -359,6 +369,7 @@ struct SCTPAssociationTests {
             )
         )
         let flushed = await initiator.receive(windowUpdate, at: 11)
+        #expect(flushed.contains(.event(.payloadReleased(streamID: 0, ppid: 51, bytes: 6))))
         let delivery = await responder.receive(try datagram(from: flushed), at: 12)
         #expect(
             delivery.contains {
@@ -390,9 +401,13 @@ struct SCTPAssociationTests {
         )
         try await establish(first, second)
         let packets = try await first.send(streamID: 0, ppid: 51, payload: Data("ab".utf8), at: 0)
-        #expect(packets.count == 2)
+            .compactMap { output -> Data? in
+                if case .datagram(let data) = output { return data }
+                return nil
+            }
+        try #require(packets.count == 2)
 
-        let pending = await second.receive(try datagram(from: [packets[1]]), at: 1)
+        let pending = await second.receive(packets[1], at: 1)
         let pendingSack = try SCTPCodec.decode(try datagram(from: pending))
         #expect(sack(in: pendingSack)?.advertisedReceiverWindow == 3)
         #expect(
@@ -402,7 +417,7 @@ struct SCTPAssociationTests {
             }
         )
 
-        let delivered = await second.receive(try datagram(from: [packets[0]]), at: 2)
+        let delivered = await second.receive(packets[0], at: 2)
         let deliveredSack = try SCTPCodec.decode(try datagram(from: delivered))
         #expect(sack(in: deliveredSack)?.advertisedReceiverWindow == 4)
         #expect(

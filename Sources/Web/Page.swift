@@ -682,6 +682,7 @@ public final class Page {
         let preferences: MediaPreferences
     }
     private var cssImageRevision: CSSImageRevision?
+    private var cssImageScanDeadline: ContinuousClock.Instant?
     private var attemptedCSSImages = Set<String>()
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
@@ -924,6 +925,7 @@ public final class Page {
         documentIcons = nil
         documentFonts?.close()
         modulePreloads?.close()
+        cssImageScanDeadline = nil
         loader.cancelAll()
         location.pending = nil
         navigation = nil
@@ -958,6 +960,7 @@ public final class Page {
         imageVariants.removeAll()
         responsiveImages.removeAll()
         cssImageRevision = nil
+        cssImageScanDeadline = nil
         attemptedCSSImages.removeAll()
         audio.close()
         fullscreen.close()
@@ -1742,6 +1745,13 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
+        #if DEBUG
+            // Silence only this test process's playback. Received audio still
+            // reaches the decoder, statistics and media stream consumers.
+            if ProcessInfo.processInfo.environment["BROWSER_TEST_MUTE_AUDIO"] == "1" {
+                audio.setTabMuted(true)
+            }
+        #endif
         if windowDocument.window.embedder != nil { audio.muteUntilAttached() }
         var filtered = network
         filtered.filter = network.filter ?? FilterContext(tab: url)
@@ -3007,6 +3017,7 @@ public final class Page {
         case fonts
         case preload
         case modulePreload
+        case cssImageScan
         case cssImages
         case frame(InlineFrameDocument)
         case descendant(InlineFrameDocument)
@@ -3057,6 +3068,9 @@ public final class Page {
         }
         if let time = modulePreloads?.nextDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.modulePreload, time)
+        }
+        if let time = cssImageScanDeadline, next.map({ time < $0.deadline }) ?? true {
+            next = (.cssImageScan, time)
         }
         if let time = loader.nextCSSImageDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.cssImages, time)
@@ -3176,7 +3190,7 @@ public final class Page {
             let hasVideo = scripts.video.observeTasks(wake)
             let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
-                fetching || scripts.fetches.hasPending
+                fetching || scripts.fetches.hasPending || hasActiveNativeEventSource
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
                 || hasTracks
             if waitForPaint {
@@ -3282,6 +3296,14 @@ public final class Page {
                     hasWheelListeners: hasWheelListeners,
                     hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
                 )
+            case .cssImageScan:
+                guard let resources = loader.resources, let scripts else {
+                    cssImageScanDeadline = nil
+                    return nil
+                }
+                updateCSSImages(resources: resources, policy: scripts.policy)
+                loader.startPending(policy: scripts.policy, now: scripts.timers.now)
+                return nil
             case .cssImages:
                 return finishCSSImageTask()
             case .frame(let child): arrival = child
@@ -4027,7 +4049,22 @@ public final class Page {
             sheets: authorSheets.revision,
             preferences: mediaPreferences
         )
-        guard let previous = cssImageRevision, previous != current else { return }
+        guard let previous = cssImageRevision, previous != current else {
+            cssImageScanDeadline = nil
+            return
+        }
+        // Matching image selectors walks the whole document. Share that pass
+        // across already runnable tasks, flushing at idle or after one frame
+        // even if the page keeps changing or a queued task is cancelled.
+        let now = frameClock()
+        if let due = scripts?.nextTaskDeadline, due <= now {
+            let deadline = cssImageScanDeadline ?? now + ScriptAnimationFrames.interval
+            if now < deadline {
+                cssImageScanDeadline = deadline
+                return
+            }
+        }
+        cssImageScanDeadline = nil
         cssImageRevision = current
         var nodes: [Node] = []
         Node.forEachShadowIncluding([document]) { node in
