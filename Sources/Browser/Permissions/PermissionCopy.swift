@@ -7,6 +7,8 @@ enum PermissionCopy {
         enum Target: Equatable {
             case request(TabPermissions.Request.ID)
             case site
+            /// The macOS picker that an ended request left open.
+            case leftoverPicker
         }
 
         let target: Target
@@ -199,6 +201,23 @@ enum PermissionCopy {
         return model
     }
 
+    /// What to do about a macOS picker left open by a request that ended, as on a reload. The
+    /// browser cannot close it, and until it is closed a click on a window picks that window.
+    static func leftoverPicker() -> PermissionPromptModel {
+        var model = PermissionPromptModel(
+            icon: .screen,
+            tone: .quiet,
+            title: "The macOS picker is still open"
+        )
+        model.details = [
+            "The page that asked to share is gone, so nothing you pick there is shared.",
+            "To close it, press Cancel in the picker bar at the top of the screen. "
+                + "If the picker is already gone, dismiss this.",
+        ]
+        model.actions = [.init(title: "Dismiss", kind: .secondary, identifier: "forget-picker")]
+        return model
+    }
+
     static let soundTitle = "Sound"
 
     /// Which sound goes along with sharing: the microphone and the speaker stay as the page set them
@@ -349,9 +368,21 @@ enum PermissionCopy {
     @MainActor static func chips(
         for permissions: TabPermissions,
         site: String?,
-        shared: [SharedSurface] = []
+        shared: [SharedSurface] = [],
+        pickerLeftOpen: Bool = false
     ) -> [Chip] {
         var chips: [Chip] = []
+        // The picker belongs to no tab any more, so every tab says that it is still open.
+        if pickerLeftOpen {
+            chips.append(
+                Chip(
+                    target: .leftoverPicker,
+                    icons: [.screen],
+                    title: "macOS picker still open",
+                    tone: .quiet
+                )
+            )
+        }
         let live = permissions.live.map(\.capability)
         let inputs = live.filter { $0 == .camera || $0 == .microphone }
         if !inputs.isEmpty {

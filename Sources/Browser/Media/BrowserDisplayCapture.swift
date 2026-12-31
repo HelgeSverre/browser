@@ -212,13 +212,52 @@ final class BrowserDisplayCapture: @unchecked Sendable {
     }
 }
 
+/// The calls the broker makes on the system picker. Tests put their own in its place.
+@MainActor protocol SystemSharingPicker: AnyObject {
+    /// Makes the picker report to `observer` and opens it. Opening an open picker keeps it open.
+    func open(reportingTo observer: any SCContentSharingPickerObserver)
+    /// Stops the reports and takes the browser out of the system's sharing menu.
+    func release(_ observer: any SCContentSharingPickerObserver)
+}
+
+@MainActor private final class MacSharingPicker: SystemSharingPicker {
+    private var observing = false
+
+    func open(reportingTo observer: any SCContentSharingPickerObserver) {
+        let picker = SCContentSharingPicker.shared
+        if !observing {
+            picker.add(observer)
+            observing = true
+        }
+        picker.isActive = true
+        picker.present()
+    }
+
+    func release(_ observer: any SCContentSharingPickerObserver) {
+        let picker = SCContentSharingPicker.shared
+        picker.isActive = false
+        if observing {
+            picker.remove(observer)
+            observing = false
+        }
+    }
+}
+
 /// The ScreenCaptureKit picker has process-wide state. Delegate callbacks may
 /// arrive on arbitrary threads, so they hop to the main actor before touching
 /// that state.
+///
+/// macOS has no call that closes its picker. When a request ends while the picker is open, as on a
+/// reload, the picker is left open with nobody to answer. The broker keeps listening until the user
+/// closes it, so the windows can say that it is still there, and a choice made in it shares nothing.
+/// macOS was seen to close the picker without a report, so the user can also dismiss that notice.
 final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver, DisplaySurfacePicker,
     @unchecked Sendable
 {
     static let shared = BrowserDisplayPickerBroker()
+
+    /// Posted on the main actor when `isLeftOpen` changes.
+    static let leftOpenChanged = Notification.Name("BrowserDisplayPickerLeftOpenChanged")
 
     private struct Request {
         let id: UUID
@@ -226,39 +265,72 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
     }
 
     private var request: Request?
-    private var observing = false
+    private var system: (any SystemSharingPicker)?
+    private var leftOpen = false
 
+    /// Whether the picker is open with no page waiting for its answer.
+    @MainActor var isLeftOpen: Bool { leftOpen }
+
+    @MainActor
+    init(system: any SystemSharingPicker) {
+        self.system = system
+        super.init()
+    }
+
+    private override init() { super.init() }
+
+    @MainActor
+    private var picker: any SystemSharingPicker {
+        if let system { return system }
+        let made = MacSharingPicker()
+        system = made
+        return made
+    }
+
+    /// Opens the picker for a request. A picker left open by an earlier request answers this one:
+    /// the user asked to share again, and the window names the page that gets the choice.
     @MainActor
     func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool {
         guard request == nil else { return false }
         request = Request(id: id, completion: completion)
-        let picker = SCContentSharingPicker.shared
-        if !observing {
-            picker.add(self)
-            observing = true
-        }
-        picker.isActive = true
-        picker.present()
+        setLeftOpen(false)
+        picker.open(reportingTo: self)
         return true
     }
 
-    /// Gives up the request. macOS has no call that closes its picker, and a picker made inactive
-    /// reports nothing more, so the broker waits for no answer: a picker left open stays until the
-    /// user closes it, and a choice made there with no request waiting shares nothing. When a page
-    /// asks before that, the choice answers the page that asked last, which the window names.
+    /// Gives up the request and leaves the picker to the user.
     @MainActor
     func cancel(id: UUID) {
         guard let request, request.id == id else { return }
         self.request = nil
         request.completion(.failure(ScriptDisplayCaptureError.cancelled))
+        setLeftOpen(true)
+    }
+
+    @MainActor
+    private func setLeftOpen(_ value: Bool) {
+        guard leftOpen != value else { return }
+        leftOpen = value
+        NotificationCenter.default.post(name: Self.leftOpenChanged, object: self)
+    }
+
+    /// Stops saying that the picker is left open. macOS does not always report that the picker
+    /// closed, so the user can say it for themselves. A choice made later shares nothing.
+    @MainActor
+    func forgetLeftover() {
+        guard request == nil, leftOpen else { return }
         finishPickerCycle()
     }
+
+    /// The user closed the picker without choosing.
+    @MainActor
+    func pickerCancelled() { complete(.failure(ScriptDisplayCaptureError.cancelled)) }
 
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
         _ = picker
         _ = stream
         Task { @MainActor [weak self] in
-            self?.complete(.failure(ScriptDisplayCaptureError.cancelled))
+            self?.pickerCancelled()
         }
     }
 
@@ -310,14 +382,11 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
         request.completion(result)
     }
 
+    /// The picker closed, with or without a choice.
     @MainActor
     private func finishPickerCycle() {
-        let picker = SCContentSharingPicker.shared
-        picker.isActive = false
-        if observing {
-            picker.remove(self)
-            observing = false
-        }
+        picker.release(self)
+        setLeftOpen(false)
     }
 }
 

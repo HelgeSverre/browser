@@ -15,11 +15,15 @@ final class PermissionPanel {
     enum Subject: Equatable {
         case request(TabPermissions.Request.ID)
         case site(String)
+        /// The macOS picker that an ended request left open.
+        case leftoverPicker
     }
 
     private(set) var subject: Subject?
     /// Called after the popover closed, so the window can update the chip that opened it.
     var onClose: () -> Void = {}
+    /// Called when the user dismisses the notice about a macOS picker left open.
+    var onForgetPicker: () -> Void = {}
 
     private weak var tab: BrowserTab?
     private weak var anchor: NSView?
@@ -58,10 +62,24 @@ final class PermissionPanel {
         present(siteModel(for: site, in: tab), named: "Site settings", under: anchor)
     }
 
+    /// Says that the macOS picker is still open and how to close it.
+    func showLeftoverPicker(of tab: BrowserTab, under anchor: NSView) {
+        close()
+        self.tab = tab
+        subject = .leftoverPicker
+        present(PermissionCopy.leftoverPicker(), named: "macOS picker", under: anchor)
+    }
+
+    /// The picker that was left open closed.
+    func leftoverPickerClosed() {
+        if subject == .leftoverPicker { close() }
+    }
+
     /// Brings the popover in line with the tab after its permissions changed.
     func refresh() {
         guard let tab, let subject, isShown else { return }
         switch subject {
+        case .leftoverPicker: break
         case .request(let id):
             guard let request = tab.permissions.pending.first(where: { $0.id == id }) else { return close() }
             // A request to share changes while it waits: macOS may refuse, and the sound may change.
@@ -209,6 +227,7 @@ final class PermissionPanel {
             }
         case "use":
             if let request { tab.permissions.choose(choice, for: request) }
+        case "forget-picker": onForgetPicker()
         case "not-now":
             if let request { tab.permissions.dismiss(request) }
         case "retry":
