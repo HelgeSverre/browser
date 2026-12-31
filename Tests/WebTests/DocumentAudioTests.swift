@@ -431,7 +431,16 @@ import Testing
 
     @Test func nativeControlBarPlaysSeeksAndSetsTheVolumeOfAnAudioElement() async throws {
         let page = Page(
-            html: "<audio controls src='/clip.wav'></audio><audio src='/clip.wav'></audio>",
+            html: """
+                <audio controls src="/clip.wav"></audio><audio src="/clip.wav"></audio>
+                <audio controls preload="none" src="/clip.wav"></audio>
+                <script>
+                const sound = document.querySelector("audio");
+                for (const type of ["durationchange", "loadedmetadata", "play", "playing"]) {
+                  sound.addEventListener(type, () => document.title += type + "/");
+                }
+                </script>
+                """,
             url: URL(string: "https://example.test/")!
         )
         defer { page.close() }
@@ -452,20 +461,31 @@ import Testing
             let state = try #require(bridge.audio.controlsState(for: node, in: bridge))
             return try #require(VideoControlsGeometry(content: rect, state: state))
         }
-        // Only the element with the attribute has a bar, and the video owner does not answer for it.
-        #expect(bridge.audio.controlsState(for: try #require(nodes.last), in: bridge) == nil)
+        // Only an element with the attribute has a bar, and the video owner does not answer for it.
+        #expect(bridge.audio.controlsState(for: nodes[1], in: bridge) == nil)
         #expect(bridge.video.controlsState(for: node, in: bridge) == nil)
-        // Before the first playback the length is unknown, so the bar has no scrubber yet.
+        // The bar asks for the file when it first shows, so the length and a scrubber are there
+        // before anything plays.
         var bar = try geometry()
         #expect(bar.state.audio && bar.state.paused && bar.track == nil && bar.fullscreenButton == nil)
+        try await drainAudioTasks(page, session, until: { page.title.hasSuffix("loadedmetadata/") })
+        bar = try geometry()
+        #expect(bar.state.paused && bar.state.duration == 4 && bar.track != nil && !output.playing)
+        #expect(page.title == "durationchange/loadedmetadata/")
+        // An element that asks for no preloading keeps its file unfetched.
+        let unfetched = bridge.audio.element(for: nodes[2])
+        _ = bridge.audio.controlsState(for: nodes[2], in: bridge)
+        try await drainAudioTasks(page, session)
+        #expect(unfetched.duration.isNaN)
 
         // A press on the bar is user input, which is what lets an audio element start.
         page.audio.activated = true
         #expect(try bridge.audio.performControl(.togglePlayback, for: node, in: bridge))
         page.audio.activated = false
-        try await drainAudioTasks(page, session, until: { !element.duration.isNaN })
+        try await drainAudioTasks(page, session, until: { page.title.hasSuffix("playing/") })
+        #expect(page.title == "durationchange/loadedmetadata/play/playing/")
         bar = try geometry()
-        #expect(!bar.state.paused && bar.state.duration == 4)
+        #expect(!bar.state.paused && bar.state.duration == 4 && output.playing)
         let track = try #require(bar.track)
 
         // A press on the scrubber seeks, as on a video.

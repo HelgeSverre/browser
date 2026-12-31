@@ -213,6 +213,15 @@ package struct VideoControlsGeometry: Sendable, Equatable {
             parts.reduce(Self.buttonSide) { $0 + $1.width + Self.gap }
         }
         while !parts.isEmpty, needed() > available { parts.removeFirst() }
+        // While the slider is open the times step aside for it, before the scrubber gets shorter.
+        let sliderRoom = Self.volumeWidth + 12 + Self.gap
+        if state.volumeOpen, parts.contains(where: { $0.part == .mute }) {
+            while needed() + sliderRoom > available,
+                let label = parts.firstIndex(where: { $0.part == .duration || $0.part == .current })
+            {
+                parts.remove(at: label)
+            }
+        }
         let kept = Set(parts.map(\.part))
 
         guard !kept.isEmpty else {

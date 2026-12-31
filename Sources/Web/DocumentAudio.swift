@@ -23,6 +23,8 @@ final class AudioElement {
     var pendingSeek: Double?
     /// Pointer and keyboard state of the native control bar.
     var controls = VideoControlsInteraction()
+    /// The source whose file was asked for ahead of playback.
+    var preloadedSource: String?
     /// The position while no output exists, such as before playback and after the end.
     var restingTime = 0.0
     /// Owned by the document's track, which releases it when playback ends.
@@ -117,6 +119,8 @@ final class DocumentAudio {
 
     private enum Event: Sendable {
         case play, pause
+        /// Fetch and open the file ahead of playback, to learn its length.
+        case preload
         case loaded(Data?)
         case started(Int, Bool)
         case seeked(Int)
@@ -458,24 +462,15 @@ final class DocumentAudio {
             try element.node.dispatchEvent(DOMEvent(type: "play"))
             guard !element.paused, !track.promises.isEmpty, track.load == nil else { return }
             if track.player == nil {
-                let source = track.source
-                let resources = Resources(
-                    base: bridge.location.url,
-                    session: session,
-                    network: bridge.policy.network
-                )
-                let policy = bridge.policy.audioPolicy
-                track.load = Task { [inbox] in
-                    let data = try? await resources.audio(source, policy: policy)
-                    guard !Task.isCancelled else { return }
-                    inbox.post((id, .loaded(data)), at: now())
-                }
+                load(track, in: bridge, session: session)
                 return
             }
+        case .preload:
+            if track.player == nil, track.load == nil { load(track, in: bridge, session: session) }
+            return
         case .loaded(let data):
             track.load = nil
-            guard !element.paused else { return }
-            if let data {
+            if let data, track.player == nil {
                 track.player = try? makeOutput(data) { [inbox] success in
                     inbox.post((id, .finished(success)), at: now())
                 }
@@ -488,6 +483,8 @@ final class DocumentAudio {
                 }
                 if let player = track.player { open(player, for: element, in: bridge) }
             }
+            // A file fetched ahead of playback waits, opened, for the first play.
+            guard !element.paused else { return }
         case .started(let request, let success):
             guard track.pendingStart == request else { return }
             track.pendingStart = nil
@@ -536,6 +533,36 @@ final class DocumentAudio {
     }
 
     /// Hand a new output the element's settings and learn the file's length.
+    private func load(_ track: Track, in bridge: ScriptBridge, session: BrowserSession) {
+        let id = track.id
+        let source = track.source
+        let now = bridge.timers.now
+        let resources = Resources(
+            base: bridge.location.url,
+            session: session,
+            network: bridge.policy.network
+        )
+        let policy = bridge.policy.audioPolicy
+        track.load = Task { [inbox] in
+            let data = try? await resources.audio(source, policy: policy)
+            guard !Task.isCancelled else { return }
+            inbox.post((id, .loaded(data)), at: now())
+        }
+    }
+
+    /// Fetches an element's file before it plays, so a control bar can show its length and
+    /// a scrubber. Asked once per source; `preload="none"` keeps the file unfetched.
+    func preload(_ element: AudioElement, in bridge: ScriptBridge) {
+        let source = element.source
+        guard !source.isEmpty, element.preloadedSource != source, element.node["preload"] != "none"
+        else { return }
+        element.preloadedSource = source
+        guard element.paused, track(for: element)?.player == nil else { return }
+        let track = reserve(element)
+        guard track.load == nil else { return }
+        inbox.post((track.id, .preload), at: bridge.timers.now())
+    }
+
     private func open(_ player: any AudioOutput, for element: AudioElement, in bridge: ScriptBridge) {
         player.setVolume(element.volume)
         player.setPlaybackRate(element.playbackRate)

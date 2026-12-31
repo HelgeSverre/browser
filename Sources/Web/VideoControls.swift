@@ -82,14 +82,19 @@ protocol MediaControlsOwner: AnyObject {
     func pause(_ element: Element, in bridge: ScriptBridge) throws
     func seek(_ element: Element, to time: Double, in bridge: ScriptBridge) throws
     func applyVolume(_ element: Element, in bridge: ScriptBridge) throws
+    /// Called when an element's bar is about to show, for what the bar needs ahead of playback.
+    func prepareControls(_ element: Element, in bridge: ScriptBridge)
 }
 
 extension DocumentVideo: MediaControlsOwner {
     static let controlsTag = "video"
+    /// A video loads its metadata by its own preload rules.
+    func prepareControls(_ element: VideoElement, in bridge: ScriptBridge) {}
 }
 
 extension DocumentAudio: MediaControlsOwner {
     static let controlsTag = "audio"
+    func prepareControls(_ element: AudioElement, in bridge: ScriptBridge) { preload(element, in: bridge) }
 }
 
 extension MediaControlsOwner {
@@ -103,6 +108,7 @@ extension MediaControlsOwner {
         let captions = isAudio ? [] : bridge?.textTracks.activeCaptionLines(for: node) ?? []
         guard showControls || !captions.isEmpty else { return nil }
         let element = element(for: node)
+        if showControls, let bridge { prepareControls(element, in: bridge) }
         let fullscreenAvailable =
             !isAudio
             && (bridge.map {

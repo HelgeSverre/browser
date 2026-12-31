@@ -383,11 +383,21 @@ struct VideoControlsTests {
         let point = CGPoint(x: slider.minX + slider.width * 0.25, y: geometry.bar.midY)
         #expect(geometry.part(at: point) == .volume)
         #expect(geometry.action(at: point) == .setVolume(0.25))
-        // On a narrow element the scrubber keeps its length and the slider stays closed.
+        // Where both do not fit, the times step aside and the scrubber keeps its length.
+        var closed = state
+        closed.volumeOpen = false
+        let bar = CGRect(x: 0, y: 0, width: 300, height: 44)
+        let resting = try #require(VideoControlsGeometry(content: bar, state: closed))
+        #expect(resting.currentLabel != nil && resting.durationLabel != nil && resting.volumeTrack == nil)
+        let opened = try #require(VideoControlsGeometry(content: bar, state: state))
+        #expect(opened.volumeTrack != nil && opened.durationLabel == nil)
+        #expect(try #require(opened.track).width >= 64)
+        #expect(opened.muteButton == resting.muteButton)
+        // With no room even then, the slider stays closed and the scrubber stays.
         let narrow = try #require(
             VideoControlsGeometry(content: CGRect(x: 0, y: 0, width: 210, height: 120), state: state)
         )
-        if narrow.track != nil { #expect(narrow.volumeTrack == nil) }
+        #expect(narrow.volumeTrack == nil && narrow.track != nil)
     }
 
     @Test func centreMarksShowBeforeFirstPlayAndWhileWaiting() throws {

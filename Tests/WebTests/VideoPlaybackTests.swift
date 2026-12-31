@@ -481,6 +481,12 @@ import Testing
         #expect(!fading.barVisible && fading.barOpacity > 0.5)
         #expect(element.controls.wake != nil)
         #expect(bridge.video.hidesCursor(over: node))
+        // The viewport takes its cursor from the painted frame's regions.
+        let viewport = CGSize(width: 400, height: 300)
+        func cursor() -> String? {
+            page.inputRegions(in: page.layout(viewport: viewport)).last { $0.isVideo }?.cursor
+        }
+        #expect(cursor() == "none")
         element.controls.barChanged = bridge.timers.now() - .milliseconds(200)
         #expect(try geometry().state.barOpacity == 0)
         #expect(element.controls.wake == nil)
@@ -490,6 +496,7 @@ import Testing
         let returning = try geometry().state
         #expect(returning.barVisible && returning.barOpacity < 0.5 && bridge.needsPaint)
         #expect(!bridge.video.hidesCursor(over: node))
+        #expect(cursor() == "auto")
         // It next changes when the fade moves on, and later when the quiet spell ends.
         #expect(try #require(element.controls.wake) < bridge.timers.now() + .milliseconds(100))
         element.controls.barChanged = bridge.timers.now() - .milliseconds(200)
