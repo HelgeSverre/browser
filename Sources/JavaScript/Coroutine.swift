@@ -56,16 +56,16 @@ private final class JSCoroutineBufferPool {
     }
 
     @inline(__always)
-    func pushDelegate(_ coroutine: JSCoroutine) {
+    func pushDelegate(_ coroutine: Unmanaged<JSCoroutine>) {
         if delegateChainCount == chainCapacity { growChain() }
-        chainStorage[delegateChainCount] = .passUnretained(coroutine)
+        chainStorage[delegateChainCount] = coroutine
         delegateChainCount &+= 1
     }
 
     @inline(__always)
-    func popDelegate() -> JSCoroutine {
+    func popDelegate() -> Unmanaged<JSCoroutine> {
         delegateChainCount &-= 1
-        return chainStorage[delegateChainCount].takeUnretainedValue()
+        return chainStorage[delegateChainCount]
     }
 
     @inline(never)
@@ -388,6 +388,27 @@ extension JSFrame.Flags {
 extension JSInterpreter {
     // MARK: Stopping
 
+    /// Moves `count` raw `JSValue` registers without ARC between disjoint stack and coroutine buffers.
+    @inline(__always)
+    private func copyRegisters(
+        from source: UnsafePointer<JSValue>,
+        to destination: UnsafeMutablePointer<JSValue>,
+        count: Int
+    ) {
+        if count <= 8 {
+            var index = 0
+            while index < count {
+                (destination + index).words.pointee = (source + index).words.pointee
+                index &+= 1
+            }
+        } else {
+            UnsafeMutableRawPointer(destination).copyMemory(
+                from: source,
+                byteCount: count &* MemoryLayout<JSValue>.stride
+            )
+        }
+    }
+
     /// Moves everything that a frame has to a coroutine and ends the frame. The function goes on at `pc`.
     /// Its registers from `live` on are temporaries that nothing reads again.
     ///
@@ -411,10 +432,7 @@ extension JSInterpreter {
             register += 1
         }
         if count > 0 {
-            UnsafeMutableRawPointer(coroutine.registers.unsafelyUnwrapped).copyMemory(
-                from: start,
-                byteCount: count &* MemoryLayout<JSValue>.stride
-            )
+            copyRegisters(from: start, to: coroutine.registers.unsafelyUnwrapped, count: count)
         }
         // The function was entered with the registers of its caller, which stay in use.
         let top = frame.pointee.callerTop.unsafelyUnwrapped
@@ -519,10 +537,7 @@ extension JSInterpreter {
         try state.pointee.frameStack.reach(end)
         let frame = try state.pointee.frameStack.push()
         if coroutine.count > 0 {
-            UnsafeMutableRawPointer(start).copyMemory(
-                from: coroutine.registers.unsafelyUnwrapped,
-                byteCount: coroutine.count &* MemoryLayout<JSValue>.stride
-            )
+            copyRegisters(from: coroutine.registers.unsafelyUnwrapped, to: start, count: coroutine.count)
         }
         var register = start + coroutine.count
         while register < end {
@@ -613,6 +628,34 @@ extension JSInterpreter {
         }
     }
 
+    /// The same for the two registers of an iteration, without retaining the coroutine.
+    @inline(__always)
+    func resumableUnretained(_ iteration: UnsafeMutablePointer<JSValue>) -> Unmanaged<JSCoroutine>? {
+        guard iteration.isObject, (iteration + 1).isObject else { return nil }
+        guard (iteration + 1).knownObject._withUnsafeGuaranteedRef({ $0.asFunction?.forwarding == .resume })
+        else { return nil }
+        return iteration.knownObject._withUnsafeGuaranteedRef { iterator in
+            guard case .coroutine(let coroutine) = iterator.builtinSlots,
+                iterator.realm === realm,
+                coroutine.state == .start || coroutine.state == .yielded,
+                !coroutine.isAsyncGenerator
+            else { return nil }
+            return .passUnretained(coroutine)
+        }
+    }
+
+    /// Resumes a non-delegating synchronous generator with `undefined` for `iteratorNext`, avoiding
+    /// redundant delegation checks and coroutine retain/release churn in the caller.
+    @inline(never)
+    func enterSimpleGenerator(
+        _ coroutineRef: Unmanaged<JSCoroutine>,
+        result: UnsafeMutablePointer<JSValue>
+    ) throws -> JSFramePointer {
+        try coroutineRef._withUnsafeGuaranteedRef { coroutine in
+            try enter(coroutine, .next, .undefined, result: result, flags: .none)
+        }
+    }
+
     /// Resumes a generator for the instruction that runs, which gets what the generator hands over
     /// when `deliver` reaches it.
     @inline(never)
@@ -649,7 +692,11 @@ extension JSInterpreter {
             try deliver(output, outcome, toIteration: caller, pc, result)
             return caller
         default:
-            result.store(outcome == .result ? output : iteratorResult(output, done: outcome == .returned))
+            if outcome == .result {
+                result.store(output)
+            } else {
+                storeIteratorResult(output, done: outcome == .returned, into: result)
+            }
             caller.pointee.instruction = pc + callStep(of: pc)
             return caller
         }
@@ -753,20 +800,22 @@ extension JSInterpreter {
         try step()
         let pool = JSCoroutineBufferPool.current()
         let base = pool.delegateChainCount
-        var current = coroutine
-        while let next = current.delegate?.takeUnretainedValue() {
-            guard next.state == .yielded, !next.isAsyncGenerator, next.operation == .next else {
-                current.delegate = nil
+        var current = Unmanaged.passUnretained(coroutine)
+        while let next = current._withUnsafeGuaranteedRef({ $0.delegate }) {
+            let canFollow = next._withUnsafeGuaranteedRef {
+                $0.state == .yielded && !$0.isAsyncGenerator && $0.operation == .next
+            }
+            guard canFollow else {
+                current._withUnsafeGuaranteedRef { $0.delegate = nil }
                 break
             }
-            current.state = .running
+            current._withUnsafeGuaranteedRef { $0.state = .running }
             pool.pushDelegate(current)
             current = next
         }
         defer {
             while pool.delegateChainCount > base {
-                let parent = pool.popDelegate()
-                parent.state = .yielded
+                pool.popDelegate()._withUnsafeGuaranteedRef { $0.state = .yielded }
             }
         }
         var currentOp: JSIteratorOperation = .next
@@ -775,15 +824,17 @@ extension JSInterpreter {
         var throwingAtYieldStar = false
         while true {
             do {
-                let frame = try enter(
-                    current,
-                    currentOp,
-                    currentValue,
-                    result: slot,
-                    flags: .isEntry,
-                    afterYieldStar: afterYieldStar,
-                    throwingAtYieldStar: throwingAtYieldStar
-                )
+                let frame = try current._withUnsafeGuaranteedRef {
+                    try enter(
+                        $0,
+                        currentOp,
+                        currentValue,
+                        result: slot,
+                        flags: .isEntry,
+                        afterYieldStar: afterYieldStar,
+                        throwingAtYieldStar: throwingAtYieldStar
+                    )
+                }
                 if throwingAtYieldStar {
                     if executionState.pointee.hasUnwinding { endUnwinding() }
                     if let target = raise(currentValue) {
@@ -797,20 +848,22 @@ extension JSInterpreter {
                 }
                 let output = slot.take()
                 if deliveredOutcome == .returned, pool.delegateChainCount > base {
-                    let parent = pool.popDelegate()
-                    parent.delegate = nil
-                    if var finished = parent.ownedDelegate {
-                        parent.ownedDelegate = nil
-                        if finished.state == .completed, finished.requests == nil,
-                            finished.count == 0, finished.registers == nil,
-                            finished.ownedDelegate == nil, finished.generatorPrototype == nil,
-                            finished.pendingErrors.isEmpty, isKnownUniquelyReferenced(&finished)
-                        {
-                            pool.pushCoroutine(finished)
+                    let parentRef = pool.popDelegate()
+                    parentRef._withUnsafeGuaranteedRef { parent in
+                        parent.delegate = nil
+                        if var finished = parent.ownedDelegate {
+                            parent.ownedDelegate = nil
+                            if finished.state == .completed, finished.requests == nil,
+                                finished.count == 0, finished.registers == nil,
+                                finished.ownedDelegate == nil, finished.generatorPrototype == nil,
+                                finished.pendingErrors.isEmpty, isKnownUniquelyReferenced(&finished)
+                            {
+                                pool.pushCoroutine(finished)
+                            }
                         }
+                        parent.state = .yielded
                     }
-                    parent.state = .yielded
-                    current = parent
+                    current = parentRef
                     currentOp = .next
                     currentValue = output
                     afterYieldStar = true
@@ -820,20 +873,22 @@ extension JSInterpreter {
                 return output
             } catch {
                 if pool.delegateChainCount > base, let thrown = catchValue(for: error) {
-                    let parent = pool.popDelegate()
-                    parent.delegate = nil
-                    if var finished = parent.ownedDelegate {
-                        parent.ownedDelegate = nil
-                        if finished.state == .completed, finished.requests == nil,
-                            finished.count == 0, finished.registers == nil,
-                            finished.ownedDelegate == nil, finished.generatorPrototype == nil,
-                            finished.pendingErrors.isEmpty, isKnownUniquelyReferenced(&finished)
-                        {
-                            pool.pushCoroutine(finished)
+                    let parentRef = pool.popDelegate()
+                    parentRef._withUnsafeGuaranteedRef { parent in
+                        parent.delegate = nil
+                        if var finished = parent.ownedDelegate {
+                            parent.ownedDelegate = nil
+                            if finished.state == .completed, finished.requests == nil,
+                                finished.count == 0, finished.registers == nil,
+                                finished.ownedDelegate == nil, finished.generatorPrototype == nil,
+                                finished.pendingErrors.isEmpty, isKnownUniquelyReferenced(&finished)
+                            {
+                                pool.pushCoroutine(finished)
+                            }
                         }
+                        parent.state = .yielded
                     }
-                    parent.state = .yielded
-                    current = parent
+                    current = parentRef
                     currentOp = .next
                     currentValue = thrown
                     afterYieldStar = false
@@ -841,9 +896,10 @@ extension JSInterpreter {
                     continue
                 }
                 while pool.delegateChainCount > base {
-                    let parent = pool.popDelegate()
-                    parent.delegate = nil
-                    parent.state = .yielded
+                    pool.popDelegate()._withUnsafeGuaranteedRef { parent in
+                        parent.delegate = nil
+                        parent.state = .yielded
+                    }
                 }
                 throw error
             }
@@ -913,9 +969,10 @@ extension JSInterpreter {
             generatorPrototypeObject.prototypeRef?.toOpaque()
                 == Unmanaged.passUnretained(iteratorPrototype).toOpaque(),
             proto.shape.isEmptyRoot
-                || (proto.ownProperty(.string("next")) == nil
-                    && proto.ownProperty(.symbol(symbols.iterator)) == nil),
-            generatorPrototypeObject.ownProperty(.symbol(symbols.iterator)) == nil
+                || ((!proto.hasStoredSymbols || proto.ownProperty(.symbol(symbols.iterator)) == nil)
+                    && proto.ownProperty(.string("next")) == nil),
+            !generatorPrototypeObject.hasStoredSymbols
+                || generatorPrototypeObject.ownProperty(.symbol(symbols.iterator)) == nil
         else { return false }
         let state = executionState
         guard
@@ -1023,9 +1080,11 @@ extension JSInterpreter {
                     at: pc
                 )
             default:
-                result.store(
-                    outcome == .result ? value : iteratorResult(value, done: outcome == .returned)
-                )
+                if outcome == .result {
+                    result.store(value)
+                } else {
+                    storeIteratorResult(value, done: outcome == .returned, into: result)
+                }
                 caller.pointee.instruction = pc + callStep(of: pc)
                 return caller
             }
@@ -1164,9 +1223,9 @@ extension JSInterpreter {
             UInt8(truncatingIfNeeded: next.pointee) == JSOpcode.iteratorNext.rawValue
         {
             // The value of a loop moves from one register to the other.
-            result.end()
-            UnsafeMutableRawPointer(result).copyMemory(from: slot, byteCount: MemoryLayout<JSValue>.stride)
-            slot.initialize(to: .undefined)
+            if !result.isPlain { result.end() }
+            result.words.pointee = slot.words.pointee
+            slot.setUndefined()
             let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
                 suspend(frame, to: $0, .yielded, live: Int(pc[2]), at: pc)
             }

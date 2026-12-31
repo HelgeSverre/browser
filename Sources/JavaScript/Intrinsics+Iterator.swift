@@ -1,3 +1,48 @@
+import Darwin
+
+private enum JSIteratorKeys {
+    static let next: JSShapeKey = .string("next")
+    static let returnKey: JSShapeKey = .string("return")
+}
+
+/// Thread-local free list of `JSIteratorHelper` objects and remembered prototype slot caches so
+/// short-lived iterator-helper pipelines reuse helper instances and avoid per-stage property lookups.
+private final class JSIteratorHelperPool {
+    private static let maxEntries = 16
+    private static let key: pthread_key_t = {
+        var key = pthread_key_t()
+        pthread_key_create(&key) { raw in
+            Unmanaged<JSIteratorHelperPool>.fromOpaque(raw).release()
+        }
+        return key
+    }()
+
+    private var entries: [JSIteratorHelper] = []
+    var helperNextSlot = JSRememberedSlot()
+    var helperReturnSlot = JSRememberedSlot()
+
+    init() { entries.reserveCapacity(Self.maxEntries) }
+
+    @inline(__always)
+    func pop() -> JSIteratorHelper? { entries.popLast() }
+
+    @inline(__always)
+    func push(_ helper: JSIteratorHelper) {
+        guard entries.count < Self.maxEntries else { return }
+        entries.append(helper)
+    }
+
+    @inline(__always)
+    static func current() -> JSIteratorHelperPool {
+        if let raw = pthread_getspecific(key) {
+            return Unmanaged<JSIteratorHelperPool>.fromOpaque(raw).takeUnretainedValue()
+        }
+        let pool = JSIteratorHelperPool()
+        pthread_setspecific(key, Unmanaged.passRetained(pool).toOpaque())
+        return pool
+    }
+}
+
 /// The internal slots of an `Iterator Helper` object, which stand in for the suspended
 /// generator that the specification describes.
 final class JSIteratorHelper: JSReferenceHolder {
@@ -33,7 +78,7 @@ final class JSIteratorHelper: JSReferenceHolder {
         case iteration(JSIterationState)
     }
 
-    let kind: Kind
+    var kind: Kind
     var state = State.suspendedStart
     /// Inline single source for `map`, `filter`, `take`, `drop`, `flatMap`, `chunks`, and `windows`,
     /// avoiding a `JSIteratorRecord` object and `[JSIteratorRecord]` array allocation per stage.
@@ -75,6 +120,34 @@ final class JSIteratorHelper: JSReferenceHolder {
         self.sourceNext = next
         self.sourceKind = sourceKind
         self.records = []
+    }
+
+    @inline(__always)
+    static func take(
+        _ kind: Kind,
+        source: JSObject,
+        next: JSValue,
+        sourceKind: SourceKind
+    ) -> JSIteratorHelper {
+        if let reused = JSIteratorHelperPool.current().pop() {
+            reused.kind = kind
+            reused.state = .suspendedStart
+            reused.sourceObject = source
+            reused.sourceNext = next
+            reused.sourceDone = false
+            reused.sourceKind = sourceKind
+            reused.callback = .undefined
+            reused.counter = 0.0
+            reused.limit = 0.0
+            return reused
+        }
+        return JSIteratorHelper(kind, source: source, next: next, sourceKind: sourceKind)
+    }
+
+    @inline(__always)
+    static func recycle(_ helper: consuming JSIteratorHelper) {
+        helper.complete()
+        JSIteratorHelperPool.current().push(helper)
     }
 
     func complete() {
@@ -119,6 +192,44 @@ private enum JSIteratorHelperDirect {
     }
 
     @inline(__always)
+    static func originalHelperNext(_ interpreter: JSInterpreter) -> JSObject? {
+        let proto = interpreter.iteratorHelperPrototype
+        guard !proto.isProxy else { return nil }
+        let pool = JSIteratorHelperPool.current()
+        if let ptr = proto.valuePointer(at: pool.helperNextSlot), ptr.isObject {
+            let fn = ptr.knownObject.takeUnretainedValue()
+            return isOriginalHelperNext(fn) ? fn : nil
+        }
+        guard
+            case .object(let fn)? = interpreter.data(
+                of: proto,
+                JSIteratorKeys.next,
+                &pool.helperNextSlot
+            ),
+            isOriginalHelperNext(fn)
+        else { return nil }
+        return fn
+    }
+
+    @inline(__always)
+    static func hasOriginalHelperReturn(_ interpreter: JSInterpreter) -> Bool {
+        let proto = interpreter.iteratorHelperPrototype
+        guard !proto.isProxy else { return false }
+        let pool = JSIteratorHelperPool.current()
+        if let ptr = proto.valuePointer(at: pool.helperReturnSlot), ptr.isObject {
+            return ptr.knownObject._withUnsafeGuaranteedRef { isOriginalHelperReturn($0) }
+        }
+        guard
+            case .object(let fn)? = interpreter.data(
+                of: proto,
+                JSIteratorKeys.returnKey,
+                &pool.helperReturnSlot
+            )
+        else { return false }
+        return isOriginalHelperReturn(fn)
+    }
+
+    @inline(__always)
     private static func resolveDirectSource(
         _ receiver: UnsafePointer<JSValue>,
         _ interpreter: JSInterpreter
@@ -127,16 +238,16 @@ private enum JSIteratorHelperDirect {
         return receiver.knownObject._withUnsafeGuaranteedRef { object in
             guard object.shape.isEmptyRoot, !object.isProxy else { return nil }
             if let helper = object.iteratorHelper,
-                object.prototype === interpreter.iteratorHelperPrototype,
-                case .data(.object(let nextFn))? = interpreter.iteratorHelperPrototype
-                    .ownProperty(.string("next"))?.slot,
-                isOriginalHelperNext(nextFn)
+                object.prototypeRef?.toOpaque()
+                    == Unmanaged.passUnretained(interpreter.iteratorHelperPrototype).toOpaque(),
+                let nextFn = originalHelperNext(interpreter)
             {
                 return (object, .object(nextFn), .helper(helper))
             }
             if case .iteration(let state) = object.builtinSlots,
                 !state.isCollection, state.text == nil,
-                object.prototype === interpreter.arrayIteratorPrototypeObject,
+                object.prototypeRef?.toOpaque()
+                    == Unmanaged.passUnretained(interpreter.arrayIteratorPrototypeObject).toOpaque(),
                 let nextFn = interpreter.originalArrayIteratorNext
             {
                 return (object, .object(nextFn), .iteration(state))
@@ -182,9 +293,18 @@ private enum JSIteratorHelperDirect {
             guard let (source, nextFn, sourceKind) = resolveDirectSource(receiver, interpreter) else {
                 return false
             }
-            let helper = JSIteratorHelper(kind, source: source, next: nextFn, sourceKind: sourceKind)
+            let helper = JSIteratorHelper.take(kind, source: source, next: nextFn, sourceKind: sourceKind)
             helper.callback = argPtr.pointee
-            let object = interpreter.makeObject(prototype: interpreter.iteratorHelperPrototype)
+            let object: JSObject
+            if let pooled = interpreter.realm.takeOrdinaryObject(
+                prototype: interpreter.iteratorHelperPrototype,
+                shape: interpreter.realm.shapes.root(.ordinary)
+            ) {
+                interpreter.realm.add(pooled)
+                object = pooled
+            } else {
+                object = interpreter.makeObject(prototype: interpreter.iteratorHelperPrototype)
+            }
             object.iteratorHelper = helper
             return JSDirect.store(.object(object), in: result)
         }
@@ -210,9 +330,18 @@ private enum JSIteratorHelperDirect {
             guard let (source, nextFn, sourceKind) = resolveDirectSource(receiver, interpreter) else {
                 return false
             }
-            let helper = JSIteratorHelper(kind, source: source, next: nextFn, sourceKind: sourceKind)
+            let helper = JSIteratorHelper.take(kind, source: source, next: nextFn, sourceKind: sourceKind)
             helper.limit = limit == 0 ? 0 : limit
-            let object = interpreter.makeObject(prototype: interpreter.iteratorHelperPrototype)
+            let object: JSObject
+            if let pooled = interpreter.realm.takeOrdinaryObject(
+                prototype: interpreter.iteratorHelperPrototype,
+                shape: interpreter.realm.shapes.root(.ordinary)
+            ) {
+                interpreter.realm.add(pooled)
+                object = pooled
+            } else {
+                object = interpreter.makeObject(prototype: interpreter.iteratorHelperPrototype)
+            }
             object.iteratorHelper = helper
             return JSDirect.store(.object(object), in: result)
         }
@@ -424,17 +553,16 @@ extension JSInterpreter {
     private func iteratorDirect(_ iterator: JSObject) throws -> JSIteratorRecord {
         if iterator.shape.isEmptyRoot, !iterator.isProxy {
             if iterator.iteratorHelper != nil,
-                iterator.prototype === iteratorHelperPrototype,
-                case .data(.object(let nextFn))? =
-                    iteratorHelperPrototype
-                    .ownProperty(.string("next"))?.slot,
-                JSIteratorHelperDirect.isOriginalHelperNext(nextFn)
+                iterator.prototypeRef?.toOpaque()
+                    == Unmanaged.passUnretained(iteratorHelperPrototype).toOpaque(),
+                let nextFn = JSIteratorHelperDirect.originalHelperNext(self)
             {
                 return JSIteratorRecord(iterator: iterator, next: .object(nextFn))
             }
             if case .iteration(let state) = iterator.builtinSlots,
                 !state.isCollection, state.text == nil,
-                iterator.prototype === arrayIteratorPrototypeObject,
+                iterator.prototypeRef?.toOpaque()
+                    == Unmanaged.passUnretained(arrayIteratorPrototypeObject).toOpaque(),
                 let nextFn = originalArrayIteratorNext
             {
                 return JSIteratorRecord(iterator: iterator, next: .object(nextFn))
@@ -526,7 +654,16 @@ extension JSInterpreter {
     // MARK: Helpers
 
     private func makeIteratorHelper(_ helper: JSIteratorHelper) -> JSValue {
-        let object = makeObject(prototype: iteratorHelperPrototype)
+        let object: JSObject
+        if let pooled = realm.takeOrdinaryObject(
+            prototype: iteratorHelperPrototype,
+            shape: realm.shapes.root(.ordinary)
+        ) {
+            realm.add(pooled)
+            object = pooled
+        } else {
+            object = makeObject(prototype: iteratorHelperPrototype)
+        }
         object.iteratorHelper = helper
         return .object(object)
     }
@@ -1044,10 +1181,10 @@ extension JSInterpreter {
             case drop
         }
         let op: Op
-        let helper: JSIteratorHelper
+        let helper: Unmanaged<JSIteratorHelper>
         var limit: Double
         var counter: Double
-        let fn: JSObject?
+        let fn: Unmanaged<JSObject>?
         let codeRef: Unmanaged<JSBytecode>?
         let closureRaw: UnsafeMutableRawPointer?
         let codeWords: UnsafePointer<Int32>?
@@ -1059,7 +1196,7 @@ extension JSInterpreter {
     }
 
     private struct FusedCallback {
-        let fn: JSObject
+        let fn: Unmanaged<JSObject>
         let codeRef: Unmanaged<JSBytecode>
         let closureRaw: UnsafeMutableRawPointer
         let codeWords: UnsafePointer<Int32>
@@ -1085,7 +1222,7 @@ extension JSInterpreter {
         return codeRef._withUnsafeGuaranteedRef { code -> FusedCallback? in
             guard code.isCalledPlainly else { return nil }
             return FusedCallback(
-                fn: fn,
+                fn: .passUnretained(fn),
                 codeRef: codeRef,
                 closureRaw: fn.closureToEnter,
                 codeWords: UnsafePointer(code.words),
@@ -1098,14 +1235,20 @@ extension JSInterpreter {
         }
     }
 
+    /// Recycles a uniquely-owned intermediate helper or array iterator object back into its pools.
     @inline(__always)
-    private func isReturnlessArrayIterator() -> Bool {
-        func hasNoReturn(_ object: JSObject, parent: JSObject?) -> Bool {
-            !object.isProxy && object.prototype === parent && object.ownProperty(.string("return")) == nil
+    private func recycleIntermediateSource(_ source: inout JSObject?) {
+        guard var obj = source else { return }
+        source = nil
+        guard realm.allowsObjectPooling, isKnownUniquelyReferenced(&obj) else { return }
+        if var helper = obj.iteratorHelper {
+            obj.clearBuiltinSlots()
+            if isKnownUniquelyReferenced(&helper) { JSIteratorHelper.recycle(helper) }
+        } else if var state = obj.iteration {
+            obj.clearBuiltinSlots()
+            if isKnownUniquelyReferenced(&state) { JSIterationState.recycle(state) }
         }
-        return hasNoReturn(arrayIteratorPrototypeObject, parent: iteratorPrototype)
-            && hasNoReturn(iteratorPrototype, parent: objectPrototype)
-            && hasNoReturn(objectPrototype, parent: nil)
+        realm.recycle(obj)
     }
 
     /// Runs a linear `map`/`filter`/`take`/`drop` helper chain over a plain array iterator in a
@@ -1117,338 +1260,413 @@ extension JSInterpreter {
         initialAccumulator: JSValue?
     ) throws -> JSValue? {
         guard receiver.shape.isEmptyRoot, !receiver.isProxy,
-            receiver.prototype === iteratorHelperPrototype,
+            receiver.prototypeRef?.toOpaque()
+                == Unmanaged.passUnretained(iteratorHelperPrototype).toOpaque(),
             let rootHelper = receiver.iteratorHelper,
-            case .data(.object(let nextFn))? = iteratorHelperPrototype.ownProperty(.string("next"))?.slot,
-            JSIteratorHelperDirect.isOriginalHelperNext(nextFn),
-            case .data(.object(let returnFn))? =
-                iteratorHelperPrototype
-                .ownProperty(.string("return"))?.slot,
-            JSIteratorHelperDirect.isOriginalHelperReturn(returnFn),
-            isReturnlessArrayIterator(),
+            JSIteratorHelperDirect.originalHelperNext(self) != nil,
+            JSIteratorHelperDirect.hasOriginalHelperReturn(self),
+            arrayIteratorsHaveNoReturn,
             let reduceCB = try resolveFusedCallback(callbackValue)
         else { return nil }
 
-        // Unwind linear chain of suspended map/filter/take/drop helpers to a plain array iterator.
-        var stages: [FusedStage] = []
-        var current: JSIteratorHelper? = rootHelper
+        // Pass 1: validate and count linear chain of suspended map/filter/take/drop helpers.
+        var stageCount = 0
+        var scan: JSIteratorHelper? = rootHelper
         var arrayState: JSIterationState?
-        var maxRegisterCount = max(3, reduceCB.registerCount)
         var takeZero = false
-        while let helper = current {
+        while let helper = scan {
             guard helper.state == .suspendedStart || helper.state == .suspendedYield else { return nil }
             switch helper.kind {
-            case .map:
-                guard let cb = try resolveFusedCallback(helper.callback) else { return nil }
-                maxRegisterCount = max(maxRegisterCount, cb.registerCount)
-                stages.append(
-                    FusedStage(
-                        op: .map,
-                        helper: helper,
-                        limit: 0,
-                        counter: helper.counter,
-                        fn: cb.fn,
-                        codeRef: cb.codeRef,
-                        closureRaw: cb.closureRaw,
-                        codeWords: cb.codeWords,
-                        calleeStrict: cb.calleeStrict,
-                        entrySteps: cb.entrySteps,
-                        takesAll: cb.takesAll,
-                        paramCount: cb.paramCount,
-                        registerCount: cb.registerCount
-                    )
-                )
-            case .filter:
-                guard let cb = try resolveFusedCallback(helper.callback) else { return nil }
-                maxRegisterCount = max(maxRegisterCount, cb.registerCount)
-                stages.append(
-                    FusedStage(
-                        op: .filter,
-                        helper: helper,
-                        limit: 0,
-                        counter: helper.counter,
-                        fn: cb.fn,
-                        codeRef: cb.codeRef,
-                        closureRaw: cb.closureRaw,
-                        codeWords: cb.codeWords,
-                        calleeStrict: cb.calleeStrict,
-                        entrySteps: cb.entrySteps,
-                        takesAll: cb.takesAll,
-                        paramCount: cb.paramCount,
-                        registerCount: cb.registerCount
-                    )
-                )
-            case .take:
-                if helper.limit <= 0 { takeZero = true }
-                stages.append(
-                    FusedStage(
-                        op: .take,
-                        helper: helper,
-                        limit: helper.limit,
-                        counter: 0,
-                        fn: nil,
-                        codeRef: nil,
-                        closureRaw: nil,
-                        codeWords: nil,
-                        calleeStrict: false,
-                        entrySteps: 0,
-                        takesAll: false,
-                        paramCount: 0,
-                        registerCount: 0
-                    )
-                )
-            case .drop:
-                stages.append(
-                    FusedStage(
-                        op: .drop,
-                        helper: helper,
-                        limit: helper.limit,
-                        counter: 0,
-                        fn: nil,
-                        codeRef: nil,
-                        closureRaw: nil,
-                        codeWords: nil,
-                        calleeStrict: false,
-                        entrySteps: 0,
-                        takesAll: false,
-                        paramCount: 0,
-                        registerCount: 0
-                    )
-                )
-            default:
+            case .map, .filter: break
+            case .take: if helper.limit <= 0 { takeZero = true }
+            case .drop: break
+            default: return nil
+            }
+            if let sourceObj = helper.sourceObject, !sourceObj.shape.isEmptyRoot || sourceObj.isProxy {
                 return nil
             }
+            stageCount &+= 1
             switch helper.sourceKind {
             case .helper(let nextHelper):
-                current = nextHelper
+                scan = nextHelper
             case .iteration(let state):
                 guard !state.isCollection, state.text == nil, state.kind == .values,
                     let target = state.target, target.isPlainArray,
-                    let sourceObj = helper.sourceObject, sourceObj.shape.isEmptyRoot, !sourceObj.isProxy,
-                    sourceObj.prototype === arrayIteratorPrototypeObject
+                    let sourceObj = helper.sourceObject,
+                    sourceObj.prototypeRef?.toOpaque()
+                        == Unmanaged.passUnretained(arrayIteratorPrototypeObject).toOpaque()
                 else { return nil }
                 arrayState = state
-                current = nil
+                scan = nil
             case .generic:
                 return nil
             }
-            if let sourceObj = helper.sourceObject,
-                !sourceObj.shape.isEmptyRoot || sourceObj.isProxy
-            {
-                return nil
-            }
         }
-        guard let state = arrayState, let array = state.target else { return nil }
-        stages.reverse()
+        guard let state = arrayState, let array = state.target, stageCount > 0 else { return nil }
 
         let execState = executionState
         let callerDepth = execState.pointee.callDepth
         guard callerDepth < limits.maximumCallDepth else { return nil }
-        try checkStack()
 
-        // Mark all helpers executing for re-entrancy protection.
-        for index in stages.indices { stages[index].helper.state = .executing }
-
-        func completeAll() {
-            for index in stages.indices { stages[index].helper.complete() }
-            state.target = nil
-        }
-
-        if takeZero {
-            completeAll()
-            if let initialAccumulator { return initialAccumulator }
-            throw JSError.type("reduce of an empty iterator with no initial value")
-        }
-
-        let caller = execState.pointee.frame
-        let callerStrict = execState.pointee.strict
-        let sourceDepth = caller?.pointee.sourceDepth ?? 0
-        let registersOffset = 2 &- JSBytecode.functionRegister
-        let totalSize = registersOffset &+ maxRegisterCount
-        let reserved: UnsafeMutablePointer<JSValue>
-        let frame: JSFramePointer
-        do {
-            reserved = try execState.pointee.frameStack.reserve(totalSize)
-            do {
-                frame = try execState.pointee.frameStack.push()
-                execState.pointee.frameStack.leave(frame)
-            } catch {
-                execState.pointee.frameStack.release(reserved, count: totalSize)
-                throw error
-            }
-        } catch {
-            completeAll()
-            throw error
-        }
-        let resultSlot = reserved
-        let window = reserved + 2
-        let arguments = reserved + registersOffset
-        let callerTop = reserved + totalSize
-        defer { execState.pointee.frameStack.release(reserved, count: totalSize) }
-
-        var hasAccumulator = initialAccumulator != nil
-        var accumulator = initialAccumulator ?? .undefined
-        var reduceCounter = hasAccumulator ? 0.0 : 1.0
-        var anyTakeExhausted = false
-
-        @inline(__always)
-        func invokeStage(
-            _ fn: JSObject,
-            _ codeRef: Unmanaged<JSBytecode>,
-            _ codeWords: UnsafePointer<Int32>,
-            _ closureRaw: UnsafeMutableRawPointer,
-            _ calleeStrict: Bool,
-            _ entrySteps: Int,
-            _ used: Int,
-            _ registerCount: Int
-        ) throws {
-            var r = used
-            while r < registerCount {
-                (arguments + r).store(.undefined)
-                r &+= 1
-            }
-            window.store(.object(fn))
-            execState.pointee.frameStack.enter(frame)
-            frame.start(
-                codeRef,
-                at: codeWords,
-                registers: arguments,
-                scope: closureRaw,
-                flags: .isEntry,
-                callerIsStrict: callerStrict,
-                callerStep: 4,
-                callerTop: callerTop,
-                result: resultSlot,
-                caller: caller,
-                sourceDepth: sourceDepth
-            )
-            execState.pointee.callDepth = callerDepth &+ 1
-            execState.pointee.strict = calleeStrict
-            execState.pointee.frame = frame
-            do {
-                try charge(entrySteps)
-                try execute(frame)
-            } catch {
-                snapshotUnwinding()
-                unwind(to: caller)
-                throw error
-            }
-        }
-
-        do {
-            var elementIndex = state.index
-            let stageCount = stages.count
-            outer: while true {
-                if anyTakeExhausted { break outer }
-                try step()
-                let isPlain = array.isPlainArray
-                let len = isPlain ? array.arrayLength : Int(try lengthOfArrayLike(array))
-                guard elementIndex < len else { break }
-                var value: JSValue
-                if isPlain, elementIndex < array.elements.count {
-                    value = array.elements[elementIndex]
-                } else {
-                    value = try readElement(of: array, Double(elementIndex))
-                }
-                elementIndex &+= 1
-                state.index = elementIndex
-
-                var stageIdx = 0
-                while stageIdx < stageCount {
-                    switch stages[stageIdx].op {
-                    case .map:
-                        let fn = stages[stageIdx].fn.unsafelyUnwrapped
-                        let codeRef = stages[stageIdx].codeRef.unsafelyUnwrapped
-                        let codeWords = stages[stageIdx].codeWords.unsafelyUnwrapped
-                        let closureRaw = stages[stageIdx].closureRaw.unsafelyUnwrapped
-                        let used =
-                            stages[stageIdx].takesAll ? 2 : min(2, stages[stageIdx].paramCount)
-                        if used > 0 { arguments.store(value) }
-                        if used > 1 { (arguments + 1).store(.number(stages[stageIdx].counter)) }
-                        stages[stageIdx].counter += 1
-                        try invokeStage(
-                            fn,
-                            codeRef,
-                            codeWords,
-                            closureRaw,
-                            stages[stageIdx].calleeStrict,
-                            stages[stageIdx].entrySteps,
-                            used,
-                            stages[stageIdx].registerCount
+        return try withUnsafeTemporaryAllocation(of: FusedStage.self, capacity: stageCount) {
+            stagesBuffer -> JSValue? in
+            let stages = stagesBuffer.baseAddress.unsafelyUnwrapped
+            var maxRegisterCount = max(3, reduceCB.registerCount)
+            var fillIdx = stageCount
+            var current: JSIteratorHelper? = rootHelper
+            while let helper = current {
+                fillIdx &-= 1
+                switch helper.kind {
+                case .map:
+                    guard let cb = try resolveFusedCallback(helper.callback) else { return nil }
+                    maxRegisterCount = max(maxRegisterCount, cb.registerCount)
+                    (stages + fillIdx).initialize(
+                        to: FusedStage(
+                            op: .map,
+                            helper: .passUnretained(helper),
+                            limit: 0,
+                            counter: helper.counter,
+                            fn: cb.fn,
+                            codeRef: cb.codeRef,
+                            closureRaw: cb.closureRaw,
+                            codeWords: cb.codeWords,
+                            calleeStrict: cb.calleeStrict,
+                            entrySteps: cb.entrySteps,
+                            takesAll: cb.takesAll,
+                            paramCount: cb.paramCount,
+                            registerCount: cb.registerCount
                         )
-                        value = resultSlot.take()
-                    case .filter:
-                        let fn = stages[stageIdx].fn.unsafelyUnwrapped
-                        let codeRef = stages[stageIdx].codeRef.unsafelyUnwrapped
-                        let codeWords = stages[stageIdx].codeWords.unsafelyUnwrapped
-                        let closureRaw = stages[stageIdx].closureRaw.unsafelyUnwrapped
-                        let used =
-                            stages[stageIdx].takesAll ? 2 : min(2, stages[stageIdx].paramCount)
-                        if used > 0 { arguments.store(value) }
-                        if used > 1 { (arguments + 1).store(.number(stages[stageIdx].counter)) }
-                        stages[stageIdx].counter += 1
-                        try invokeStage(
-                            fn,
-                            codeRef,
-                            codeWords,
-                            closureRaw,
-                            stages[stageIdx].calleeStrict,
-                            stages[stageIdx].entrySteps,
-                            used,
-                            stages[stageIdx].registerCount
-                        )
-                        let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
-                        if !resultSlot.isPlain { resultSlot.end() }
-                        if !accepted { continue outer }
-                    case .drop:
-                        if stages[stageIdx].limit > 0 {
-                            stages[stageIdx].limit -= 1
-                            continue outer
-                        }
-                    case .take:
-                        if stages[stageIdx].limit <= 0 {
-                            break outer
-                        }
-                        stages[stageIdx].limit -= 1
-                        if stages[stageIdx].limit <= 0 { anyTakeExhausted = true }
-                    }
-                    stageIdx &+= 1
-                }
-
-                if !hasAccumulator {
-                    accumulator = value
-                    hasAccumulator = true
-                } else {
-                    let used = reduceCB.takesAll ? 3 : min(3, reduceCB.paramCount)
-                    let currentAcc = accumulator
-                    accumulator = .undefined
-                    if used > 0 { arguments.store(currentAcc) }
-                    if used > 1 { (arguments + 1).store(value) }
-                    if used > 2 { (arguments + 2).store(.number(reduceCounter)) }
-                    reduceCounter += 1
-                    try invokeStage(
-                        reduceCB.fn,
-                        reduceCB.codeRef,
-                        reduceCB.codeWords,
-                        reduceCB.closureRaw,
-                        reduceCB.calleeStrict,
-                        reduceCB.entrySteps,
-                        used,
-                        reduceCB.registerCount
                     )
-                    accumulator = resultSlot.take()
+                case .filter:
+                    guard let cb = try resolveFusedCallback(helper.callback) else { return nil }
+                    maxRegisterCount = max(maxRegisterCount, cb.registerCount)
+                    (stages + fillIdx).initialize(
+                        to: FusedStage(
+                            op: .filter,
+                            helper: .passUnretained(helper),
+                            limit: 0,
+                            counter: helper.counter,
+                            fn: cb.fn,
+                            codeRef: cb.codeRef,
+                            closureRaw: cb.closureRaw,
+                            codeWords: cb.codeWords,
+                            calleeStrict: cb.calleeStrict,
+                            entrySteps: cb.entrySteps,
+                            takesAll: cb.takesAll,
+                            paramCount: cb.paramCount,
+                            registerCount: cb.registerCount
+                        )
+                    )
+                case .take:
+                    (stages + fillIdx).initialize(
+                        to: FusedStage(
+                            op: .take,
+                            helper: .passUnretained(helper),
+                            limit: helper.limit,
+                            counter: 0,
+                            fn: nil,
+                            codeRef: nil,
+                            closureRaw: nil,
+                            codeWords: nil,
+                            calleeStrict: false,
+                            entrySteps: 0,
+                            takesAll: false,
+                            paramCount: 0,
+                            registerCount: 0
+                        )
+                    )
+                case .drop:
+                    (stages + fillIdx).initialize(
+                        to: FusedStage(
+                            op: .drop,
+                            helper: .passUnretained(helper),
+                            limit: helper.limit,
+                            counter: 0,
+                            fn: nil,
+                            codeRef: nil,
+                            closureRaw: nil,
+                            codeWords: nil,
+                            calleeStrict: false,
+                            entrySteps: 0,
+                            takesAll: false,
+                            paramCount: 0,
+                            registerCount: 0
+                        )
+                    )
+                default:
+                    return nil
+                }
+                if case .helper(let nextHelper) = helper.sourceKind {
+                    current = nextHelper
+                } else {
+                    current = nil
                 }
             }
-        } catch {
-            completeAll()
-            throw error
-        }
 
-        completeAll()
-        guard hasAccumulator else {
-            throw JSError.type("reduce of an empty iterator with no initial value")
+            try checkStack()
+
+            // Mark all helpers executing for re-entrancy protection.
+            for index in 0..<stageCount {
+                stages[index].helper._withUnsafeGuaranteedRef { $0.state = .executing }
+            }
+
+            func completeAll() {
+                state.target = nil
+                // Complete from outer to inner, deferring each recycle by one iteration so
+                // `stages[idx - 1]`'s wrapper and `JSIteratorHelper` stay strongly retained until
+                // after its `complete()` finishes.
+                var nextToRecycle: JSObject? = nil
+                var idx = stageCount
+                while idx > 0 {
+                    idx &-= 1
+                    let src = stages[idx].helper._withUnsafeGuaranteedRef { helper -> JSObject? in
+                        let s = helper.sourceObject
+                        helper.complete()
+                        return s
+                    }
+                    recycleIntermediateSource(&nextToRecycle)
+                    nextToRecycle = src
+                }
+                recycleIntermediateSource(&nextToRecycle)
+            }
+
+            if takeZero {
+                completeAll()
+                if let initialAccumulator { return initialAccumulator }
+                throw JSError.type("reduce of an empty iterator with no initial value")
+            }
+
+            let caller = execState.pointee.frame
+            let callerStrict = execState.pointee.strict
+            let sourceDepth = caller?.pointee.sourceDepth ?? 0
+            let registersOffset = 2 &- JSBytecode.functionRegister
+            let totalSize = registersOffset &+ maxRegisterCount
+            let reserved: UnsafeMutablePointer<JSValue>
+            let frame: JSFramePointer
+            do {
+                reserved = try execState.pointee.frameStack.reserve(totalSize)
+                do {
+                    frame = try execState.pointee.frameStack.push()
+                    execState.pointee.frameStack.leave(frame)
+                } catch {
+                    execState.pointee.frameStack.release(reserved, count: totalSize)
+                    throw error
+                }
+            } catch {
+                completeAll()
+                throw error
+            }
+            let resultSlot = reserved
+            let window = reserved + 2
+            let arguments = reserved + registersOffset
+            let callerTop = reserved + totalSize
+            defer { execState.pointee.frameStack.release(reserved, count: totalSize) }
+
+            var hasAccumulator = initialAccumulator != nil
+            var accumulator = initialAccumulator ?? .undefined
+            var reduceCounter = hasAccumulator ? 0.0 : 1.0
+            var anyTakeExhausted = false
+
+            @inline(__always)
+            func invokeStage(
+                _ fn: Unmanaged<JSObject>,
+                _ codeRef: Unmanaged<JSBytecode>,
+                _ codeWords: UnsafePointer<Int32>,
+                _ closureRaw: UnsafeMutableRawPointer,
+                _ calleeStrict: Bool,
+                _ entrySteps: Int,
+                _ used: Int,
+                _ registerCount: Int
+            ) throws {
+                var r = used
+                while r < registerCount {
+                    if !(arguments + r).isPlain {
+                        (arguments + r).end()
+                    } else {
+                        (arguments + r).setUndefined()
+                    }
+                    r &+= 1
+                }
+                window.store(.object(fn.takeUnretainedValue()))
+                execState.pointee.frameStack.enter(frame)
+                frame.start(
+                    codeRef,
+                    at: codeWords,
+                    registers: arguments,
+                    scope: closureRaw,
+                    flags: .isEntry,
+                    callerIsStrict: callerStrict,
+                    callerStep: 4,
+                    callerTop: callerTop,
+                    result: resultSlot,
+                    caller: caller,
+                    sourceDepth: sourceDepth
+                )
+                execState.pointee.callDepth = callerDepth &+ 1
+                execState.pointee.strict = calleeStrict
+                execState.pointee.frame = frame
+                do {
+                    try charge(entrySteps)
+                    try execute(frame)
+                } catch {
+                    snapshotUnwinding()
+                    unwind(to: caller)
+                    throw error
+                }
+            }
+
+            @inline(__always)
+            func storePlainOrAny(_ slot: UnsafeMutablePointer<JSValue>, _ value: JSValue) {
+                if slot.isPlain, case .number(let n) = value {
+                    slot.setNumber(n)
+                } else {
+                    slot.store(value)
+                }
+            }
+
+            @inline(__always)
+            func takeSlotValue(_ slot: UnsafeMutablePointer<JSValue>) -> JSValue {
+                if slot.isPlain {
+                    let value = slot.pointee
+                    slot.setUndefined()
+                    return value
+                }
+                return slot.take()
+            }
+
+            do {
+                var elementIndex = state.index
+                outer: while true {
+                    if anyTakeExhausted { break outer }
+                    try step()
+                    let isPlain = array.isPlainArray
+                    let len = isPlain ? array.arrayLength : Int(try lengthOfArrayLike(array))
+                    guard elementIndex < len else { break }
+                    var value: JSValue
+                    if isPlain, elementIndex < array.elements.count {
+                        value = array.elements[elementIndex]
+                    } else {
+                        value = try readElement(of: array, Double(elementIndex))
+                    }
+                    elementIndex &+= 1
+                    state.index = elementIndex
+
+                    var stageIdx = 0
+                    while stageIdx < stageCount {
+                        switch stages[stageIdx].op {
+                        case .map:
+                            let fn = stages[stageIdx].fn.unsafelyUnwrapped
+                            let codeRef = stages[stageIdx].codeRef.unsafelyUnwrapped
+                            let codeWords = stages[stageIdx].codeWords.unsafelyUnwrapped
+                            let closureRaw = stages[stageIdx].closureRaw.unsafelyUnwrapped
+                            let used =
+                                stages[stageIdx].takesAll ? 2 : min(2, stages[stageIdx].paramCount)
+                            if used > 0 { storePlainOrAny(arguments, value) }
+                            if used > 1 {
+                                if (arguments + 1).isPlain {
+                                    (arguments + 1).setNumber(stages[stageIdx].counter)
+                                } else {
+                                    (arguments + 1).store(.number(stages[stageIdx].counter))
+                                }
+                            }
+                            stages[stageIdx].counter += 1
+                            try invokeStage(
+                                fn,
+                                codeRef,
+                                codeWords,
+                                closureRaw,
+                                stages[stageIdx].calleeStrict,
+                                stages[stageIdx].entrySteps,
+                                used,
+                                stages[stageIdx].registerCount
+                            )
+                            value = takeSlotValue(resultSlot)
+                        case .filter:
+                            let fn = stages[stageIdx].fn.unsafelyUnwrapped
+                            let codeRef = stages[stageIdx].codeRef.unsafelyUnwrapped
+                            let codeWords = stages[stageIdx].codeWords.unsafelyUnwrapped
+                            let closureRaw = stages[stageIdx].closureRaw.unsafelyUnwrapped
+                            let used =
+                                stages[stageIdx].takesAll ? 2 : min(2, stages[stageIdx].paramCount)
+                            if used > 0 { storePlainOrAny(arguments, value) }
+                            if used > 1 {
+                                if (arguments + 1).isPlain {
+                                    (arguments + 1).setNumber(stages[stageIdx].counter)
+                                } else {
+                                    (arguments + 1).store(.number(stages[stageIdx].counter))
+                                }
+                            }
+                            stages[stageIdx].counter += 1
+                            try invokeStage(
+                                fn,
+                                codeRef,
+                                codeWords,
+                                closureRaw,
+                                stages[stageIdx].calleeStrict,
+                                stages[stageIdx].entrySteps,
+                                used,
+                                stages[stageIdx].registerCount
+                            )
+                            let accepted =
+                                resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                            if !resultSlot.isPlain { resultSlot.end() }
+                            if !accepted { continue outer }
+                        case .drop:
+                            if stages[stageIdx].limit > 0 {
+                                stages[stageIdx].limit -= 1
+                                continue outer
+                            }
+                        case .take:
+                            if stages[stageIdx].limit <= 0 {
+                                break outer
+                            }
+                            stages[stageIdx].limit -= 1
+                            if stages[stageIdx].limit <= 0 { anyTakeExhausted = true }
+                        }
+                        stageIdx &+= 1
+                    }
+
+                    if !hasAccumulator {
+                        accumulator = value
+                        hasAccumulator = true
+                    } else {
+                        let used = reduceCB.takesAll ? 3 : min(3, reduceCB.paramCount)
+                        let currentAcc = accumulator
+                        accumulator = .undefined
+                        if used > 0 { storePlainOrAny(arguments, currentAcc) }
+                        if used > 1 { storePlainOrAny(arguments + 1, value) }
+                        if used > 2 {
+                            if (arguments + 2).isPlain {
+                                (arguments + 2).setNumber(reduceCounter)
+                            } else {
+                                (arguments + 2).store(.number(reduceCounter))
+                            }
+                        }
+                        reduceCounter += 1
+                        try invokeStage(
+                            reduceCB.fn,
+                            reduceCB.codeRef,
+                            reduceCB.codeWords,
+                            reduceCB.closureRaw,
+                            reduceCB.calleeStrict,
+                            reduceCB.entrySteps,
+                            used,
+                            reduceCB.registerCount
+                        )
+                        accumulator = takeSlotValue(resultSlot)
+                    }
+                }
+            } catch {
+                completeAll()
+                throw error
+            }
+
+            completeAll()
+            guard hasAccumulator else {
+                throw JSError.type("reduce of an empty iterator with no initial value")
+            }
+            return accumulator
         }
-        return accumulator
     }
 
     private func installIteratorConsumers(_ prototype: JSObject) {

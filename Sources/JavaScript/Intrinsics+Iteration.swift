@@ -1,4 +1,41 @@
+import Darwin
 import Foundation
+
+/// Thread-local free list of `JSIterationState` objects so short-lived array/string/collection
+/// iterators (e.g. `arr.values()`, `arr.entries()`) reuse state objects instead of malloc/free.
+private final class JSIterationStatePool {
+    private static let maxEntries = 16
+    private static let key: pthread_key_t = {
+        var key = pthread_key_t()
+        pthread_key_create(&key) { raw in
+            Unmanaged<JSIterationStatePool>.fromOpaque(raw).release()
+        }
+        return key
+    }()
+
+    private var entries: [JSIterationState] = []
+
+    init() { entries.reserveCapacity(Self.maxEntries) }
+
+    @inline(__always)
+    func pop() -> JSIterationState? { entries.popLast() }
+
+    @inline(__always)
+    func push(_ state: JSIterationState) {
+        guard entries.count < Self.maxEntries else { return }
+        entries.append(state)
+    }
+
+    @inline(__always)
+    static func current() -> JSIterationStatePool {
+        if let raw = pthread_getspecific(key) {
+            return Unmanaged<JSIterationStatePool>.fromOpaque(raw).takeUnretainedValue()
+        }
+        let pool = JSIterationStatePool()
+        pthread_setspecific(key, Unmanaged.passRetained(pool).toOpaque())
+        return pool
+    }
+}
 
 /// The internal slots of an Array Iterator or String Iterator object.
 final class JSIterationState {
@@ -11,9 +48,9 @@ final class JSIterationState {
     /// The iterated array-like. Cleared once the iterator is exhausted.
     var target: JSObject?
     /// An iterated string.
-    let text: JSString?
+    var text: JSString?
     var index = 0
-    let kind: Kind
+    var kind: Kind
     /// The iterated Map or Set. Cleared once the iterator is exhausted.
     var collection: JSCollection?
     var isCollection = false
@@ -24,27 +61,129 @@ final class JSIterationState {
         self.text = text
         self.kind = kind
     }
+
+    @inline(__always)
+    static func take(target: JSObject?, text: JSString? = nil, kind: Kind) -> JSIterationState {
+        if let reused = JSIterationStatePool.current().pop() {
+            reused.target = target
+            reused.text = text
+            reused.index = 0
+            reused.kind = kind
+            reused.collection = nil
+            reused.isCollection = false
+            reused.isSetIteration = false
+            return reused
+        }
+        return JSIterationState(target: target, text: text, kind: kind)
+    }
+
+    @inline(__always)
+    static func recycle(_ state: consuming JSIterationState) {
+        state.target = nil
+        state.text = nil
+        state.index = 0
+        state.collection = nil
+        state.isCollection = false
+        state.isSetIteration = false
+        JSIterationStatePool.current().push(state)
+    }
+}
+
+/// Direct-call bodies for `Array.prototype.{values,keys,entries}` avoiding slow builtin dispatch
+/// and reusing pooled ordinary objects and `JSIterationState` instances.
+private enum JSArrayIteratorDirect {
+    @inline(__always)
+    private static func make(
+        _ kind: JSIterationState.Kind,
+        _ arguments: UnsafeRawPointer,
+        _ result: UnsafeMutableRawPointer,
+        _ interpreter: UnsafeRawPointer
+    ) -> Bool {
+        let receiver = arguments.assumingMemoryBound(to: JSValue.self) - 1
+        guard receiver.isObject else { return false }
+        let target = receiver.knownObject.takeUnretainedValue()
+        return Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef { interpreter in
+            let proto = interpreter.arrayIteratorPrototypeObject
+            let iterator: JSObject
+            if let pooled = interpreter.realm.takeOrdinaryObject(
+                prototype: proto,
+                shape: interpreter.realm.shapes.root(.ordinary)
+            ) {
+                interpreter.realm.add(pooled)
+                iterator = pooled
+            } else {
+                iterator = interpreter.makeObject(prototype: proto)
+            }
+            iterator.iteration = JSIterationState.take(target: target, kind: kind)
+            return JSDirect.store(.object(iterator), in: result)
+        }
+    }
+
+    static let values: JSDirectBody = { arguments, _, result, interpreter in
+        make(.values, arguments, result, interpreter)
+    }
+    static let keys: JSDirectBody = { arguments, _, result, interpreter in
+        make(.keys, arguments, result, interpreter)
+    }
+    static let entries: JSDirectBody = { arguments, _, result, interpreter in
+        make(.entries, arguments, result, interpreter)
+    }
 }
 
 extension JSInterpreter {
     func iteratorResult(_ value: JSValue, done: Bool) -> JSValue {
         let slotClass = JSSlotBuffer.sizeClass(for: 2)
+        let shape = realm.shapes.iteratorResult
+        if let (ref, slots) = realm.takeOrdinaryObjectWithSlotsUnmanaged(
+            prototype: objectPrototype,
+            shape: shape,
+            slotClass: slotClass
+        ) {
+            slots.initialize(to: value)
+            (slots + 1).initialize(to: .boolean(done))
+            let hasObjects: Bool
+            if case .object = value { hasObjects = true } else { hasObjects = false }
+            realm.addPooledOrdinary(ref, hasObjects: hasObjects)
+            return .object(ref.takeRetainedValue())
+        }
         let slots = JSSlotBuffer.allocate(slotClass)
         slots.initialize(to: value)
         (slots + 1).initialize(to: .boolean(done))
-        let shape = realm.shapes.iteratorResult
-        if let pooled = realm.takeOrdinaryObject(
-            prototype: objectPrototype,
-            shape: shape,
-            slots: slots,
-            slotClass: slotClass
-        ) {
-            realm.add(pooled)
-            return .object(pooled)
-        }
         let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
         realm.add(object)
         return .object(object)
+    }
+
+    /// Writes `{ value, done }` directly into `target`, recycling any uniquely-owned previous
+    /// iterator result in `target` before popping from the realm's slot pool.
+    @inline(__always)
+    func storeIteratorResult(
+        _ value: JSValue,
+        done: Bool,
+        into target: UnsafeMutablePointer<JSValue>
+    ) {
+        if !target.isPlain { target.end() }
+        let slotClass = JSSlotBuffer.sizeClass(for: 2)
+        let shape = realm.shapes.iteratorResult
+        if let (ref, slots) = realm.takeOrdinaryObjectWithSlotsUnmanaged(
+            prototype: objectPrototype,
+            shape: shape,
+            slotClass: slotClass
+        ) {
+            slots.initialize(to: value)
+            (slots + 1).initialize(to: .boolean(done))
+            let hasObjects: Bool
+            if case .object = value { hasObjects = true } else { hasObjects = false }
+            realm.addPooledOrdinary(ref, hasObjects: hasObjects)
+            target.initialize(to: .object(ref.takeRetainedValue()))
+            return
+        }
+        let slots = JSSlotBuffer.allocate(slotClass)
+        slots.initialize(to: value)
+        (slots + 1).initialize(to: .boolean(done))
+        let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
+        realm.add(object)
+        target.initialize(to: .object(object))
     }
 
     /// Whether iterating an object with this method takes its values in order, and nothing that a script
@@ -123,7 +262,8 @@ extension JSInterpreter {
         return ref._withUnsafeGuaranteedRef { object in
             guard object.kind == .array, !object.isProxy, !object.isWeakKey,
                 !object.hasStoredNames, object.lengthWritable, object.extensible,
-                object.prototype === arrayPrototype, object.shape.isEmptyRoot,
+                object.prototypeRef?.toOpaque() == Unmanaged.passUnretained(arrayPrototype).toOpaque(),
+                object.shape.isEmptyRoot,
                 object.elements.isComplete, object.elements.count == 2,
                 object.arrayLength == 2
             else { return nil }
@@ -136,9 +276,29 @@ extension JSInterpreter {
     func fillEntryTuple(_ tuple: JSObject, _ first: JSValue, _ second: JSValue) {
         let buffer = tuple.elements.mutableBuffer
         let storage = buffer.baseAddress.unsafelyUnwrapped
-        storage.store(first)
-        (storage + 1).store(second)
-        tuple.noteStored(UnsafeBufferPointer(start: storage, count: 2))
+        let firstPlain: Bool
+        switch first {
+        case .number, .boolean, .undefined, .null: firstPlain = true
+        default: firstPlain = false
+        }
+        let secondPlain: Bool
+        switch second {
+        case .number, .boolean, .undefined, .null: secondPlain = true
+        default: secondPlain = false
+        }
+        if firstPlain, storage.isPlain {
+            storage.initialize(to: first)
+        } else {
+            storage.store(first)
+        }
+        if secondPlain, (storage + 1).isPlain {
+            (storage + 1).initialize(to: second)
+        } else {
+            (storage + 1).store(second)
+        }
+        if !firstPlain || !secondPlain {
+            tuple.noteStored(UnsafeBufferPointer(start: storage, count: 2))
+        }
     }
 
     /// Outcome of stepping an iterator in a loop where the previous entry tuple may be reused.
@@ -336,8 +496,13 @@ extension JSInterpreter {
         }
         defineTag(arrayIteratorPrototype, "Array Iterator")
 
-        func arrayIterator(_ name: String, _ kind: JSIterationState.Kind, typed: Bool = false) -> JSObject {
-            makeBuiltin(name, 0) { interpreter, this, _, _ in
+        func arrayIterator(
+            _ name: String,
+            _ kind: JSIterationState.Kind,
+            typed: Bool = false,
+            direct: JSDirectBody? = nil
+        ) -> JSObject {
+            let fn = makeBuiltin(name, 0) { interpreter, this, _, _ in
                 let target = try interpreter.toObject(this)
                 if typed {
                     guard let view = target.typedArray, !view.isOutOfBounds else {
@@ -346,16 +511,33 @@ extension JSInterpreter {
                         )
                     }
                 }
-                let iterator = interpreter.makeObject(prototype: arrayIteratorPrototype)
-                iterator.iteration = JSIterationState(target: target, kind: kind)
+                let iterator: JSObject
+                if let pooled = interpreter.realm.takeOrdinaryObject(
+                    prototype: arrayIteratorPrototype,
+                    shape: interpreter.realm.shapes.root(.ordinary)
+                ) {
+                    interpreter.realm.add(pooled)
+                    iterator = pooled
+                } else {
+                    iterator = interpreter.makeObject(prototype: arrayIteratorPrototype)
+                }
+                iterator.iteration = JSIterationState.take(target: target, kind: kind)
                 return .object(iterator)
             }
+            if let direct { fn.native?.direct = direct }
+            return fn
         }
-        let values = arrayIterator("values", .values)
+        let values = arrayIterator("values", .values, direct: JSArrayIteratorDirect.values)
         arrayValues = values
         arrayPrototype.defineOwn("values", .hidden(.object(values)))
-        arrayPrototype.defineOwn("keys", .hidden(.object(arrayIterator("keys", .keys))))
-        arrayPrototype.defineOwn("entries", .hidden(.object(arrayIterator("entries", .entries))))
+        arrayPrototype.defineOwn(
+            "keys",
+            .hidden(.object(arrayIterator("keys", .keys, direct: JSArrayIteratorDirect.keys)))
+        )
+        arrayPrototype.defineOwn(
+            "entries",
+            .hidden(.object(arrayIterator("entries", .entries, direct: JSArrayIteratorDirect.entries)))
+        )
         symbolMethod(arrayPrototype, symbols.iterator, values)
 
         let typedValues = arrayIterator("values", .values, typed: true)

@@ -1495,4 +1495,136 @@ struct LanguageSemanticsTests {
         #expect(c2.jobsRun == 1 && c2.pendingJobs == 0)
         #expect(try bounded.evaluate("steps").description == "2")
     }
+
+    @Test(
+        "Custom iterators, iterator helpers, array entries reuse, and generator yield* preserve spec semantics"
+    )
+    func iteratorHelperAndGeneratorFastPaths() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            (() => {
+                // 1. Custom iterators: getters & side effects on done/value/return + abrupt unwinding.
+                const log = [];
+                function makeCustom(limit) {
+                    let i = 0;
+                    return {
+                        [Symbol.iterator]() { return this; },
+                        next() {
+                            const cur = i++;
+                            return {
+                                get done() { log.push("d" + cur); return cur >= limit; },
+                                get value() { log.push("v" + cur); return cur * 10; },
+                            };
+                        },
+                        return() {
+                            log.push("close");
+                            return { done: true };
+                        },
+                    };
+                }
+                let sum = 0;
+                for (const x of makeCustom(4)) {
+                    sum += x;
+                    if (x === 10) break;
+                }
+                let spreadMax = Math.max(...makeCustom(3));
+                let throwSeen = "";
+                try {
+                    for (const x of makeCustom(4)) {
+                        if (x === 10) throw "boom";
+                    }
+                } catch (e) { throwSeen = e; }
+                const customOK = sum === 10 && spreadMax === 20 && throwSeen === "boom"
+                    && log.join(",") === "d0,v0,d1,v1,close,d0,v0,d1,v1,d2,v2,d3,d0,v0,d1,v1,close";
+
+                // 2. Iterator helpers: pooled stages, throwing callback closes source, and prototype mutation invalidation.
+                let helperSum = 0;
+                for (let i = 0; i < 8; i++) {
+                    helperSum += [1, 2, 3, 4, 5, 6].values()
+                        .map(x => x * 2).filter(x => x > 4).drop(1).take(2)
+                        .reduce((a, b) => a + b, 0);
+                }
+                let helperClosed = 0;
+                let helperErr = "";
+                const closeable = {
+                    __proto__: Iterator.prototype,
+                    i: 0,
+                    next() { return this.i < 5 ? { value: this.i++, done: false } : { value: undefined, done: true }; },
+                    return() { helperClosed += 1; return { done: true }; },
+                };
+                try {
+                    closeable.map(x => { if (x === 2) throw "stop"; return x; }).reduce((a, b) => a + b, 0);
+                } catch (e) { helperErr = e; }
+
+                const arrayIterProto = Object.getPrototypeOf([].values());
+                let arrayReturnCalled = 0;
+                arrayIterProto.return = function () { arrayReturnCalled += 1; return { done: true }; };
+                let withReturnSum = 0;
+                try {
+                    withReturnSum = [1, 2, 3, 4, 5].values().take(2).reduce((a, b) => a + b, 0);
+                } finally {
+                    delete arrayIterProto.return;
+                }
+                const helperOK = helperSum === 8 * 18 && helperClosed === 1 && helperErr === "stop"
+                    && withReturnSum === 3 && arrayReturnCalled === 1;
+
+                // 3. Array.prototype.entries() tuple reuse never aliases retained tuples.
+                const retainedEntries = [];
+                let entriesSum = 0;
+                for (const entry of [10, 20, 30].entries()) {
+                    entriesSum += entry[0] + entry[1];
+                    if (entry[0] === 1) retainedEntries.push(entry);
+                }
+                const entriesOK = entriesSum === 63
+                    && retainedEntries.length === 1
+                    && retainedEntries[0][0] === 1 && retainedEntries[0][1] === 20;
+
+                // 4. Generators & yield*: retained next() results never alias, and return()/throw() unwind cleanly.
+                let finallyLog = [];
+                function* inner(n) {
+                    try {
+                        for (let i = 0; i < n; i++) yield i;
+                        return n * 10;
+                    } finally {
+                        finallyLog.push("inner");
+                    }
+                }
+                function* outer(n) {
+                    try {
+                        const r = yield* inner(n);
+                        yield r;
+                    } finally {
+                        finallyLog.push("outer");
+                    }
+                }
+                const g1 = outer(3);
+                const r0 = g1.next();
+                const r1 = g1.next();
+                const r2 = g1.next();
+                const r3 = g1.next();
+                const r4 = g1.next();
+                const g2 = outer(5);
+                g2.next();
+                const ret = g2.return(99);
+                const g3 = outer(5);
+                g3.next();
+                let genThrow = "";
+                try { g3.throw("fail"); } catch (e) { genThrow = e; }
+                const genOK = r0.value === 0 && r0.done === false
+                    && r1.value === 1 && r1.done === false
+                    && r2.value === 2 && r2.done === false
+                    && r3.value === 30 && r3.done === false
+                    && r4.value === undefined && r4.done === true
+                    && r0 !== r1 && r1 !== r2
+                    && ret.value === 99 && ret.done === true
+                    && genThrow === "fail"
+                    && finallyLog.join(",") === "inner,outer,inner,outer,inner,outer";
+
+                return [customOK, helperOK, entriesOK, genOK].join(",");
+            })()
+            """
+        )
+        #expect(result.description == "true,true,true,true")
+    }
 }
