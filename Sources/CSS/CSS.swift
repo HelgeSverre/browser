@@ -1333,6 +1333,20 @@ public struct StyleSheet: Sendable {
                 && presentation.isEmpty
         }
 
+        /// Even an inactive container rule can become active on resize. Lengths
+        /// in calculations or custom properties can also need a size during the cascade.
+        package var dependsOnContainers: Bool {
+            func relative(_ declarations: [Declaration]) -> Bool {
+                declarations.contains { isContainerRelative($0.value) }
+            }
+            func dependent(_ rule: SelectorRule) -> Bool {
+                !rule.containers.isEmpty || relative(rule.declarations)
+            }
+            return rules.contains(where: dependent)
+                || scopedRules.contains { $0.rules.contains(where: dependent) }
+                || relative(inline) || relative(presentation)
+        }
+
         /// Snapshot the originating element's attributes alongside its matched
         /// rules. Keep invalid values in cascade order as unset, so a missing
         /// attribute cannot expose an earlier declaration.
