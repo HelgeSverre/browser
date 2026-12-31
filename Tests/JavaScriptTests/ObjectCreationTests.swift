@@ -412,6 +412,9 @@ struct ObjectCreationTests {
 
             const same = { x: 1, y: 2 };
             out.push(Object.assign(same, same) === same, same.x + same.y);
+            const replacement = { x: {}, y: 7 };
+            Object.assign(same, replacement);
+            out.push(same.x === replacement.x, same.y);
 
             const frozenSrc = Object.freeze({ m: 5, n: 6 });
             const fromFrozen = Object.assign({}, frozenSrc);
@@ -484,7 +487,7 @@ struct ObjectCreationTests {
         )
         #expect(
             result.description
-                == "a,b,c|1,20,3|true|3|7|true|1|42|false|true|1|0|a|true|1|0|a|b|true|9|true|1,2,b,Symbol(k)|7|false|1|5|z|true"
+                == "a,b,c|1,20,3|true|3|true|7|7|true|1|42|false|true|1|0|a|true|1|0|a|b|true|9|true|1,2,b,Symbol(k)|7|false|1|5|z|true"
         )
     }
 

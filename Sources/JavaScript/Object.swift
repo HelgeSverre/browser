@@ -2939,19 +2939,30 @@ extension JSObject {
         guard shape.kindClass == .ordinary, !isProxy, hostProperties == nil,
             !flags.contains(.usesIntrinsicPrototype)
         else { return false }
+        if shape === sourceShape {
+            // All of these slots are already writable own properties on both objects.
+            try charge(sourceCount)
+            for index in 0..<sourceCount {
+                let slot = sourceShape.property(at: index).slot
+                storeSlot(slot, source.slot(slot))
+            }
+            return true
+        }
         // Each key stops at its first descriptor. The chain cannot change during
         // validation, so later keys can reuse checks on the shared prefix.
-        var unchecked = prototypeRef?.toOpaque()
+        let start = prototypeRef
+        var unchecked = start?.toOpaque()
+        let hasOwnKeys = shape.count != 0
         let keys = sourceShape.table.keys
         var absentCount = 0
         for index in 0..<sourceCount {
             let key = keys[index]
-            if let existing = shape.index(of: key) {
+            if hasOwnKeys, let existing = shape.index(of: key) {
                 let attributes = shape.property(at: existing).attributes
                 guard attributes.isData, attributes.contains(.writable) else { return false }
             } else {
                 guard extensible else { return false }
-                var walk = prototypeRef
+                var walk = start
                 while let ref = walk {
                     let candidate = ref.takeUnretainedValue()
                     if ref.toOpaque() == unchecked {
