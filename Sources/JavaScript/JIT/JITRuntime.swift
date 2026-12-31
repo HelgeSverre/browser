@@ -4350,9 +4350,12 @@ private func jsJITTier2CallGeneric(
     let argsBase = window + 2
     let argCount = Int(desc.argCount)
     let windowCount = argCount + 2
+    var movedArgCount = 0
     defer {
-        for i in 0..<windowCount {
-            let slot = window + i
+        if !window.isPlain { window.end() }
+        if !receiverPtr.isPlain { receiverPtr.end() }
+        for i in movedArgCount..<argCount {
+            let slot = argsBase + i
             if !slot.isPlain { slot.end() }
         }
     }
@@ -4410,6 +4413,28 @@ private func jsJITTier2CallGeneric(
             }
         }
 
+        let receiverVal = desc.isMethod != 0 ? receiverPtr.pointee : .undefined
+
+        // Fast direct JS function path: move arguments straight from the Tier-2 call window into
+        // the callee frame stack without allocating a temporary `[JSValue]` array or retaining args.
+        if case .object(let fnObj) = calleeVal, let codeRef = fnObj.enteredCode {
+            let result = try interpreter._withUnsafeGuaranteedRef { vm in
+                try codeRef._withUnsafeGuaranteedRef { code in
+                    let count =
+                        code.entry.takesEveryArgument ? argCount : min(argCount, code.parameterCount)
+                    return try vm.run(code, fnObj, count: count) { argsDst in
+                        if count > 0 {
+                            argsDst.moveInitialize(from: argsBase, count: count)
+                            movedArgCount = count
+                        }
+                        return receiverVal
+                    }
+                }
+            }
+            dst.store(result)
+            return true
+        }
+
         var args: [JSValue] = []
         if argCount > 0 {
             args.reserveCapacity(argCount)
@@ -4417,7 +4442,6 @@ private func jsJITTier2CallGeneric(
                 args.append((argsBase + i).pointee)
             }
         }
-        let receiverVal = desc.isMethod != 0 ? receiverPtr.pointee : .undefined
         let result = try interpreter._withUnsafeGuaranteedRef {
             try $0.call(calleeVal, this: receiverVal, args)
         }

@@ -123,7 +123,10 @@ enum Tier2Optimizer {
             }
         }
 
-        if promoteLoopCarriedObjectSlots(&fn) {
+        _ = eliminateRedundantLoopBoundsChecks(&fn)
+
+        var promotedAnyLoopVar = lowerLoopCarriedGlobalVars(&fn)
+        if promoteLoopCarriedObjectSlots(&fn) || promotedAnyLoopVar {
             gvnAndRedundantElim(&fn)
             specializeTypesAndPeephole(&fn, feedback: feedback)
             gvnAndRedundantElim(&fn)
@@ -2257,6 +2260,16 @@ enum Tier2Optimizer {
         feedback: (any Tier2IRFeedback)?
     ) -> Bool {
         let defs = buildDefOpMap(fn)
+        var denseArrayValIDs = Set<Int>()
+        if fn.rootCode.tier2DeoptCount == 0 {
+            for block in fn.blocks {
+                for inst in block.instructions {
+                    if case .guardDenseArray(let arr, _) = inst.op {
+                        denseArrayValIDs.insert(arr.id)
+                    }
+                }
+            }
+        }
         var changed = false
 
         for bIdx in fn.blocks.indices {
@@ -2361,7 +2374,9 @@ enum Tier2Optimizer {
                         )
                         newInsns.append(IRInstruction(result: res, op: .boxInt32(raw), bytecodeWord: w))
                         changed = true
-                    } else if (ka.isNumeric && kb.isNumeric) || mask.isOnlyNumber {
+                    } else if (ka.isNumeric && kb.isNumeric) || mask.isOnlyNumber
+                        || (fn.rootCode.tier2DeoptCount == 0 && mask.isEmpty)
+                    {
                         let la = unboxToF64(a, deoptID: deoptID)
                         let lb = unboxToF64(b, deoptID: deoptID)
                         let raw = fn.allocateValue(type: .float64)
@@ -2392,6 +2407,28 @@ enum Tier2Optimizer {
                     } else {
                         newInsns.append(inst)
                     }
+
+                case .runtimeFallback(let bcWord, let operands, let deoptID)
+                where fn.rootCode.tier2DeoptCount == 0 && operands.count == 1
+                    && fn.deoptSnapshots[deoptID].inlineDepth == 0
+                    && denseArrayValIDs.contains(operands[0].id)
+                    && fn.rootCode.instruction(at: bcWord)?.opcode == .getLength:
+                    let arr = operands[0]
+                    newInsns.append(
+                        IRInstruction(
+                            result: nil,
+                            op: .guardDenseArray(arr, deoptID: deoptID),
+                            bytecodeWord: w
+                        )
+                    )
+                    let len = fn.allocateValue(type: .int32)
+                    newInsns.append(
+                        IRInstruction(result: len, op: .loadArrayLength(array: arr), bytecodeWord: w)
+                    )
+                    newInsns.append(
+                        IRInstruction(result: res, op: .boxInt32(len), bytecodeWord: w)
+                    )
+                    changed = true
 
                 case .genericNeg(let a, let deoptID):
                     let ka = knownScalar(of: a, defs: defs)
@@ -4035,10 +4072,14 @@ enum Tier2Optimizer {
                         heap.protoChainGuards.removeAll()
                         heap.slotLoads.removeAll()
                         heap.protoSlotLoads.removeAll()
+                        heap.envVarLoads = heap.envVarLoads.filter { !$0.key.isGlobal }
                         heap.shapeGuards[obj.id] = newShapeID
                     } else {
                         heap.slotLoads = heap.slotLoads.filter { $0.key.slot != slot }
                         heap.protoSlotLoads = heap.protoSlotLoads.filter { $0.key.slot != slot }
+                        heap.envVarLoads = heap.envVarLoads.filter {
+                            !$0.key.isGlobal || Int($0.key.globalSlot) != slot
+                        }
                     }
                     heap.slotLoads[SlotKey(objID: obj.id, slot: slot)] = val
                     kept.append(inst)
@@ -4351,6 +4392,10 @@ enum Tier2Optimizer {
                             }
                         case .allocConstructed(_, _, let initShape, _):
                             if !sawShapeClobber, let res = inst.result, initShape != 0 {
+                                guardedShapeOutside.insert(res.id)
+                            }
+                        case .loadGlobalObject:
+                            if !sawShapeClobber, let res = inst.result {
                                 guardedShapeOutside.insert(res.id)
                             }
                         default:
@@ -4823,6 +4868,359 @@ enum Tier2Optimizer {
     ///   current reaching value of each promoted slot so the cold deopt stub flushes them before
     ///   entering `deoptExit`, keeping hot loop bodies completely free of memory stores.
     @discardableResult
+    /// Eliminates redundant `guardBounds(idx, len)` inside counted `Int32` loops where an
+    /// induction variable `i` starts at `k >= 0`, increments by `step > 0` via trapping `.addI32`,
+    /// and is guarded by `i < bound` at the loop header:
+    /// - When `len == bound`: removes `guardBounds(i, len)`, and when `k >= 1` also removes
+    ///   `guardBounds(i - 1, len)` (e.g. `for (let i = 1; i < a.length; i++) a[i] = a[i - 1]`).
+    /// - When `bound` is a constant `C > k` and `len` is loop-invariant: hoists a single
+    ///   `guardBounds(C - 1, len)` into the preheader and removes `guardBounds(i, len)` in-loop.
+    static func eliminateRedundantLoopBoundsChecks(_ fn: inout IRFunction) -> Bool {
+        fn.ensureCFGAndLoops()
+        guard !fn.loops.isEmpty else { return false }
+
+        var defOp: [Int: IROp] = [:]
+        var defBlock: [Int: Int] = [:]
+        for b in fn.blocks {
+            for inst in b.instructions {
+                if let res = inst.result {
+                    defOp[res.id] = inst.op
+                    defBlock[res.id] = b.id
+                }
+            }
+        }
+
+        func constI32(_ v: IRValue) -> Int32? {
+            if case .constInt32(let c) = defOp[v.id] { return c }
+            return nil
+        }
+
+        var eliminatedAny = false
+        for loop in fn.loops {
+            guard let preheaderID = loop.preheaderBlockID,
+                let hdrIdx = fn.blockIndex(for: loop.headerBlockID),
+                let term = fn.blocks[hdrIdx].instructions.last,
+                case .branch(let cond, let trueTarget, _) = term.op,
+                loop.bodyBlockIDs.contains(trueTarget),
+                let bodyIdx = fn.blockIndex(for: trueTarget),
+                fn.blocks[bodyIdx].predecessors == [loop.headerBlockID],
+                case .cmpI32(.lt, let lhs, let bound) = defOp[cond.id]
+            else { continue }
+
+            // Check that `lhs` is a header induction phi: `phi(preheader: initVal >= 0, latch: addI32(lhs, step > 0))`.
+            guard
+                let phiInst = fn.blocks[hdrIdx].instructions.first(where: {
+                    $0.result?.id == lhs.id && $0.op.isPhi
+                }),
+                case .phi(let incoming) = phiInst.op,
+                incoming.count == 2
+            else { continue }
+
+            guard let initEntry = incoming.first(where: { $0.fromBlock == preheaderID }),
+                let latchEntry = incoming.first(where: { $0.fromBlock != preheaderID }),
+                let initConst = constI32(initEntry.value),
+                initConst >= 0
+            else { continue }
+
+            // Trapping `.addI32(lhs, const > 0)` guarantees `lhs` never wraps negative.
+            var isPositiveTrappingStep = false
+            if case .addI32(let a, let b, _) = defOp[latchEntry.value.id] {
+                if a.id == lhs.id, let step = constI32(b), step > 0 {
+                    isPositiveTrappingStep = true
+                } else if b.id == lhs.id, let step = constI32(a), step > 0 {
+                    isPositiveTrappingStep = true
+                }
+            }
+            guard isPositiveTrappingStep else { continue }
+
+            let boundConst = constI32(bound)
+            let hasNoEarlyExit = loop.bodyBlockIDs.allSatisfy { bID in
+                if bID == loop.headerBlockID { return true }
+                guard let idx = fn.blockIndex(for: bID) else { return false }
+                return fn.blocks[idx].successors.allSatisfy { loop.bodyBlockIDs.contains($0) }
+            }
+            var hoistedLenIDs = Set<Int>()
+            var preheaderSnapID: Int? = nil
+
+            for bID in loop.bodyBlockIDs where fn.dominates(trueTarget, bID) {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                var i = 0
+                while i < fn.blocks[bIdx].instructions.count {
+                    let inst = fn.blocks[bIdx].instructions[i]
+                    guard case .guardBounds(let idx, let len, _) = inst.op else {
+                        i += 1
+                        continue
+                    }
+
+                    // Case 1: `idx == lhs` and `len == bound` (`0 <= i < len` proven by header branch).
+                    if idx.id == lhs.id && len.id == bound.id {
+                        fn.blocks[bIdx].instructions.remove(at: i)
+                        eliminatedAny = true
+                        continue
+                    }
+
+                    // Case 2: `initConst >= 1`, `idx == lhs - 1`, `len == bound` (`0 <= i - 1 < len`).
+                    if initConst >= 1 && len.id == bound.id {
+                        var isMinusOne = false
+                        switch defOp[idx.id] {
+                        case .subI32(let a, let b, _), .subI32Wrap(let a, let b):
+                            if a.id == lhs.id, constI32(b) == 1 { isMinusOne = true }
+                        case .addI32(let a, let b, _), .addI32Wrap(let a, let b):
+                            if (a.id == lhs.id && constI32(b) == -1)
+                                || (b.id == lhs.id && constI32(a) == -1)
+                            {
+                                isMinusOne = true
+                            }
+                        default:
+                            break
+                        }
+                        if isMinusOne {
+                            fn.blocks[bIdx].instructions.remove(at: i)
+                            eliminatedAny = true
+                            continue
+                        }
+                    }
+
+                    // Case 3: `idx == lhs`, `bound` is constant `C > initConst`, `len` is loop-invariant,
+                    // and this block unconditionally executes on every loop iteration -> hoist one
+                    // `guardBounds(C - 1, len)` to the preheader.
+                    if hasNoEarlyExit, idx.id == lhs.id,
+                        let c = boundConst, c > initConst,
+                        let lenDefB = defBlock[len.id], !loop.bodyBlockIDs.contains(lenDefB),
+                        loop.latchBlockIDs.allSatisfy({ fn.dominates(bID, $0) })
+                    {
+                        if !hoistedLenIDs.contains(len.id) {
+                            if preheaderSnapID == nil {
+                                preheaderSnapID = synthesizePreheaderSnapshot(
+                                    for: loop,
+                                    preheaderID: preheaderID,
+                                    in: &fn
+                                )
+                            }
+                            if let pSnap = preheaderSnapID,
+                                let preIdx = fn.blockIndex(for: preheaderID)
+                            {
+                                let preWord = fn.deoptSnapshots[pSnap].resumeWord
+                                let cMinus1 = fn.allocateValue(type: .int32)
+                                let insertPos = max(0, fn.blocks[preIdx].instructions.count - 1)
+                                fn.blocks[preIdx].instructions.insert(
+                                    IRInstruction(
+                                        result: cMinus1,
+                                        op: .constInt32(c - 1),
+                                        bytecodeWord: preWord
+                                    ),
+                                    at: insertPos
+                                )
+                                fn.blocks[preIdx].instructions.insert(
+                                    IRInstruction(
+                                        result: nil,
+                                        op: .guardBounds(
+                                            index: cMinus1,
+                                            length: len,
+                                            deoptID: pSnap
+                                        ),
+                                        bytecodeWord: preWord
+                                    ),
+                                    at: insertPos + 1
+                                )
+                                hoistedLenIDs.insert(len.id)
+                            }
+                        }
+                        if hoistedLenIDs.contains(len.id) {
+                            fn.blocks[bIdx].instructions.remove(at: i)
+                            eliminatedAny = true
+                            continue
+                        }
+                    }
+
+                    i += 1
+                }
+            }
+        }
+        return eliminatedAny
+    }
+
+    /// Lowers loop-carried global variable accesses (`loadEnvVar`/`storeEnvVar` with `isGlobal == true`,
+    /// `globalSlot >= 0`, `owner == nil`) into `loadOwnSlot`/`storeOwnSlot` on a preheader-validated
+    /// `.loadGlobalObject`, enabling `promoteLoopCarriedObjectSlots` to promote the global variable
+    /// into an unboxed register phi across the loop with exact exit and deopt writebacks.
+    static func lowerLoopCarriedGlobalVars(_ fn: inout IRFunction) -> Bool {
+        let hasAnyGlobalStore = fn.blocks.contains { blk in
+            blk.instructions.contains {
+                if case .storeEnvVar(_, _, true, let gs, _, nil, _) = $0.op, gs >= 0 {
+                    return true
+                }
+                return false
+            }
+        }
+        guard hasAnyGlobalStore else { return false }
+        fn.ensureCFGAndLoops()
+        guard !fn.loops.isEmpty else { return false }
+
+        struct GlobalVarKey: Hashable {
+            let codeID: ObjectIdentifier
+            let varOffset: Int
+            let globalSlot: Int
+        }
+
+        var loweredAny = false
+        let orderedHeaders = fn.loops.sorted { $0.depth > $1.depth }.map(\.headerBlockID)
+
+        for headerID in orderedHeaders {
+            fn.ensureCFGAndLoops()
+            guard let loop = fn.loops.first(where: { $0.headerBlockID == headerID }) else { continue }
+            let bodyIDs = loop.bodyBlockIDs
+
+            var hasClobberOrShape = false
+            var hasUncachedGlobalWrite = false
+            var touchedOwnSlots = Set<Int>()
+            var globalAccessKeysBySlot: [Int: Set<GlobalVarKey>] = [:]
+            var writtenGlobals: [GlobalVarKey: JSBytecode] = [:]
+            var writtenOrder: [GlobalVarKey] = []
+
+            for b in fn.blocks where bodyIDs.contains(b.id) {
+                for inst in b.instructions {
+                    switch inst.op.memoryEffect {
+                    case .clobberAll:
+                        hasClobberOrShape = true
+                    case .writeSlot(_, let changesShape):
+                        if changesShape { hasClobberOrShape = true }
+                    default:
+                        break
+                    }
+                    switch inst.op {
+                    case .loadOwnSlot(_, let s), .loadOwnSlotBorrowed(_, let s, _),
+                        .storeOwnSlot(_, let s, _, _):
+                        touchedOwnSlots.insert(s)
+                    case .loadProtoSlot, .loadProtoSlotBorrowed, .loadPolySlot, .loadNamedDynamic,
+                        .addOwnSlot:
+                        hasClobberOrShape = true
+                    case .loadEnvVar(let vCode, let vOff, true, let gs, nil, _):
+                        if gs >= 0 {
+                            let key = GlobalVarKey(
+                                codeID: ObjectIdentifier(vCode),
+                                varOffset: vOff,
+                                globalSlot: Int(gs)
+                            )
+                            globalAccessKeysBySlot[Int(gs), default: []].insert(key)
+                        }
+                    case .storeEnvVar(let vCode, let vOff, true, let gs, _, nil, _):
+                        if gs >= 0 {
+                            let key = GlobalVarKey(
+                                codeID: ObjectIdentifier(vCode),
+                                varOffset: vOff,
+                                globalSlot: Int(gs)
+                            )
+                            globalAccessKeysBySlot[Int(gs), default: []].insert(key)
+                            if writtenGlobals[key] == nil {
+                                writtenGlobals[key] = vCode
+                                writtenOrder.append(key)
+                            }
+                        } else {
+                            hasUncachedGlobalWrite = true
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            guard !hasClobberOrShape, !hasUncachedGlobalWrite, !writtenOrder.isEmpty else { continue }
+
+            var candidates: [(key: GlobalVarKey, code: JSBytecode)] = []
+            for key in writtenOrder {
+                guard !touchedOwnSlots.contains(key.globalSlot),
+                    globalAccessKeysBySlot[key.globalSlot] == [key],
+                    let vCode = writtenGlobals[key]
+                else { continue }
+                candidates.append((key: key, code: vCode))
+            }
+            guard !candidates.isEmpty else { continue }
+
+            let hadPreheader = loop.preheaderBlockID != nil
+            guard let preheaderID = ensurePreheader(for: loop, in: &fn) else { continue }
+            let updatedLoop: IRLoopInfo
+            if hadPreheader {
+                updatedLoop = loop
+            } else {
+                fn.ensureCFGAndLoops()
+                guard let refreshed = fn.loops.first(where: { $0.headerBlockID == headerID }) else {
+                    continue
+                }
+                updatedLoop = refreshed
+            }
+            guard
+                let preheaderSnapID = synthesizePreheaderSnapshot(
+                    for: updatedLoop,
+                    preheaderID: preheaderID,
+                    in: &fn
+                )
+            else { continue }
+
+            let preIdx = fn.blockIndex(for: preheaderID)!
+            let preWord = fn.deoptSnapshots[preheaderSnapID].resumeWord
+            var globalObjByKey: [GlobalVarKey: IRValue] = [:]
+            for cand in candidates {
+                let gObj = fn.allocateValue(type: .borrowedObj)
+                let insertPos = max(0, fn.blocks[preIdx].instructions.count - 1)
+                fn.blocks[preIdx].instructions.insert(
+                    IRInstruction(
+                        result: gObj,
+                        op: .loadGlobalObject(
+                            varCode: cand.code,
+                            varOffset: cand.key.varOffset,
+                            globalSlot: cand.key.globalSlot,
+                            deoptID: preheaderSnapID
+                        ),
+                        bytecodeWord: preWord
+                    ),
+                    at: insertPos
+                )
+                globalObjByKey[cand.key] = gObj
+            }
+
+            let updatedBodyIDs = updatedLoop.bodyBlockIDs
+            for bID in updatedBodyIDs {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                for iIdx in fn.blocks[bIdx].instructions.indices {
+                    let inst = fn.blocks[bIdx].instructions[iIdx]
+                    switch inst.op {
+                    case .loadEnvVar(let vCode, let vOff, true, let gs, nil, _) where gs >= 0:
+                        let key = GlobalVarKey(
+                            codeID: ObjectIdentifier(vCode),
+                            varOffset: vOff,
+                            globalSlot: Int(gs)
+                        )
+                        if let gObj = globalObjByKey[key] {
+                            fn.blocks[bIdx].instructions[iIdx].op = .loadOwnSlot(
+                                object: gObj,
+                                slot: Int(gs)
+                            )
+                            loweredAny = true
+                        }
+                    case .storeEnvVar(let vCode, let vOff, true, let gs, let val, nil, _) where gs >= 0:
+                        let key = GlobalVarKey(
+                            codeID: ObjectIdentifier(vCode),
+                            varOffset: vOff,
+                            globalSlot: Int(gs)
+                        )
+                        if let gObj = globalObjByKey[key] {
+                            fn.blocks[bIdx].instructions[iIdx].op = .storeOwnSlot(
+                                object: gObj,
+                                slot: Int(gs),
+                                value: val,
+                                newShapeID: nil
+                            )
+                            loweredAny = true
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+        return loweredAny
+    }
+
     static func promoteLoopCarriedObjectSlots(_ fn: inout IRFunction) -> Bool {
         // Fast early exit when no in-place `storeOwnSlot` exists anywhere in the function.
         let hasAnyStoreOwnSlot = fn.blocks.contains { blk in
@@ -4977,6 +5375,10 @@ enum Tier2Optimizer {
                             if !sawShapeClobber, let res = inst.result, initShape != 0 {
                                 guardedShapeOutside.insert(res.id)
                             }
+                        case .loadGlobalObject:
+                            if !sawShapeClobber, let res = inst.result {
+                                guardedShapeOutside.insert(res.id)
+                            }
                         default:
                             switch inst.op.memoryEffect {
                             case .clobberAll:
@@ -5002,8 +5404,14 @@ enum Tier2Optimizer {
             // Select safe loop-invariant `(obj, slot)` candidates.
             var candidates: [(key: PromotedKey, obj: IRValue)] = []
             for key in writtenSlotOrder {
+                let isGlobalObj: Bool
+                if case .loadGlobalObject = defOpByVal[key.objID] {
+                    isGlobalObj = true
+                } else {
+                    isGlobalObj = false
+                }
                 guard let obj = writtenOwnSlots[key],
-                    obj.type != .borrowedObj,
+                    obj.type != .borrowedObj || isGlobalObj,
                     !slotHasShapeTransition.contains(key.slot),
                     guardedShapeOutside.contains(key.objID),
                     let db = defBlockByVal[key.objID],
@@ -8242,6 +8650,22 @@ enum Tier2Optimizer {
                         scanStart = 0
                     } else {
                         break
+                    }
+                }
+                // If no straight-line unconditional object guard was found, still allow
+                // speculative borrowing for `.loadDenseElem` on first compile when `res` has
+                // at least one object guard use (e.g. `const a = arr[i]; for (j...) a.x`).
+                if !foundUnconditionalGuard {
+                    if case .loadDenseElem = inst.op,
+                        fn.rootCode.tier2DeoptCount == 0,
+                        uses.contains(where: { loc in
+                            isObjectGuardOn(
+                                fn.blocks[loc.bIdx].instructions[loc.iIdx].op,
+                                valID: res.id
+                            )
+                        })
+                    {
+                        foundUnconditionalGuard = true
                     }
                 }
                 guard foundUnconditionalGuard else { continue }

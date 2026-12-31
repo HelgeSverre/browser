@@ -500,6 +500,14 @@ enum IROp {
     case loadPolySlot(object: IRValue, entries: [IRReadCacheEntry], deoptID: Int)
     case checkShape(object: IRValue, shapeID: UInt32, protoShapeID: UInt32?)
     case loadSuperBase(function: IRValue, deoptID: Int)
+    /// Validates a cached global-object writable property slot and returns `state.globalObject`
+    /// as a zero-ARC `.borrowedObj` pointer, or deopts on cache/epoch/shape/writability mismatch.
+    case loadGlobalObject(
+        varCode: JSBytecode,
+        varOffset: Int,
+        globalSlot: Int,
+        deoptID: Int
+    )
     case loadBoundTarget(callee: IRValue)
     case loadBoundThis(callee: IRValue)
     case loadBoundArg(callee: IRValue, index: Int)
@@ -785,7 +793,8 @@ extension IROp {
             .guardTypedArray, .guardBounds, .guardArrayIteratorIntact, .guardPristineArrayIter,
             .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
             .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber,
-            .loadPolySlot, .loadSuperBase, .loadCtorPrototype, .instanceOf, .protoInstanceOf,
+            .loadPolySlot, .loadSuperBase, .loadGlobalObject, .loadCtorPrototype, .instanceOf,
+            .protoInstanceOf,
             .loadFrameReg, .getPrivate, .setPrivate, .hasPrivate, .loadNamedDynamic,
             .storeNamedDynamic, .objectPlainKeyCount,
             .getElemString, .setElemString, .spreadObject, .defineOwnData, .restObject, .allocSpreadObject,
@@ -827,7 +836,7 @@ extension IROp {
             .iterCloseFast:
             return .guardCheck
         case .loadOwnSlot, .loadOwnSlotBorrowed, .loadProtoSlot, .loadProtoSlotBorrowed,
-            .loadPolySlot, .checkShape, .loadSuperBase, .loadCtorPrototype,
+            .loadPolySlot, .checkShape, .loadSuperBase, .loadGlobalObject, .loadCtorPrototype,
             .instanceOf, .protoInstanceOf, .mathMinMaxArray, .loadSpreadConcatElem,
             .loadDenseElem, .loadDenseElemBorrowed, .loadTypedElem, .loadArrayLength,
             .loadArrayStorage, .loadEnvVar, .loadFrameReg, .getPrivate, .hasPrivate, .loadNamedDynamic,
@@ -879,7 +888,7 @@ extension IROp {
             .unboxRawBitsI32(_, let id),
             .f64ToI32(_, let id), .loadOwnSlotBorrowed(_, _, let id),
             .loadProtoSlotBorrowed(_, _, _, let id), .loadPolySlot(_, _, let id),
-            .loadSuperBase(_, let id),
+            .loadSuperBase(_, let id), .loadGlobalObject(_, _, _, let id),
             .loadDenseElem(_, _, let id), .loadDenseElemBorrowed(_, _, let id),
             .loadSpreadConcatElem(_, _, _, _, let id), .mathMinMaxArray(_, _, let id),
             .arrayPush1(_, _, let id), .arrayPop(_, let id), .appendSpreadDense(_, _, let id),
@@ -966,6 +975,8 @@ extension IROp {
             self = .loadPolySlot(object: o, entries: e, deoptID: newID)
         case .loadSuperBase(let f, _):
             self = .loadSuperBase(function: f, deoptID: newID)
+        case .loadGlobalObject(let c, let off, let gs, _):
+            self = .loadGlobalObject(varCode: c, varOffset: off, globalSlot: gs, deoptID: newID)
         case .loadDenseElem(let s, let i, _): self = .loadDenseElem(storage: s, index: i, deoptID: newID)
         case .loadDenseElemBorrowed(let s, let i, _):
             self = .loadDenseElemBorrowed(storage: s, index: i, deoptID: newID)
@@ -1169,7 +1180,7 @@ extension IROp {
         case .constInt32, .constFloat64, .constBool, .constString, .constNull, .constUndefined,
             .constTagged, .param, .loadFrameReg, .guardArrayIteratorIntact, .guardObjectProtoShape,
             .guardStringProtoDirect,
-            .loadTemplateObject, .loadTemplateRaw, .osrEntry, .stepCheck,
+            .loadTemplateObject, .loadTemplateRaw, .loadGlobalObject, .osrEntry, .stepCheck,
             .jump, .unreachable:
             return []
         case .loadEnvVar(_, _, _, _, let owner, _):
@@ -1303,7 +1314,7 @@ extension IROp {
         case .constInt32, .constFloat64, .constBool, .constString, .constNull, .constUndefined,
             .constTagged, .param, .loadFrameReg, .guardArrayIteratorIntact, .guardObjectProtoShape,
             .guardStringProtoDirect,
-            .loadTemplateObject, .loadTemplateRaw, .osrEntry, .stepCheck,
+            .loadTemplateObject, .loadTemplateRaw, .loadGlobalObject, .osrEntry, .stepCheck,
             .jump, .unreachable:
             break
         case .getPrivate(let c, let off, let obj, let owner, let id):
@@ -1833,6 +1844,8 @@ extension IROp {
             if let ps { return "checkShape \(o) == #\(s)^#\(ps)" }
             return "checkShape \(o) == #\(s)"
         case .loadSuperBase(let f, let d): return "loadSuperBase \(f) deopt#\(d)"
+        case .loadGlobalObject(_, let off, let gs, let d):
+            return "loadGlobalObject @\(off)[slot \(gs)] deopt#\(d)"
         case .loadBoundTarget(let c): return "loadBoundTarget \(c)"
         case .loadBoundThis(let c): return "loadBoundThis \(c)"
         case .loadBoundArg(let c, let idx): return "loadBoundArg \(c)[\(idx)]"
@@ -7299,6 +7312,8 @@ enum IRVerifier {
         case .loadSuperBase(let fnVal, _):
             try expectObjectOperand(fnVal, "loadSuperBase function")
             try expectResult(.object)
+        case .loadGlobalObject:
+            try expectResult(.borrowedObj)
         case .loadBoundTarget(let c):
             try expectObjectOperand(c, "loadBoundTarget callee")
             try expectResult(.object)

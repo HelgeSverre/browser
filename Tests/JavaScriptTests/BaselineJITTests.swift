@@ -1725,4 +1725,99 @@ struct BaselineJITTests {
         #expect(genCode.jitEntry == nil, "pure-yield generator must be skipped in .auto")
         #expect(genCode.callCount == UInt32.max, "skipped generator must saturate callCount")
     }
+
+    @Test("Tier-2 loop-carried global promotion, bounds elimination, and speculative rem/borrow parity")
+    func tier2LoopGlobalBoundsRemAndBorrowParity() throws {
+        // 1. Loop-carried global variable promotion with conditional updates, post-loop read,
+        //    and non-writable global property deoptimization.
+        let globalSource = """
+            var acc = 0;
+            function runEvalLoop() {
+                return (0, eval)("var gTotal = 0; for (let i = 0; i < 600; i++) { if (i % 3) gTotal = (gTotal * 31 + i) | 0; } gTotal;");
+            }
+            for (let r = 0; r < 60; r++) acc = (acc + runEvalLoop()) | 0;
+            Object.defineProperty(globalThis, "gFrozen", { value: 7, writable: false, configurable: true });
+            function writeFrozen(n) {
+                for (let i = 0; i < n; i++) {
+                    if (i === 5) gFrozen = i;
+                }
+                return gFrozen;
+            }
+            let frozenSum = 0;
+            for (let r = 0; r < 120; r++) frozenSum += writeFrozen(10);
+            [acc, frozenSum].join("|");
+            """
+        let globalResult = try expectDifferential(globalSource)
+        #expect(globalResult.description == "1146342624|840")
+
+        // 2. Counted loop bounds-check elimination (i, i - 1, constant bound, and early break safety).
+        let boundsSource = """
+            function stepArray(a) {
+                for (let n = 0; n < 4; n++) {
+                    for (let i = 1; i < a.length; i++) {
+                        a[i] = (a[i - 1] + i * n) & 0xffff;
+                    }
+                }
+                return a[a.length - 1];
+            }
+            function earlyBreakSum(a) {
+                let s = 0;
+                for (let i = 0; i < 50; i++) {
+                    if (i === a.length) break;
+                    s += a[i];
+                }
+                return s;
+            }
+            let total = 0;
+            for (let r = 0; r < 80; r++) {
+                const arr = new Array(32).fill(1);
+                total += stepArray(arr) + earlyBreakSum([2, 4, 6]);
+            }
+            total;
+            """
+        _ = try expectDifferential(boundsSource)
+
+        // 3. Speculative remainder (including -0.0 and BigInt deopt), branch-guarded borrowed
+        //    dense-element loads (with non-object deopt), and generic JS call forwarding.
+        let miscSource = """
+            function remCheck(x, y, flag) {
+                let s = 0;
+                for (let i = 0; i < 40; i++) {
+                    if (flag) {
+                        const r = x % y;
+                        s += (typeof r === "bigint") ? Number(r) : (Object.is(r, -0) ? -100 : r);
+                    }
+                }
+                return s;
+            }
+            function pairSum(list) {
+                let s = 0;
+                for (let i = 0; i < list.length; i++) {
+                    const a = list[i];
+                    for (let j = i + 1; j < list.length; j++) {
+                        s += a.v + list[j].v;
+                    }
+                }
+                return s;
+            }
+            const helper = { make(a, b) { return this.base + a + (b || 0); }, base: 5 };
+            function callHelper(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s += helper.make(i, 2, 99) + helper.make(i);
+                return s;
+            }
+            let out = 0;
+            const objs = [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }];
+            for (let r = 0; r < 100; r++) {
+                out += remCheck(17, 5, r > 80);
+                out += pairSum(objs);
+                out += callHelper(8);
+            }
+            out += remCheck(-6, 3, true);
+            out += remCheck(11n, 4n, true);
+            out += pairSum([99]);
+            out;
+            """
+        _ = try expectDifferential(miscSource)
+    }
 }
