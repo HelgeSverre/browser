@@ -3132,7 +3132,7 @@ private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     if key.isNumber {
         guard let element = object.arrayElement(at: key.number) ?? object.argumentsElement(at: key.number)
-        else { return runGetElementSparseIndex(s, pc, r, f, k, c, v, t) }
+        else { return runGetNumericElement(s, pc, r, f, k, c, v, t) }
         return copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
     }
     if key.words.pointee.tag == JSValueWords.stringTag {
@@ -3161,11 +3161,28 @@ private func loadSparseIndex(
     }
 }
 
-/// Fast path for own data properties keyed by small non-negative integer indices on sparse arrays
-/// (such as frozen tagged-template arrays) and ordinary objects.
 @inline(never)
-private func runGetElementSparseIndex(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    if let source = loadSparseIndex(pc.register(2, r).knownObject, pc.register(3, r).number) {
+private func loadTypedIndex(_ object: Unmanaged<JSObject>, _ index: Double) -> Double? {
+    object._withUnsafeGuaranteedRef { object in
+        guard !object.isProxy, let view = object.typedArray, let offset = view.offset(of: index) else {
+            return nil
+        }
+        return view.ownedNumber(at: offset)
+    }
+}
+
+/// Numeric indexing after dense elements and arguments. Typed arrays do not
+/// need a string property key for their element storage.
+@inline(never)
+private func runGetNumericElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r).knownObject
+    let index = pc.register(3, r).number
+    if object._withUnsafeGuaranteedRef({ $0.kind == .typedArray }) {
+        if let number = loadTypedIndex(object, index) {
+            pc.register(1, r).store(.number(number))
+            return next(s, pc + 4, r, f, k, c, v, t)
+        }
+    } else if let source = loadSparseIndex(object, index) {
         return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
     }
     return runFrequentSlowly(s, pc, r, f, k, c, v, t)
