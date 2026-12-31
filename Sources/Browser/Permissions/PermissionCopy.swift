@@ -299,6 +299,7 @@ enum PermissionCopy {
         live: [SiteCapability],
         refused: [SiteCapability],
         shared: [SharedSurface] = [],
+        canChangeShared: Bool = false,
         sound: Sound = Sound(),
         rows: [Row]
     ) -> PermissionPromptModel {
@@ -330,6 +331,11 @@ enum PermissionCopy {
             model.middleActions = [
                 .init(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing")
             ]
+            if canChangeShared {
+                model.middleActions.append(
+                    .init(title: "Share Something Else", kind: .secondary, identifier: "change-share")
+                )
+            }
             if !inputs.isEmpty { model.middleActions.append(stopInputs) }
         } else if !inputs.isEmpty {
             model = PermissionPromptModel(

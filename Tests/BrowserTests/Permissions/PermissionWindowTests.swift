@@ -236,6 +236,23 @@ extension ViewportTests {
         #expect(model.facts.map(\.value) == ["Headset", "Desk speakers, Headphones", "Not shared"])
         #expect(model.middleActions.map(\.title) == ["Stop Sharing"])
         #expect(model.middleActions.map(\.kind) == [.destructive])
+
+        // One shared surface can be swapped from the panel. The button never stands first.
+        let swappable = PermissionCopy.sitePanel(
+            for: origin,
+            live: [.microphone, .screen],
+            refused: [],
+            shared: [surface],
+            canChangeShared: true,
+            sound: sound,
+            rows: []
+        )
+        #expect(
+            swappable.middleActions.map(\.title) == [
+                "Stop Sharing", "Share Something Else", "Stop Microphone",
+            ]
+        )
+        #expect(swappable.middleActions.map(\.identifier) == ["stop-sharing", "change-share", "stop"])
     }
 
     @Test func leavingTheSiteEndsWhatWasAllowedForTheVisitAndARefusalShowsAsBlocked() async throws {

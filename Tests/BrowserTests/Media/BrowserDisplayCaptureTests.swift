@@ -34,7 +34,9 @@
     @MainActor private final class SystemPicker: SystemSharingPicker {
         var opened = 0
         var released = 0
-        func open(reportingTo observer: any SCContentSharingPickerObserver) { opened += 1 }
+        func open(reportingTo observer: any SCContentSharingPickerObserver, changing stream: SCStream?) {
+            opened += 1
+        }
         func release(_ observer: any SCContentSharingPickerObserver) { released += 1 }
     }
 
@@ -112,6 +114,15 @@
 
         @MainActor func cancel(id: UUID) { state.withLock { $0.cancelled.append(id) } }
 
+        /// What the user picks when asked to share something else. Nil cancels.
+        let swap = Mutex<SharedSurface?>(nil)
+
+        @MainActor func change(_ source: any SharedSurfaceSource) -> Bool {
+            guard let source = source as? Surface else { return false }
+            if let picked = swap.withLock({ $0 }) { source.show(picked) }
+            return true
+        }
+
         /// The picker closes with `result`.
         func finish(_ result: Result<ScriptDisplayCaptureResult, any Error>) {
             let completion = state.withLock { state -> BrowserDisplayCapture.Completion? in
@@ -123,10 +134,20 @@
     }
 
     private final class Surface: SharedSurfaceSource, Sendable {
-        let surface: SharedSurface
+        private let shown: Mutex<SharedSurface>
+        var surface: SharedSurface { shown.withLock { $0 } }
         private let handlers = Mutex<[UUID: @Sendable () -> Void]>([:])
 
-        init(_ surface: SharedSurface) { self.surface = surface }
+        init(_ surface: SharedSurface) { shown = Mutex(surface) }
+
+        private let changed = Mutex<(@Sendable () -> Void)?>(nil)
+
+        func show(_ surface: SharedSurface) {
+            shown.withLock { $0 = surface }
+            changed.withLock { $0 }?()
+        }
+
+        func onSurfaceChange(_ handler: @escaping @Sendable () -> Void) { changed.withLock { $0 = handler } }
 
         func stop() {
             let ended = handlers.withLock { handlers -> [@Sendable () -> Void] in
@@ -287,6 +308,29 @@
             #expect(replies.all == ["shared Screen", "cancelled"])
             #expect(picker.cancelled == 0, "No picker is open after a refusal.")
             #expect(permissions.live.isEmpty)
+        }
+
+        @Test func sharingSomethingElseKeepsTheTrackAndCancellingKeepsTheShare() async {
+            let capture = capture()
+            #expect(!capture.canChangeShared, "Nothing is shared yet.")
+            await ask(capture)
+            #expect(!capture.canChangeShared, "The picker is taken by the request.")
+            let source = pick(SharedSurface(kind: .window, name: "Notes", owner: "Editor"))
+            await eventually { permissions.pending.isEmpty }
+            #expect(capture.canChangeShared)
+
+            // The user closes the picker without choosing: the share goes on as it was.
+            capture.changeShared()
+            #expect(capture.shared == [SharedSurface(kind: .window, name: "Notes", owner: "Editor")])
+
+            // The user picks a screen: the same source shows it, and the page is told nothing.
+            picker.swap.withLock { $0 = SharedSurface(kind: .screen) }
+            capture.changeShared()
+            #expect(capture.shared == [SharedSurface(kind: .screen)])
+            #expect(source.surface == SharedSurface(kind: .screen))
+            #expect(permissions.live.map(\.capability) == [.screen])
+            #expect(replies.all == ["shared Screen"])
+            #expect(picker.begun == 1, "The page did not ask again.")
         }
 
         @Test func leavingThePageEndsTheRequestAndWhatIsShared() async {
