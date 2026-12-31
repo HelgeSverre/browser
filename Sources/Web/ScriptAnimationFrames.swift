@@ -15,6 +15,7 @@ final class ScriptAnimationFrames {
     private var pending: [Request] = []
     private var revealRequested = false
     private var delivering: [Request] = []
+    private var earliestNextFrame: ContinuousClock.Instant?
     private(set) var nextDeadline: ContinuousClock.Instant?
 
     init(clock: PerformanceClock, supported: @escaping () -> Bool = { true }) {
@@ -51,15 +52,23 @@ final class ScriptAnimationFrames {
         context.globalObject["cancelAnimationFrame"] = .object(cancel)
     }
 
+    private func requestOpportunity() {
+        guard nextDeadline == nil else { return }
+        let now = clock.now()
+        // Work in a callback or its microtasks uses part of the frame interval.
+        // After a missed opportunity, queue one fresh frame without catching up.
+        nextDeadline = earliestNextFrame.map { max(now, $0) } ?? now + Self.interval
+    }
+
     /// Cancelling a script callback must not cancel the document's reveal.
     func requestPageReveal() {
         revealRequested = true
-        if nextDeadline == nil { nextDeadline = clock.now() + Self.interval }
+        requestOpportunity()
     }
 
     private func schedule(_ callback: JSCallback) -> UInt32 {
         lastHandle &+= 1
-        if nextDeadline == nil { nextDeadline = clock.now() + Self.interval }
+        requestOpportunity()
         pending.append(Request(handle: lastHandle, callback: callback))
         return lastHandle
     }
@@ -68,6 +77,7 @@ final class ScriptAnimationFrames {
         pending.removeAll()
         delivering.removeAll()
         revealRequested = false
+        earliestNextFrame = nil
         nextDeadline = nil
     }
 
@@ -79,6 +89,7 @@ final class ScriptAnimationFrames {
         let instant = sample ?? clock.now()
         guard let deadline = nextDeadline, deadline <= instant else { return }
         revealRequested = false
+        earliestNextFrame = instant + Self.interval
         let timestamp = timestamp(at: instant)
         // Snapshot this opportunity in reverse so each callback can be removed
         // before invocation. Cancellation still sees the rest of the batch.

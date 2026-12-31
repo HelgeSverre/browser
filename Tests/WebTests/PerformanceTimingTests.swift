@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import JavaScript
 import Networking
 import Synchronization
 import Testing
@@ -78,6 +79,48 @@ import Testing
             session: session
         )
         #expect(page.console.snapshot.last?.text == "0/1")
+    }
+
+    @Test func frameWorkUsesTheTimeUntilTheNextOpportunity() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(
+            html: """
+                <script>
+                  requestAnimationFrame(() => {
+                    document.title = "one";
+                    work();
+                    requestAnimationFrame(() => {
+                      document.title = "two";
+                      work(); work(); work();
+                      queueMicrotask(() => requestAnimationFrame(() => document.title = "three"));
+                    });
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let context = try #require(try page.scriptRealm(using: session)).context
+        context.setHostFunction("work") { _ in
+            clock.withLock { $0 += .milliseconds(8) }
+            return .undefined
+        }
+
+        let first = try #require(page.nextTaskDeadline)
+        let interval = first - start
+        clock.withLock { $0 = first }
+        #expect(try await page.runDueTask(session: session)?.title == "one")
+        #expect(try await page.runDueTask(session: session) == nil)
+        let second = try #require(page.nextTaskDeadline)
+        #expect(second == first + interval)
+        clock.withLock { $0 = second }
+        #expect(try await page.runDueTask(session: session)?.title == "two")
+        // The previous callback took longer than a frame. Its microtask's
+        // request is due now, without replaying missed opportunities.
+        #expect(try await page.runDueTask(session: session)?.title == "three")
+        #expect(page.nextTaskDeadline == nil)
     }
 
     @Test func legacyWindowTimingHasStableEpochValues() async throws {
