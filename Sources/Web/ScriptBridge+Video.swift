@@ -366,7 +366,7 @@ extension ScriptBridge {
                     switch name {
                     case "paused": return .boolean(element.paused)
                     case "ended": return .boolean(element.ended)
-                    default: return .boolean(false)
+                    default: return .boolean(element.seeking)
                     }
                 }
                 switch name {
@@ -393,8 +393,8 @@ extension ScriptBridge {
         }
         prototype.getter("duration") { [weak self] receiver in
             guard let self else { return .undefined }
-            let duration = try timelineElement(receiver).map(\.duration) ?? Double.nan
-            return .number(duration)
+            if let element = try timelineElement(receiver) { return .number(element.duration) }
+            return .number(audio.element(for: try mediaNode(receiver)).duration)
         }
         prototype.getter("error") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -418,7 +418,14 @@ extension ScriptBridge {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
                 guard let element = try timelineElement(receiver) else {
-                    return makeTimeRanges([])
+                    let element = audio.element(for: try mediaNode(receiver))
+                    switch name {
+                    case "buffered": return makeTimeRanges(element.buffered)
+                    case "seekable": return makeTimeRanges(element.seekable)
+                    default:
+                        let time = element.currentTime
+                        return makeTimeRanges(time > 0 ? [0...time] : [])
+                    }
                 }
                 let ranges: [ClosedRange<Double>]
                 switch name {
@@ -501,7 +508,7 @@ extension ScriptBridge {
                 } else {
                     let element = audio.element(for: try mediaNode(receiver))
                     element.muted = value.isTruthy
-                    audio.applyMute(to: element)
+                    audio.applyVolume(element, in: self)
                 }
             }
         )
@@ -528,7 +535,12 @@ extension ScriptBridge {
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
                     guard let element = try timelineElement(receiver) else {
-                        return .number(1)
+                        let element = audio.element(for: try mediaNode(receiver))
+                        switch name {
+                        case "volume": return .number(element.volume)
+                        case "playbackRate": return .number(element.playbackRate)
+                        default: return .number(1)
+                        }
                     }
                     switch name {
                     case "volume": return .number(element.volume)
@@ -543,14 +555,27 @@ extension ScriptBridge {
                         throw JSError.type("Expected a finite media rate or volume")
                     }
                     guard let element = try timelineElement(receiver) else {
-                        if name == "volume", !(0...1).contains(number) {
-                            throw JSHostException("IndexSizeError", "Volume must be between zero and one")
-                        }
-                        if name == "playbackRate", number < 0 {
-                            throw JSHostException(
-                                "NotSupportedError",
-                                "Negative playback rates are unavailable"
-                            )
+                        let element = audio.element(for: try mediaNode(receiver))
+                        switch name {
+                        case "volume":
+                            guard (0...1).contains(number) else {
+                                throw JSHostException(
+                                    "IndexSizeError",
+                                    "Volume must be between zero and one"
+                                )
+                            }
+                            element.volume = number
+                            audio.applyVolume(element, in: self)
+                        case "playbackRate":
+                            guard number >= 0 else {
+                                throw JSHostException(
+                                    "NotSupportedError",
+                                    "Negative playback rates are unavailable"
+                                )
+                            }
+                            element.playbackRate = number
+                            audio.applyRate(element, in: self)
+                        default: break
                         }
                         return
                     }
@@ -595,11 +620,10 @@ extension ScriptBridge {
             "currentTime",
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                let currentTime =
-                    try timelineElement(receiver).flatMap {
-                        mediaPresentation.currentTime(for: $0.node) ?? $0.currentTime
-                    } ?? 0
-                return .number(currentTime)
+                guard let element = try timelineElement(receiver) else {
+                    return .number(audio.element(for: try mediaNode(receiver)).currentTime)
+                }
+                return .number(mediaPresentation.currentTime(for: element.node) ?? element.currentTime)
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
@@ -607,6 +631,8 @@ extension ScriptBridge {
                 guard time.isFinite else { throw JSError.type("Expected a finite media time") }
                 if let element = try timelineElement(receiver) {
                     try video.seek(element, to: time, in: self)
+                } else {
+                    try audio.seek(audio.element(for: try mediaNode(receiver)), to: time, in: self)
                 }
             }
         )
@@ -642,6 +668,8 @@ extension ScriptBridge {
             guard time.isFinite else { throw JSError.type("Expected a finite media time") }
             if let element = try timelineElement(receiver) {
                 try video.seek(element, to: time, in: self)
+            } else {
+                try audio.seek(audio.element(for: try mediaNode(receiver)), to: time, in: self)
             }
             return .undefined
         }

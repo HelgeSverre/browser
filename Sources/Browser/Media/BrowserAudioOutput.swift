@@ -63,6 +63,14 @@ final class BrowserAudioOutput: @unchecked Sendable {
         return route
     }
 
+    /// The names of the outputs the user chose for `site`, in alphabetical order.
+    func chosenOutputs(for site: String) -> [String] {
+        let names = lock.withLock {
+            granted.filter { $0.key.site == site }.flatMap { $0.value.values.map(\.label) }
+        }
+        return Set(names).sorted()
+    }
+
     /// Ends the grants of every site but `site`. A picker left open for another site is void.
     func revoke(keeping site: String?) {
         lock.withLock {

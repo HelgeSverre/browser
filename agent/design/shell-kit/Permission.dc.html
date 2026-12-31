@@ -116,6 +116,19 @@ input::placeholder{color:inherit;opacity:1}
 </div>
 </sc-for>
 
+<sc-if value="{{pop.hasFacts}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h3 style="margin: 0 0 4px; font-size: 12px; font-weight: 600; color: {{t.text3}}">{{pop.factsLabel}}</h3>
+<sc-for list="{{pop.facts}}" as="f" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 10px; height: 22px">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; color: {{t.text2}}"><path d="{{f.d}}"></path></svg>
+<span style="flex: none">{{f.label}}</span>
+<span style="flex: 1; min-width: 0; text-align: right; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: {{t.text2}}">{{f.value}}</span>
+</div>
+</sc-for>
+</div>
+</sc-if>
+
 <sc-if value="{{pop.hasOptions}}" hint-placeholder-val="{{false}}">
 <div role="radiogroup" aria-label="Sound output" style="display: flex; flex-direction: column; gap: 2px">
 <sc-for list="{{pop.options}}" as="o" hint-placeholder-count="3">
@@ -170,6 +183,13 @@ input::placeholder{color:inherit;opacity:1}
 </div>
 </sc-if>
 
+<sc-if value="{{sys.show}}" hint-placeholder-val="{{false}}">
+<div role="img" aria-label="{{sys.aria}}" style="position: absolute; z-index: 1; left: 50%; top: 52%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 10px">
+<span style="height: 36px; padding: 0 32px; display: flex; align-items: center; gap: 8px; border-radius: 10px; font-size: 13px; background: #6E6E74; color: #FFFFFF"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4zM4 9h16"></path></svg>Share This Window</span>
+<span style="padding: 2px 8px; border-radius: 6px; font-size: 11.5px; background: {{t.tile}}; color: {{t.text2}}">{{sys.note}}</span>
+</div>
+</sc-if>
+
 <main style="flex: 1; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; padding: 72px 24px 24px; overflow: hidden; background: {{t.page}}">
 <div style="width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 16px">
 <h1 style="margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.01em">{{page.title}}</h1>
@@ -184,7 +204,7 @@ input::placeholder{color:inherit;opacity:1}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["ask-media","ask-location","system","in-use","screen","blocked","quiet","output"],"default":"ask-media"},"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["ask-media","ask-location","system","in-use","screen","blocked","quiet","output","share-choose","share-denied","share-call","share-audio"],"default":"ask-media"},"$preview":{"width":1280,"height":800}}'>
 class Component extends DCLogic {
   tokens(theme) {
     return theme === 'light'
@@ -204,6 +224,7 @@ class Component extends DCLogic {
       bell: 'M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0',
       pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
       speaker: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
+      mute: 'M4 9h4l5-4v14l-5-4H4zM17 9.5l4 5M21 9.5l-4 5',
       slash: 'M4 4l16 16',
     };
     const off = (d) => d + I.slash;
@@ -227,10 +248,18 @@ class Component extends DCLogic {
       radioBg: on ? t.accent : t.field, radioRing: on ? 'none' : 'inset 0 0 0 1.5px ' + t.text3, dot: on ? t.onAccent : 'transparent',
     });
     const remember = (sub) => [{ label: 'Remember for this site', sub }];
+    const fact = (label, d, value) => ({ label, d, value });
+    const sound = (microphone, computer) => [
+      fact('Microphone', microphone ? I.mic : off(I.mic), microphone || 'Not in use'),
+      fact('Speaker', I.speaker, 'System default'),
+      fact('Computer audio', computer ? I.speaker : I.mute, computer || 'Not shared'),
+    ];
+    const choosing = 'Pick a window or screen in the macOS picker, or close the picker to cancel. The site sees only what you pick, until you stop sharing.';
     const pop = (o) => Object.assign({
       show: true, width: '344px', aria: o.title, tileBg: t.accent + '2E', tileFg: t.accentText,
-      subs: [], devices: [], sources: [], options: [], mid: [], perms: [], permsLabel: '', remember: [], buttons: [],
+      subs: [], devices: [], sources: [], facts: [], factsLabel: '', options: [], mid: [], perms: [], permsLabel: '', remember: [], buttons: [],
     }, o, {
+      hasFacts: !!(o.facts && o.facts.length),
       subs: (o.subs || []).map((text) => ({ text })),
       hasOptions: !!(o.options && o.options.length), hasPerms: !!(o.perms && o.perms.length), hasButtons: !!(o.buttons && o.buttons.length),
     });
@@ -282,8 +311,48 @@ class Component extends DCLogic {
         pop: pop({
           icon: I.screen, tileBg: t.danger + '2E', tileFg: t.dangerText, title: 'example.org can see one of your windows',
           subs: ['You chose it in the macOS picker. The site sees nothing else on your screen.'],
-          sources: [{ name: 'Quarterly plan', kind: 'Window in another app' }],
-          buttons: [button('Share Something Else'), button('Stop Sharing', 'danger')],
+          sources: [{ name: 'Quarterly plan', kind: 'Window in Slides' }],
+          factsLabel: 'Sound', facts: sound(),
+          mid: [button('Stop Sharing', 'danger')],
+        }),
+      },
+      'share-choose': {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('ask', [I.screen], 'Choosing what to share'), sys: true,
+        pop: pop({
+          icon: I.screen, title: 'Choose what example.org can see', subs: [choosing],
+          factsLabel: 'Sound', facts: sound(),
+        }),
+      },
+      'share-denied': {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('quiet', [off(I.screen)], 'Screen sharing turned off'),
+        pop: pop({
+          icon: off(I.screen), tileBg: t.hover, tileFg: t.text2, title: 'Browser can’t share your screen',
+          subs: [
+            'macOS has screen recording turned off for Browser. example.org keeps waiting until you try again or close this.',
+            'macOS may ask you to reopen Browser after you turn it on.',
+          ],
+          mid: [button('Open System Settings')],
+          buttons: [button('Not Now'), button('Try Again', 'primary')],
+        }),
+      },
+      'share-call': {
+        tab: 'Team call', path: '/call', page: 'call',
+        chips: [chip('live', [I.mic], 'In use'), chip('live', [I.screen], 'Sharing a screen')],
+        tabIcon: I.mic, tabLabel: 'Using the microphone',
+        pop: pop({
+          icon: I.screen, tileBg: t.danger + '2E', tileFg: t.dangerText, title: 'example.org can see your screen and is using your microphone',
+          subs: ['You chose it in the macOS picker. The site sees everything on that screen, notifications included.'],
+          sources: [{ name: 'Entire screen', kind: 'Everything on one display' }],
+          factsLabel: 'Sound', facts: sound('Conference room ceiling microphone array'),
+          mid: [button('Stop Sharing', 'danger'), button('Stop Microphone')],
+        }),
+      },
+      'share-audio': {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('ask', [I.screen], 'Choosing what to share'), sys: true,
+        pop: pop({
+          icon: I.screen, title: 'Choose what example.org can see', subs: [choosing],
+          factsLabel: 'Sound', facts: sound('Built-in Microphone', 'Off unless you turn it on'),
+          remember: [{ label: 'Also share computer audio', sub: 'The site hears what this Mac plays, your call included, until you stop sharing.' }],
         }),
       },
       blocked: {
@@ -330,7 +399,11 @@ class Component extends DCLogic {
       ? [tab('Daily news', 2), tab('Team call', 4, { hasIcon: true, icon: I.mic, iconLabel: 'Using the microphone' }), tab('Store finder', 5, { dot: true })]
       : [tab(s.tab, s.tab === 'Store finder' ? 5 : 4, live), tab('Release notes', 2)];
     return {
-      t, pop: s.pop, chips: [s.chip], page: pages[s.page], addr: 'example.org' + s.path,
+      t, pop: s.pop, chips: s.chips || [s.chip], page: pages[s.page], addr: 'example.org' + s.path,
+      sys: {
+        show: !!s.sys, aria: 'Share This Window, a button macOS draws on the window under the pointer',
+        note: 'Drawn by macOS on the window under the pointer. Its picker bar sits at the top of the screen.',
+      },
       siteBg: s.siteOpen ? t.hover : 'transparent', siteFg: s.siteOpen ? t.text : t.text2,
       groups: [
         group('', [tab('Start page', 3)]),

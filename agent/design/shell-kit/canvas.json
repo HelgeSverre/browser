@@ -257,7 +257,7 @@
       "y": 1300
     },
     "PermissionRules.dc.html": {
-      "h": 880,
+      "h": 1000,
       "page": "permissions",
       "title": "Rules",
       "w": 1360,
@@ -269,7 +269,7 @@
       "h": 800,
       "page": "permissions",
       "radius": 10,
-      "title": "Sharing a window",
+      "title": "Sharing a window · site panel",
       "w": 1280,
       "x": 1360,
       "y": 1300
@@ -543,6 +543,56 @@
       "w": 1280,
       "x": 4240,
       "y": 2600
+    },
+    "PermissionShare.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "page": "permissions",
+      "radius": 10,
+      "title": "Choosing · notice beside the macOS picker",
+      "w": 1280,
+      "x": 0,
+      "y": 4100
+    },
+    "PermissionShareLight.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "page": "permissions",
+      "radius": 10,
+      "title": "Choosing · light",
+      "w": 1280,
+      "x": 1360,
+      "y": 4100
+    },
+    "PermissionShareDenied.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "page": "permissions",
+      "radius": 10,
+      "title": "macOS refuses · try again",
+      "w": 1280,
+      "x": 2720,
+      "y": 4100
+    },
+    "PermissionShareCall.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "page": "permissions",
+      "radius": 10,
+      "title": "Sharing during a call · long device name",
+      "w": 1280,
+      "x": 4080,
+      "y": 4100
+    },
+    "PermissionShareAudio.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "page": "permissions",
+      "radius": 10,
+      "title": "Later: computer audio as a choice",
+      "w": 1280,
+      "x": 5440,
+      "y": 4100
     }
   },
   "createdOnFiles": {
@@ -566,6 +616,7 @@
     "t-perm-ask",
     "t-perm-after",
     "t-perm-kit",
+    "t-perm-share",
     "t-split",
     "t-split-drag",
     "t-split-kit"
@@ -700,6 +751,15 @@
       "w": 240,
       "x": 0,
       "y": -300
+    },
+    "t-perm-share": {
+      "kind": "title1",
+      "maxW": 6720,
+      "page": "permissions",
+      "text": "Sharing a window or screen: before, refused, during a call",
+      "w": 240,
+      "x": 0,
+      "y": 3800
     }
   },
   "order": [
@@ -748,6 +808,11 @@
     "PermissionOutput.dc.html",
     "PermissionSettings.dc.html",
     "PermissionRules.dc.html",
+    "PermissionShare.dc.html",
+    "PermissionShareLight.dc.html",
+    "PermissionShareDenied.dc.html",
+    "PermissionShareCall.dc.html",
+    "PermissionShareAudio.dc.html",
     "Split.dc.html",
     "SplitLight.dc.html",
     "SplitSecond.dc.html",

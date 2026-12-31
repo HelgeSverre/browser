@@ -7,6 +7,7 @@ public enum Icon: CaseIterable, Sendable {
     case folder, audio, muted, appearance, tabs, bookmark, shield, history, sliders
     case terminal, errorMark, warningMark, infoMark, chevronLeft, clear, filter, dockSide, dockBottom
     case camera, microphone, screen, bell, location, speaker, cameraOff, microphoneOff, clipboard
+    case screenOff
     case file, fileText, fileImage, fileArchive, fileCode, fileTable, link, server, mac, lock
     case upload, moveFolder, rename, trash, undo, stop, questionMark, chevronUp
     case splitSide, splitStacked, grip, swap
@@ -70,7 +71,8 @@ public enum Icon: CaseIterable, Sendable {
         case .dockBottom: PathData.path("M4 5h16v14H4zM4 14h16")
         case .camera: PathData.path(Self.cameraData)
         case .microphone: PathData.path(Self.microphoneData)
-        case .screen: PathData.path("M3 5h18v11H3zM8 20h8M12 16v4")
+        case .screen: PathData.path(Self.screenData)
+        case .screenOff: PathData.path(Self.screenData + Self.slashData)
         case .bell: PathData.path("M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0")
         // The design's smooth curve, written as the plain curve it stands for.
         case .location:
@@ -116,6 +118,7 @@ public enum Icon: CaseIterable, Sendable {
     private static let microphoneData =
         "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"
     /// The stroke across a device that is turned off or blocked.
+    private static let screenData = "M3 5h18v11H3zM8 20h8M12 16v4"
     private static let slashData = "M4 4l16 16"
 
     /// The outline scaled to a square of `side` points for a layer whose y axis points up.

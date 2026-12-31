@@ -39,7 +39,8 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     private let audioOutput: BrowserAudioOutput
     private let permissions: TabPermissions
     private let lock = NSLock()
-    private var sources: [UUID: (kind: ScriptMediaCaptureKind, source: NativeCaptureSource)] = [:]
+    private var sources: [UUID: (kind: ScriptMediaCaptureKind, name: String, source: NativeCaptureSource)] =
+        [:]
     private var inputIDs: [ScriptMediaRequester: [String: String]] = [:]
 
     @MainActor init(permissions: TabPermissions) {
@@ -160,7 +161,9 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
             throw error
         }
         lock.withLock {
-            for entry in created { sources[entry.identifier] = (entry.kind, entry.source) }
+            for entry in created {
+                sources[entry.identifier] = (entry.kind, entry.device.localizedName, entry.source)
+            }
         }
         for entry in created { permissions.began(Self.capability(for: entry.kind), origin: requester.site) }
         return created.map {
@@ -181,8 +184,18 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         for source in live { source.stop() }
     }
 
-    /// The name of the window or screen being shared.
-    var sharedSurface: String? { display.shared }
+    /// The windows and screens being shared.
+    var sharedSurfaces: [SharedSurface] { display.shared }
+
+    /// The sound that goes to and from the page of `site`: the microphone it records, and the outputs
+    /// the user chose for it.
+    func sound(for site: String?) -> PermissionCopy.Sound {
+        let microphones = lock.withLock { sources.values.filter { $0.kind == .audio }.map(\.name) }
+        return PermissionCopy.Sound(
+            microphone: microphones.sorted().first,
+            outputs: site.map(audioOutput.chosenOutputs) ?? []
+        )
+    }
 
     /// The tab committed a document of `site`. Outputs granted to other sites end.
     func left(keeping site: String?) {

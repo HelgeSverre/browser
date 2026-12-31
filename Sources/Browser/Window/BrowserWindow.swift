@@ -732,7 +732,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                     icon: tab.icon,
                     leadingIcon: tab.folder?.chromeIcon,
                     audio: tab.audio,
-                    indicator: PermissionCopy.indicator(for: tab.permissions, isShown: tab === shown)
+                    indicator: PermissionCopy.indicator(
+                        for: tab.permissions,
+                        isShown: tab === shown,
+                        shared: tab.sharedSurfaces
+                    )
                 )
             }
         )
