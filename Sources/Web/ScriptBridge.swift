@@ -168,6 +168,7 @@ final class ScriptBridge {
         reportException: { [weak self] in self?.reportException($0) },
         reportUnhandled: { [weak self] in self?.reportException($0) }
     )
+    var cachedBaseURL: CachedBaseURL?
     var cachedNames: (revision: UInt64, names: [String: [Node]])?
     private var layoutRequired = false
     private var retainedStyleMutation: RetainedStyleMutation?

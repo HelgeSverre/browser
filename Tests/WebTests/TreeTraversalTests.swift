@@ -624,6 +624,23 @@ import Testing
             """
             const link = root.firstChild;
             check(link.pathname === "/a%20b", "encoded path");
+            history.replaceState(null, "", "/pages/start");
+            check(link.pathname === "/pages/a%20b", "changed fallback");
+            const alternate = document.createElement("base");
+            alternate.href = "/alternate/";
+            document.head.append(alternate);
+            check(link.pathname === "/alternate/a%20b", "first base");
+            alternate.setAttribute("href", "local/");
+            check(link.pathname === "/pages/local/a%20b", "changed base");
+            const earlier = document.createElement("base");
+            earlier.href = "/moved/";
+            document.head.prepend(earlier);
+            check(link.pathname === "/moved/a%20b", "inserted first");
+            document.head.append(earlier);
+            check(link.pathname === "/pages/local/a%20b", "reordered");
+            earlier.remove();
+            alternate.remove();
+            check(link.pathname === "/pages/a%20b", "removed bases");
             const base = document.createElement("base");
             base.setAttribute("href", "https://other.test:8080/folder/");
             document.head.append(base);

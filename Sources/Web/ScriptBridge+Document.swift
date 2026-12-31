@@ -667,23 +667,52 @@ extension ScriptBridge {
         return (state.origin, state.address)
     }
 
-    func fallbackBaseURL(for owner: Node?) -> URLRecord? {
+    private func fallbackAddress(for owner: Node?) -> String? {
+        if owner === document {
+            return (location.inheritedBaseURL ?? location.documentURL).absoluteString
+        }
         guard let metadata = documentMetadata(for: owner) else { return nil }
-        let inherited =
-            owner === document
-            ? location.inheritedBaseURL : owner.flatMap { frames?.owner(of: $0)?.location.inheritedBaseURL }
-        return URLRecord.parse(inherited?.absoluteString ?? metadata.address)
+        let inherited = owner.flatMap { frames?.owner(of: $0)?.location.inheritedBaseURL }
+        return inherited?.absoluteString ?? metadata.address
+    }
+
+    func fallbackBaseURL(for owner: Node?) -> URLRecord? {
+        fallbackAddress(for: owner).flatMap { URLRecord.parse($0) }
+    }
+
+    struct CachedBaseURL {
+        weak var owner: Node?
+        let revision: UInt64
+        let address: String?
+        let url: URLRecord?
     }
 
     func baseURL(for owner: Node?) -> URLRecord? {
-        let fallback = fallbackBaseURL(for: owner)
-        guard let href = owner?.descendants.firstBaseHref else { return fallback }
-        return URLRecord.parse(href, base: fallback) ?? fallback
+        guard let owner else { return nil }
+        // History can change the fallback address without a DOM mutation.
+        let address = fallbackAddress(for: owner)
+        let revision = owner.selectorRevision
+        if let cachedBaseURL, cachedBaseURL.owner === owner,
+            cachedBaseURL.revision == revision, cachedBaseURL.address == address
+        {
+            return cachedBaseURL.url
+        }
+        let fallback = address.flatMap { URLRecord.parse($0) }
+        let href = owner.firstElementDescendant(where: \.hasBaseHref)?["href"]
+        let url = href.flatMap { URLRecord.parse($0, base: fallback) } ?? fallback
+        cachedBaseURL = CachedBaseURL(owner: owner, revision: revision, address: address, url: url)
+        return url
+    }
+}
+
+extension Node {
+    fileprivate var hasBaseHref: Bool {
+        namespace == .html && tag == "base" && self["href"] != nil
     }
 }
 
 extension Array where Element == Node {
     var firstBaseHref: String? {
-        first { $0.namespace == .html && $0.tag == "base" && $0["href"] != nil }?["href"]
+        first(where: \.hasBaseHref)?["href"]
     }
 }
