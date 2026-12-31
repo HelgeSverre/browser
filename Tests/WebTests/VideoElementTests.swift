@@ -20,7 +20,12 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
         _ = data
     }
 
+    let duration = Double.nan
+    let currentTime = 0.0
     func setMuted(_ muted: Bool) { self.muted = muted }
+    func setVolume(_ volume: Double) {}
+    func setPlaybackRate(_ rate: Double) {}
+    func seek(to time: Double, completed: @escaping @Sendable () -> Void) { completed() }
     func play(started: @escaping @Sendable (Bool) -> Void) {
         playing = true
         onPlay()
