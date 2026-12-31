@@ -752,23 +752,32 @@ extension JSInterpreter {
             let callerPC = caller.pointee.instruction.unsafelyUnwrapped
             let callerCode = bytecode(of: caller)
             if flags.contains(.isProxyGet) {
-                let key = JSPropertyKey.string(callerCode.names[callerPC[3]].pointee.text)
-                try checkProxyGetInvariant(target: proxyTarget, key: key, result: result)
+                if !(proxyTarget.storesEveryNamedProperty && proxyTarget.shape.flags.contains(.allPlain)) {
+                    let key = JSPropertyKey.string(callerCode.names[callerPC[3]].pointee.text)
+                    try checkProxyGetInvariant(target: proxyTarget, key: key, result: result)
+                }
                 _ = pop(frame)
                 if !target.isPlain { target.end() }
                 target.initialize(to: result)
             } else if flags.contains(.isProxySet) {
-                let key = JSPropertyKey.string(callerCode.names[callerPC[2]].pointee.text)
                 if JSInterpreter.toBoolean(result) {
-                    let value = register(3, caller, callerPC).pointee
-                    try checkProxySetInvariant(target: proxyTarget, key: key, value: value)
+                    if !(proxyTarget.storesEveryNamedProperty && proxyTarget.shape.flags.contains(.allPlain))
+                    {
+                        let key = JSPropertyKey.string(callerCode.names[callerPC[2]].pointee.text)
+                        let value = register(3, caller, callerPC).pointee
+                        try checkProxySetInvariant(target: proxyTarget, key: key, value: value)
+                    }
                 } else if frame.pointee.callerIsStrict {
+                    let key = JSPropertyKey.string(callerCode.names[callerPC[2]].pointee.text)
                     throw JSError.type("cannot assign to read-only property '\(key)'")
                 }
                 _ = pop(frame)
             } else {
                 let ok = JSInterpreter.toBoolean(result)
-                if !ok {
+                if !ok,
+                    !(proxyTarget.storesEveryNamedProperty && proxyTarget.extensible
+                        && proxyTarget.shape.flags.contains(.allPlain))
+                {
                     let key = try toPropertyKey(register(2, caller, callerPC).pointee)
                     try checkProxyHasInvariant(target: proxyTarget, key: key)
                 }
@@ -1035,14 +1044,26 @@ extension JSInterpreter {
         try checkStack()
         let arguments = window - JSBytecode.functionRegister
         let buffer = UnsafeBufferPointer(start: UnsafePointer(arguments), count: count)
-        defer {
+        let value: JSValue
+        do {
+            value = try body(self, window[1], buffer, nil)
+        } catch {
+            if count > 0 {
+                for index in 0..<count {
+                    let slot = arguments + index
+                    if !slot.words.pointee.isReferenceFree { slot.end() }
+                }
+            }
+            throw error
+        }
+        if count > 0 {
             // Release argument registers so dead objects do not stay rooted in the caller's window.
             for index in 0..<count {
                 let slot = arguments + index
-                if !slot.isPlain { slot.end() }
+                if !slot.words.pointee.isReferenceFree { slot.end() }
             }
         }
-        return complete(try body(self, window[1], buffer, nil), window, frame, pc)
+        return complete(value, window, frame, pc)
     }
 
     /// Calls a function whose only effect is another call. The window moves to the function that it calls.

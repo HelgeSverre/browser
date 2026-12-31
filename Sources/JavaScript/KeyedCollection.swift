@@ -680,13 +680,22 @@ final class JSCollection {
         } else {
             slot = find(key, hash)
         }
+        if slot >= 0 {
+            let valuePtr = values.unsafelyUnwrapped + (slot &* 2 &+ 1)
+            if value.isPlain, valuePtr.holdsPlainData {
+                valuePtr.words.pointee = value.words.pointee
+            } else {
+                if !value.isPlain {
+                    holdsNonPlain = true
+                    if value.isObject, !holdsObjects { noteObject() }
+                }
+                valuePtr.store(value.pointee)
+            }
+            return
+        }
         if !value.isPlain {
             holdsNonPlain = true
             if value.isObject, !holdsObjects { noteObject() }
-        }
-        if slot >= 0 {
-            (values.unsafelyUnwrapped + (slot &* 2 &+ 1)).store(value.pointee)
-            return
         }
         if used == capacity { makeRoom() }
         let newSlot = used
@@ -840,17 +849,124 @@ final class JSCollection {
         (entry + 1).initializeCopy(of: value)
     }
 
+    /// The value of an inline-string key, until something changes the collection.
     @inline(__always)
-    func set(_ key: UnsafePointer<JSValue>, _ value: UnsafePointer<JSValue>) {
-        let hash = JSValueKey.hash(key)
-        let slot = find(key, hash)
+    func value(forInlineString key: UnsafePointer<JSValue>) -> UnsafePointer<JSValue>? {
+        guard let values else { return nil }
+        let target = key.words.pointee
+        let hash = JSValueKey.mix(
+            target.payload.bitPattern,
+            UInt64(target.upper) | (UInt64(target.high) << 32)
+        )
+        let slot: Int
+        if bucketMask == 0 {
+            var index = first
+            var found = -1
+            while index < used {
+                if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                    found = index
+                    break
+                }
+                index &+= 1
+            }
+            slot = found
+        } else {
+            var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+            var found = -1
+            while next != 0 {
+                let index = Int(next) &- 1
+                if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                    found = index
+                    break
+                }
+                next = links[index]
+            }
+            slot = found
+        }
+        return slot < 0 ? nil : UnsafePointer(values + (slot &* 2 &+ 1))
+    }
+
+    /// Inserts or updates an inline-string key entry without generic key-tag branching or ARC.
+    @inline(__always)
+    func setInlineStringKey(_ key: UnsafePointer<JSValue>, _ value: UnsafePointer<JSValue>) {
+        let target = key.words.pointee
+        let hash = JSValueKey.mix(
+            target.payload.bitPattern,
+            UInt64(target.upper) | (UInt64(target.high) << 32)
+        )
+        var slot = -1
+        if let values {
+            if bucketMask == 0 {
+                var index = first
+                while index < used {
+                    if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                        slot = index
+                        break
+                    }
+                    index &+= 1
+                }
+            } else {
+                var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+                while next != 0 {
+                    let index = Int(next) &- 1
+                    if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                        slot = index
+                        break
+                    }
+                    next = links[index]
+                }
+            }
+        }
+        if slot >= 0 {
+            let valuePtr = values.unsafelyUnwrapped + (slot &* 2 &+ 1)
+            if value.isPlain, valuePtr.holdsPlainData {
+                valuePtr.words.pointee = value.words.pointee
+            } else {
+                if !value.isPlain {
+                    holdsNonPlain = true
+                    if value.isObject, !holdsObjects { noteObject() }
+                }
+                valuePtr.store(value.pointee)
+            }
+            return
+        }
         if !value.isPlain {
             holdsNonPlain = true
             if value.isObject, !holdsObjects { noteObject() }
         }
+        if used == capacity { makeRoom() }
+        let newSlot = used
+        let entry = values.unsafelyUnwrapped + newSlot &* 2
+        entry.words.pointee = target
+        hashes[newSlot] = hash
+        link(newSlot, hash)
+        positions?[newSlot] = endPosition
+        endPosition &+= 1
+        used = newSlot &+ 1
+        count &+= 1
+        (entry + 1).initializeCopy(of: value)
+    }
+
+    @inline(__always)
+    func set(_ key: UnsafePointer<JSValue>, _ value: UnsafePointer<JSValue>) {
+        let hash = JSValueKey.hash(key)
+        let slot = find(key, hash)
         if slot >= 0 {
-            (values.unsafelyUnwrapped + (slot &* 2 &+ 1)).store(value.pointee)
+            let valuePtr = values.unsafelyUnwrapped + (slot &* 2 &+ 1)
+            if value.isPlain, valuePtr.holdsPlainData {
+                valuePtr.words.pointee = value.words.pointee
+            } else {
+                if !value.isPlain {
+                    holdsNonPlain = true
+                    if value.isObject, !holdsObjects { noteObject() }
+                }
+                valuePtr.store(value.pointee)
+            }
         } else {
+            if !value.isPlain {
+                holdsNonPlain = true
+                if value.isObject, !holdsObjects { noteObject() }
+            }
             (append(key, hash) + 1).initializeCopy(of: value)
         }
     }
@@ -941,7 +1057,7 @@ final class JSCollection {
             var written = count
             if let srcValues = values, written > 0 {
                 if !holdsNonPlain {
-                    dstValues.initialize(from: srcValues, count: written)
+                    dstValues.words.update(from: srcValues.words, count: written)
                 } else {
                     for slot in 0..<written { (dstValues + slot).initializeCopy(of: srcValues + slot) }
                 }
@@ -976,13 +1092,17 @@ final class JSCollection {
                         dstHashes = result.hashes
                         dstCapacity = result.capacity
                     }
-                    (dstValues + written).initializeCopy(of: key)
+                    if !other.holdsNonPlain {
+                        (dstValues + written).words.pointee = key.words.pointee
+                    } else {
+                        (dstValues + written).initializeCopy(of: key)
+                        if !key.isPlain {
+                            nonPlain = true
+                            if key.isObject { objects = true }
+                        }
+                    }
                     dstHashes[written] = hash
                     if result.bucketMask != 0 { result.link(written, hash) }
-                    if other.holdsNonPlain, !key.isPlain {
-                        nonPlain = true
-                        if key.isObject { objects = true }
-                    }
                     written &+= 1
                 }
             }
@@ -1033,12 +1153,16 @@ final class JSCollection {
                 var largeSlot = 0
                 while largeSlot < largeCount {
                     if largeHashes[largeSlot] == hash, JSValueKey.areSame(largeValues + largeSlot, key) {
-                        (dstValues + written).initializeCopy(of: key)
-                        dstHashes[written] = hash
-                        if smaller.holdsNonPlain, !key.isPlain {
-                            nonPlain = true
-                            if key.isObject { objects = true }
+                        if !smaller.holdsNonPlain {
+                            (dstValues + written).words.pointee = key.words.pointee
+                        } else {
+                            (dstValues + written).initializeCopy(of: key)
+                            if !key.isPlain {
+                                nonPlain = true
+                                if key.isObject { objects = true }
+                            }
                         }
+                        dstHashes[written] = hash
                         written &+= 1
                         break
                     }
@@ -1095,12 +1219,16 @@ final class JSCollection {
                     }
                 }
                 if !found {
-                    (dstValues + written).initializeCopy(of: key)
-                    dstHashes[written] = hash
-                    if holdsNonPlain, !key.isPlain {
-                        nonPlain = true
-                        if key.isObject { objects = true }
+                    if !holdsNonPlain {
+                        (dstValues + written).words.pointee = key.words.pointee
+                    } else {
+                        (dstValues + written).initializeCopy(of: key)
+                        if !key.isPlain {
+                            nonPlain = true
+                            if key.isObject { objects = true }
+                        }
                     }
+                    dstHashes[written] = hash
                     written &+= 1
                 }
             }

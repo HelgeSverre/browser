@@ -465,11 +465,13 @@ public final class Page {
                     ? clientGeometry?.containerSnapshots(for: node, pseudoElement: pseudoElement) ?? [] : []
             )
         }
-        if !hasQueries, let cached = computedStyles[id] {
+        if let cached = computedStyles[id] {
             return sampled(cached)
         }
         let connected = node.root(composed: false) === document
-        var usesContainers = hasQueries
+        // A pseudo-element's origin is resolved separately and may depend on
+        // containers. For ordinary elements track that dependency down the tree.
+        var usesContainers = hasQueries && pseudoElement != nil
         var inherited: ComputedStyle = [:]
         var hiddenRoot: Node?
         let viewportSize = clientGeometry?.viewport?.size ?? .zero
@@ -552,7 +554,7 @@ public final class Page {
                 parentStyle = inherited
                 // Reuse the base cascade of connected ancestors already read
                 // under these inputs. Apply animation samples after the base cascade.
-                if !hasQueries, let cached = computedStyles[.init(ancestor, pseudo: nil)] {
+                if let cached = computedStyles[.init(ancestor, pseudo: nil)] {
                     inherited = cached
                 } else {
                     let parentFontSize = inherited["font-size"]
@@ -560,14 +562,15 @@ public final class Page {
                         rootFontSize.flatMap {
                             if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
                         } ?? 16
+                    let matched = sheet.match(ancestor)
+                    if hasQueries && !usesContainers { usesContainers = matched.dependsOnContainers }
                     let containers =
-                        hasQueries
-                        ? (clientGeometry?.containerSnapshots(for: ancestor, pseudoElement: nil) ?? [])
-                        : []
+                        hasQueries && usesContainers
+                        ? clientGeometry?.containerSnapshots(for: ancestor) ?? [] : nil
                     inherited = sheet.style(
-                        for: ancestor,
+                        for: matched,
                         inheriting: inherited,
-                        containers: containers,
+                        containers: containers ?? [],
                         rootFontSize: rootPx
                     )
                     resolveInheritedLengths(
@@ -575,7 +578,7 @@ public final class Page {
                         pseudo: nil,
                         parentFontSize: parentFontSize,
                         rootFontSize: rootFontSize,
-                        containers: hasQueries ? containers : nil
+                        containers: containers
                     )
                     // A read on a child also establishes the before-change style
                     // for transitions of registered properties on its ancestors.

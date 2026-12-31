@@ -516,7 +516,16 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     }
 
     /// The memory that the characters need.
-    var byteCount: Int { isASCII ? length : length * 2 }
+    @inline(__always)
+    var byteCount: Int {
+        switch storage {
+        case .narrow(_, let lo, let hi): Self.longCount(lo, hi)
+        case .wide(_, let lo, let hi): Self.longCount(lo, hi) &* 2
+        case .packed(_, _, _, let len): Int(len.rawValue)
+        case .short(_, _, _, let len): Int(len.rawValue) &* 2
+        case .empty: 0
+        }
+    }
 
     @inline(__always)
     func codeUnit(at index: Int) -> UInt16? {
@@ -540,9 +549,13 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     }
 
     /// The code point that starts at an index.
+    @inline(__always)
     func codePoint(at index: Int) -> UInt32? {
-        guard index >= 0, index < length else { return nil }
-        return withView { $0.codePoint(at: index).value }
+        guard let unit = codeUnit(at: index) else { return nil }
+        guard unit & 0xFC00 == 0xD800, let next = codeUnit(at: index &+ 1), next & 0xFC00 == 0xDC00 else {
+            return UInt32(unit)
+        }
+        return 0x10000 + ((UInt32(unit) & 0x3FF) << 10 | UInt32(next) & 0x3FF)
     }
 
     @inline(__always)
@@ -658,6 +671,16 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     @inline(never)
     private static func joined(_ left: Self, _ right: Self) -> Self {
+        // A loop that adds short ASCII to a long ASCII text writes the bytes of the value in place.
+        if case .narrow(let text, let lo, let hi) = left.storage,
+            case .packed(let w0, let w1, let w2, let len) = right.storage
+        {
+            let start = Self.longCount(lo, hi)
+            let added = Int(len.rawValue)
+            let storage = text.extended(from: start, by: added)
+            storeBytes(w0, secondWord(w1, w2), added, to: storage.bytes + start)
+            return Self(storage: Self.makeNarrow(storage, start + added))
+        }
         if left.isEmpty { return right }
         if right.isEmpty { return left }
         let count = left.length + right.length
@@ -698,6 +721,34 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
     }
 
+    /// Writes the characters of an ASCII text.
+    @inline(__always)
+    private static func copyASCII(_ text: Self, to target: UnsafeMutablePointer<UInt8>) {
+        switch text.storage {
+        case .packed(let w0, let w1, let w2, let len):
+            storeBytes(w0, secondWord(w1, w2), Int(len.rawValue), to: target)
+        case .narrow(let storage, let lo, let hi):
+            target.update(from: storage.bytes, count: longCount(lo, hi))
+        case .short, .wide, .empty: break
+        }
+    }
+
+    /// Writes the first `count` of up to 16 bytes, the first one lowest, without a call.
+    @inline(__always)
+    private static func storeBytes(
+        _ word0: UInt64,
+        _ word1: UInt64,
+        _ count: Int,
+        to target: UnsafeMutablePointer<UInt8>
+    ) {
+        var index = 0
+        while index < count {
+            let word = index < 8 ? word0 : word1
+            target[index] = UInt8(truncatingIfNeeded: word &>> UInt64((index & 7) &* 8))
+            index &+= 1
+        }
+    }
+
     /// The text with two others behind it, and with room for more if it is not short.
     func appending(_ first: Self, _ second: Self) -> Self {
         let added = first.length + second.length
@@ -712,11 +763,9 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
             storage = JSTextStorage.make(count: count, capacity: max(count, 64), grows: true)
             withView { $0.copy(to: storage.bytes) }
         }
-        var end = storage.bytes + length
-        for part in [first, second] {
-            part.withView { $0.copy(to: end) }
-            end += part.length
-        }
+        let end = storage.bytes + length
+        Self.copyASCII(first, to: end)
+        Self.copyASCII(second, to: end + first.length)
         return Self(storage: Self.makeNarrow(storage, count))
     }
 

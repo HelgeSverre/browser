@@ -13,8 +13,13 @@ extension JSNumber {
         if magnitude < 0x1p53 {
             let integer = Int64(magnitude)
             if Double(integer) == magnitude {
-                if value >= 0, let packed = PackedASCII.integer(Int(integer)) {
-                    return .unpackPackedASCII(packed)
+                if value >= 0 {
+                    if integer < 10_000 {
+                        return .unpackPackedASCII(smallDecimal(Int(integer)))
+                    }
+                    if let packed = PackedASCII.integer(Int(integer)) {
+                        return .unpackPackedASCII(packed)
+                    }
                 }
                 return JSString(asciiCapacity: 24) {
                     $0.append(UInt8(ascii: "-"))
@@ -49,6 +54,33 @@ extension JSNumber {
 
     /// `Number.prototype.toFixed` for a finite number below 10^21.
     static func fixed(_ value: Double, fraction: Int) -> JSString {
+        if let integer = scaled(abs(value), power: fraction), fraction <= 20 {
+            return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 44) { buffer in
+                var start = 44
+                var rest = integer
+                if fraction > 0 {
+                    for _ in 0..<fraction {
+                        start -= 1
+                        let q = rest / 10
+                        buffer[start] = UInt8(truncatingIfNeeded: 48 &+ (rest &- q &* 10))
+                        rest = q
+                    }
+                    start -= 1
+                    buffer[start] = UInt8(ascii: ".")
+                }
+                repeat {
+                    start -= 1
+                    let q = rest / 10
+                    buffer[start] = UInt8(truncatingIfNeeded: 48 &+ (rest &- q &* 10))
+                    rest = q
+                } while rest > 0
+                if value < 0 {
+                    start -= 1
+                    buffer[start] = UInt8(ascii: "-")
+                }
+                return JSString(ascii: UnsafeBufferPointer(rebasing: buffer[start...]))
+            }
+        }
         // The digits are those of an integer, so the last one stands at the last decimal place.
         func write(_ digits: UnsafeBufferPointer<UInt8>) -> JSString {
             JSString(asciiCapacity: digits.count + fraction + 3) { text in
@@ -110,8 +142,13 @@ extension JSNumber {
         if radix == 10 || !value.isFinite || value == 0 { return text(from: value) }
         if value > 0, value <= 0x1p53 {
             let integer = Int(value)
-            if Double(integer) == value, let packed = PackedASCII.integer(integer, radix: UInt64(radix)) {
-                return .unpackPackedASCII(packed)
+            if Double(integer) == value {
+                if radix == 16 {
+                    return .unpackPackedASCII(hexInteger(UInt64(bitPattern: Int64(integer))))
+                }
+                if let packed = PackedASCII.integer(integer, radix: UInt64(radix)) {
+                    return .unpackPackedASCII(packed)
+                }
             }
         }
         let magnitude = abs(value)
@@ -155,13 +192,106 @@ extension JSNumber {
 
     // MARK: Digits
 
+    @inline(__always)
+    private static func smallDecimal(_ value: Int) -> PackedASCII {
+        if value < 10 {
+            return PackedASCII(word0: UInt64(48 &+ value), word1: 0, length: 1, state: 1)
+        }
+        if value < 100 {
+            let tens = value / 10
+            let ones = value &- tens &* 10
+            return PackedASCII(
+                word0: UInt64(48 &+ tens) | (UInt64(48 &+ ones) &<< 8),
+                word1: 0,
+                length: 2,
+                state: 1
+            )
+        }
+        if value < 1000 {
+            let hundreds = value / 100
+            let rem = value &- hundreds &* 100
+            let tens = rem / 10
+            let ones = rem &- tens &* 10
+            return PackedASCII(
+                word0: UInt64(48 &+ hundreds) | (UInt64(48 &+ tens) &<< 8) | (UInt64(48 &+ ones) &<< 16),
+                word1: 0,
+                length: 3,
+                state: 1
+            )
+        }
+        let thousands = value / 1000
+        let rem1 = value &- thousands &* 1000
+        let hundreds = rem1 / 100
+        let rem2 = rem1 &- hundreds &* 100
+        let tens = rem2 / 10
+        let ones = rem2 &- tens &* 10
+        return PackedASCII(
+            word0: UInt64(48 &+ thousands) | (UInt64(48 &+ hundreds) &<< 8)
+                | (UInt64(48 &+ tens) &<< 16) | (UInt64(48 &+ ones) &<< 24),
+            word1: 0,
+            length: 4,
+            state: 1
+        )
+    }
+
+    @inline(__always)
+    private static func hexInteger(_ value: UInt64) -> PackedASCII {
+        var rest = value
+        var packed = PackedASCII(state: 1)
+        repeat {
+            let nibble = rest & 15
+            packed.prepend(UInt8(truncatingIfNeeded: nibble < 10 ? 48 &+ nibble : 87 &+ nibble))
+            rest &>>= 4
+        } while rest > 0
+        return packed
+    }
+
+    private static let powersOfTen:
+        (
+            UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64,
+            UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64
+        ) = (
+            1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000,
+            10_000_000_000, 100_000_000_000, 1_000_000_000_000, 10_000_000_000_000,
+            100_000_000_000_000, 1_000_000_000_000_000, 10_000_000_000_000_000,
+            100_000_000_000_000_000, 1_000_000_000_000_000_000, 10_000_000_000_000_000_000
+        )
+
+    private static let powersOfFive:
+        (
+            UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64,
+            UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64,
+            UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64
+        ) = (
+            1, 5, 25, 125, 625, 3_125, 15_625, 78_125, 390_625, 1_953_125,
+            9_765_625, 48_828_125, 244_140_625, 1_220_703_125, 6_103_515_625, 30_517_578_125,
+            152_587_890_625, 762_939_453_125, 3_814_697_265_625, 19_073_486_328_125,
+            95_367_431_640_625, 476_837_158_203_125, 2_384_185_791_015_625, 11_920_928_955_078_125,
+            59_604_644_775_390_625, 298_023_223_876_953_125, 1_490_116_119_384_765_625,
+            7_450_580_596_923_828_125
+        )
+
+    @inline(__always)
+    private static func powerOfTen(_ exponent: Int) -> UInt64 {
+        withUnsafePointer(to: powersOfTen) {
+            UnsafeRawPointer($0).assumingMemoryBound(to: UInt64.self)[exponent]
+        }
+    }
+
+    @inline(__always)
+    private static func powerOfFive(_ exponent: Int) -> UInt64 {
+        withUnsafePointer(to: powersOfFive) {
+            UnsafeRawPointer($0).assumingMemoryBound(to: UInt64.self)[exponent]
+        }
+    }
+
     /// `value`, which is zero or positive, times ten to the `power`, rounded to an integer with a tie up.
     /// Nil when the integer or a step on the way to it does not fit.
     private static func scaled(_ value: Double, power: Int) -> UInt64? {
         if power < 0 {
             guard power >= -19, value < 0x1p64 else { return nil }
             // Half of the divisor is an integer, so a fraction of the value never decides.
-            let divisor = integerPower(10, -power)
+            let divisor = powerOfTen(-power)
             let (quotient, remainder) = UInt64(value).quotientAndRemainder(dividingBy: divisor)
             return remainder >= divisor / 2 ? quotient + 1 : quotient
         }
@@ -171,7 +301,7 @@ extension JSNumber {
         let biased = value.exponentBitPattern
         let significand = biased == 0 ? fraction : fraction | 1 << Double.significandBitCount
         let exponent = Int(max(biased, 1)) - 1075 + power
-        let product = UInt128(significand) * UInt128(integerPower(5, power))
+        let product = UInt128(significand) * UInt128(powerOfFive(power))
         if exponent >= 0 {
             guard product.leadingZeroBitCount - 64 >= exponent else { return nil }
             return UInt64(truncatingIfNeeded: product &<< UInt128(exponent))
@@ -179,12 +309,6 @@ extension JSNumber {
         // The product is below 2^116, which is less than half of 2^128.
         guard exponent > -128 else { return 0 }
         return UInt64(exactly: (product + (1 &<< UInt128(-exponent - 1))) &>> UInt128(-exponent))
-    }
-
-    private static func integerPower(_ base: UInt64, _ exponent: Int) -> UInt64 {
-        var result: UInt64 = 1
-        for _ in 0..<exponent { result &*= base }
-        return result
     }
 
     fileprivate static func withDecimalDigits<Result>(
@@ -214,7 +338,7 @@ extension JSNumber {
         if value > 0, count <= 18 {
             // The binary exponent times log10(2), in fixed point. It is the decimal exponent or one less.
             var exponent = (Int(value.exponent) * 78913) >> 18
-            let limit = integerPower(10, count)
+            let limit = powerOfTen(count)
             while let integer = scaled(value, power: count - 1 - exponent) {
                 if integer < limit { return withDecimalDigits(integer) { body($0, exponent) } }
                 // The guess was one less, or the number rounds up to the next power of ten.
@@ -243,7 +367,7 @@ extension JSNumber {
             let places = 1075 - Int(biased) - zeros
             if 0...21 ~= places {
                 let (integer, overflow) = (significand >> UInt64(zeros))
-                    .multipliedReportingOverflow(by: integerPower(5, places))
+                    .multipliedReportingOverflow(by: powerOfFive(places))
                 if !overflow, integer < 1_000_000_000_000_000 {
                     return withDecimalDigits(integer) { body($0, $0.count - 1 - places) }
                 }
@@ -337,6 +461,117 @@ extension JSNumber {
             }
         }
         return (digits, exponent)
+    }
+}
+
+/// The direct bodies of the number built-ins, for a receiver and arguments that need no conversion which
+/// can run a script. A call that would throw takes the general body.
+extension JSDirect {
+    /// The argument at `index` if it is a number, `fallback` if it is missing or undefined, and nil else.
+    @inline(__always)
+    static func number(
+        _ arguments: UnsafeRawPointer,
+        _ index: Int,
+        of count: Int,
+        fallback: Double
+    ) -> Double? {
+        guard index < count else { return fallback }
+        let argument = arguments.assumingMemoryBound(to: JSValue.self) + index
+        if argument.isNumber { return argument.number }
+        if case .undefined = argument.pointee { return fallback }
+        return nil
+    }
+
+    /// The receiver if it is a number.
+    @inline(__always)
+    static func numberReceiver(_ arguments: UnsafeRawPointer) -> Double? {
+        let receiver = arguments.assumingMemoryBound(to: JSValue.self) - 1
+        return receiver.isNumber ? receiver.number : nil
+    }
+
+    /// The first argument as text if it is a string or a number, whose text no script can change.
+    @inline(__always)
+    static func numericText(_ arguments: UnsafeRawPointer, of count: Int) -> JSString? {
+        guard count > 0 else { return nil }
+        let argument = arguments.assumingMemoryBound(to: JSValue.self)
+        if argument.isNumber { return JSNumber.text(from: argument.number) }
+        return string(argument)
+    }
+
+    /// `parseInt`.
+    static let parseInt: JSDirectBody = { arguments, count, result, _ in
+        guard count > 0, let radix = number(arguments, 1, of: count, fallback: 0) else { return false }
+        let argument = arguments.assumingMemoryBound(to: JSValue.self)
+        let radix32 = JSNumber.toInt32(radix)
+        if let packed = argument.words.pointee.inlinePackedASCII {
+            var words = (packed.word0.littleEndian, packed.word1.littleEndian)
+            let parsed = withUnsafeBytes(of: &words) { raw in
+                let bytes = UnsafeBufferPointer(
+                    start: raw.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt8.self),
+                    count: Int(packed.length)
+                )
+                return JSNumber.parseIntBytes(bytes, radix: radix32)
+            }
+            return store(.number(parsed), in: result)
+        }
+        guard let text = numericText(arguments, of: count) else { return false }
+        return store(.number(JSInterpreter.parseInt(text, radix: radix32)), in: result)
+    }
+
+    /// `parseFloat`.
+    static let parseFloat: JSDirectBody = { arguments, count, result, _ in
+        guard count > 0 else { return false }
+        let argument = arguments.assumingMemoryBound(to: JSValue.self)
+        if let packed = argument.words.pointee.inlinePackedASCII {
+            var words = (packed.word0.littleEndian, packed.word1.littleEndian)
+            let parsed = withUnsafeBytes(of: &words) { raw in
+                let bytes = UnsafeBufferPointer(
+                    start: raw.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt8.self),
+                    count: Int(packed.length)
+                )
+                return JSNumber.decimalPrefix(JSNumber.trim(bytes), requireWhole: false) ?? .nan
+            }
+            return store(.number(parsed), in: result)
+        }
+        guard let text = numericText(arguments, of: count) else { return false }
+        return store(.number(JSInterpreter.parseFloat(text)), in: result)
+    }
+
+    /// `Number.prototype.toString`.
+    static let numberToString: JSDirectBody = { arguments, count, result, _ in
+        guard let value = numberReceiver(arguments),
+            let requested = number(arguments, 0, of: count, fallback: 10)
+        else { return false }
+        let radix = JSNumber.toIntegerOrInfinity(requested)
+        guard radix >= 2, radix <= 36 else { return false }
+        return store(.string(JSNumber.text(from: value, radix: Int(radix))), in: result)
+    }
+
+    /// `Number.prototype.toFixed`.
+    static let toFixed: JSDirectBody = { arguments, count, result, _ in
+        guard let value = numberReceiver(arguments),
+            let requested = number(arguments, 0, of: count, fallback: 0)
+        else { return false }
+        let digits = JSNumber.toIntegerOrInfinity(requested)
+        guard digits >= 0, digits <= 100 else { return false }
+        guard value.isFinite, abs(value) < 1e21 else {
+            return store(.string(JSNumber.text(from: value)), in: result)
+        }
+        return store(.string(JSNumber.fixed(value, fraction: Int(digits))), in: result)
+    }
+
+    /// `Number.prototype.toPrecision`.
+    static let toPrecision: JSDirectBody = { arguments, count, result, _ in
+        guard let value = numberReceiver(arguments) else { return false }
+        // A missing or undefined precision gives the text of `toString`, and NaN stands for it here.
+        guard let requested = number(arguments, 0, of: count, fallback: .nan) else { return false }
+        if requested.isNaN, count == 0 || !arguments.assumingMemoryBound(to: JSValue.self).isNumber {
+            return store(.string(JSNumber.text(from: value)), in: result)
+        }
+        let precision = JSNumber.toIntegerOrInfinity(requested)
+        guard value.isFinite else { return store(.string(JSNumber.text(from: value)), in: result) }
+        guard precision >= 1, precision <= 100 else { return false }
+        return store(.string(JSNumber.precision(value, digits: Int(precision))), in: result)
     }
 }
 

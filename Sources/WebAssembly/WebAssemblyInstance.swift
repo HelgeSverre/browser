@@ -3,6 +3,7 @@ public final class WebAssemblyInstance {
     public let module: WebAssemblyValidatedModule
     let storage = WebAssemblyStorage()
     let limits: WebAssemblyExecutionLimits
+    let scalarLoops: ScalarLoopCache?
     private let execution: WebAssemblyExecutionContext
     private var tags: [WebAssemblyTag] = []
     private var importedFunctions: [WebAssemblyFunction] = []
@@ -36,6 +37,7 @@ public final class WebAssemblyInstance {
         self.module = module
         self.execution = execution
         limits = execution.limits
+        scalarLoops = limits.fuel == nil ? execution.makeCodeAllocator().map(ScalarLoopCache.init) : nil
         storage.owner = self
         guard limits.maximumCallDepth >= 0, limits.maximumStackValues >= 0,
             limits.maximumMemoryPages >= 0, limits.maximumTableElements >= 0, (limits.fuel ?? 0) >= 0

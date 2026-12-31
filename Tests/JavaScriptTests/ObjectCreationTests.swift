@@ -266,6 +266,29 @@ struct ObjectCreationTests {
         #expect(result.description == "1,3,4,0,1,6,8,9,2,6,41,43,44,2,41,2,4,5,2,2")
     }
 
+    @Test("a field initializer can construct an instance of its own class between constant fields")
+    func recursiveFields() throws {
+        let result = try JSContext().evaluate(
+            """
+            let depth = 0;
+            class Node {
+                a = 1; b = 'b';
+                child = depth++ < 2 ? new Node() : null;
+                c = 3; #d = 4;
+                d() { return this.#d; }
+            }
+            const out = [];
+            for (let i = 0; i < 2; i++) {
+                depth = 0;
+                const node = new Node();
+                out.push(Object.keys(node).join(''), node.child.child.c, node.child.child.child, node.child.d());
+            }
+            out.join();
+            """
+        )
+        #expect(result.description == "abchildc,3,,4,abchildc,3,,4")
+    }
+
     @Test(
         "a small object does not keep the room that a larger one of its constructor used",
         arguments: [
@@ -1206,5 +1229,73 @@ struct ObjectCreationTests {
         #expect(mapRecord == nil)
         #expect(setRecord == nil)
         #expect(promiseRecord == nil)
+    }
+
+    @Test("sort, Object.assign, Proxy invariants, and groupBy preserve semantics on fast paths")
+    func fastPathObjectAssignSortProxyAndGroupBy() throws {
+        let result = try JSContext().evaluate(
+            """
+            // 1. Stable sort > 16 elements (comparator + default string sort + undefined)
+            const pairs = [];
+            for (let i = 0; i < 40; i++) pairs.push({ k: (i * 7) % 10, id: i });
+            pairs.sort((a, b) => a.k - b.k);
+            let stable = true;
+            for (let i = 1; i < pairs.length; i++) {
+                if (pairs[i].k < pairs[i - 1].k || (pairs[i].k === pairs[i - 1].k && pairs[i].id < pairs[i - 1].id)) {
+                    stable = false;
+                }
+            }
+            const mixed = [10, undefined, 2, "b", "\u{00e9}", 1, undefined].sort();
+            const textOk = mixed.slice(0, 5).join(",") === "1,10,2,b,\u{00e9}" && mixed[5] === undefined && mixed[6] === undefined;
+
+            // 2. Object.assign: same-shape, all-existing, mixed, and non-writable rejection
+            const a1 = { x: 1, y: { v: 2 }, z: "hi" };
+            const a2 = { x: 3, y: 4, z: { w: 5 } };
+            Object.assign(a1, a2);
+            const sameShapeOk = a1.x === 3 && a1.y === 4 && a1.z.w === 5;
+            const a3 = { x: 10, y: 20, extra: 30 };
+            Object.assign(a3, { x: 11, y: 22 });
+            Object.assign(a3, { y: 23, added: 40 });
+            const assignMixOk = a3.x === 11 && a3.y === 23 && a3.extra === 30 && a3.added === 40;
+            const frozenTarget = Object.defineProperty({}, "k", { value: 1, writable: false, configurable: false });
+            let assignRejected = false;
+            try { Object.assign(frozenTarget, { k: 2 }); } catch (e) { assignRejected = e instanceof TypeError; }
+
+            // 3. Proxy get/set/has/ownKeys fast paths and invariant enforcement
+            const plain = { a: 1, b: 2 };
+            const pPlain = new Proxy(plain, {
+                get(t, k, r) { return Reflect.get(t, k, r); },
+                set(t, k, v) { t[k] = v + 1; return true; },
+                has(t, k) { return k === "extra" || k in t; },
+                ownKeys(t) { return Reflect.ownKeys(t); },
+            });
+            pPlain.a = 9;
+            const proxyPlainOk = pPlain.a === 10 && ("extra" in pPlain) && !("nope" in pPlain) && Object.keys(pPlain).join(",") === "a,b";
+            const fixed = Object.defineProperty({}, "c", { value: 7, writable: false, configurable: false });
+            const pFixed = new Proxy(fixed, {
+                get() { return 8; },
+                set() { return true; },
+                has() { return false; },
+                ownKeys() { return []; },
+            });
+            let invGet = false, invSet = false, invHas = false, invKeys = false;
+            try { void pFixed.c; } catch (e) { invGet = e instanceof TypeError; }
+            try { pFixed.c = 9; } catch (e) { invSet = e instanceof TypeError; }
+            try { void ("c" in pFixed); } catch (e) { invHas = e instanceof TypeError; }
+            try { Reflect.ownKeys(pFixed); } catch (e) { invKeys = e instanceof TypeError; }
+
+            // 4. Object.groupBy / Map.groupBy with primitives, objects, and mutation
+            const objG = Object.groupBy([1, 2, 3, 4], x => x & 1 ? "odd" : "even");
+            const mapG = Map.groupBy([1, 2, 3, 4], x => x % 2);
+            const objs = [{ n: 1 }, { n: 2 }, { n: 3 }];
+            const objG2 = Object.groupBy(objs, (o, i) => { if (i === 0) objs.push({ n: 4 }); return o.n > 1 ? "hi" : "lo"; });
+            const groupOk = objG.odd.join(",") === "1,3" && objG.even.join(",") === "2,4"
+                && mapG.get(1).join(",") === "1,3" && mapG.get(0).join(",") === "2,4"
+                && objG2.lo.length === 1 && objG2.hi.length === 3;
+
+            [stable, textOk, sameShapeOk, assignMixOk, assignRejected, proxyPlainOk, invGet, invSet, invHas, invKeys, groupOk].join(",");
+            """
+        )
+        #expect(result.description == "true,true,true,true,true,true,true,true,true,true,true")
     }
 }
