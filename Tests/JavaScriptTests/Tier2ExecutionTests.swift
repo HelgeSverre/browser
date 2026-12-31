@@ -23,6 +23,18 @@ struct Tier2ExecutionTests {
         }
     }
 
+    private func expectNumber(
+        _ value: JSValue,
+        _ expected: Double,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        if case .number(let n) = value {
+            #expect(n == expected, sourceLocation: sourceLocation)
+        } else {
+            Issue.record("expected number \(expected), got \(value)", sourceLocation: sourceLocation)
+        }
+    }
+
     // MARK: - 1. RegAlloc Parallel-Copy Cycle-Breaking
 
     #if arch(arm64) && os(macOS)
@@ -1874,6 +1886,192 @@ struct Tier2ExecutionTests {
         expectString(result, expected.text)
         #if arch(arm64) && os(macOS)
             #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+        #endif
+    }
+
+    @Test func remI32NegZeroElisionPreservesSemantics() throws {
+        let context = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { context.invalidate() }
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+
+        // 1. Remainder whose -0.0 result is unobservable (feeds mulI32(3) then subI32(odd))
+        //    stays compiled in Tier-2 without deopting when dividend hits -1009.
+        let insensitiveScript = """
+            function runInsensitive() {
+                let a = 1, b = 2;
+                for (let i = 0; i < 2000; i++) {
+                    a += i;
+                    a %= 1009;
+                    a *= 3;
+                    b <<= 1;
+                    b &= 1023;
+                    b |= 1;
+                    a -= b;
+                    b ^= a & 15;
+                }
+                return a + b * 7;
+            }
+            let total1 = 0;
+            for (let r = 0; r < 60; r++) total1 += runInsensitive();
+            total1;
+            """
+        let got1 = try context.evaluate(insensitiveScript)
+        let exp1 = try refCtx.evaluate(insensitiveScript)
+        guard case .number(let n1) = exp1 else {
+            Issue.record("expected number")
+            return
+        }
+        expectNumber(got1, n1)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions == 0)
+        #endif
+
+        // 2. Remainder whose -0.0 result flows into a possibly-zero subtraction and double
+        //    negation at 0 fall back to inline float64 ops on recompile with exact semantics.
+        let recompileScript = """
+            function run() {
+                let a = 1, b = 2;
+                for (let i = 0; i < 2000; i++) {
+                    a += i;
+                    a %= 1009;
+                    a *= 3;
+                    a -= b;
+                    b <<= 1;
+                    b &= 1023;
+                    b |= 1;
+                    b ^= a & 15;
+                    a = +a;
+                    b = -(-b);
+                }
+                return a + b * 7;
+            }
+            let total2 = 0;
+            for (let r = 0; r < 80; r++) total2 += run();
+            total2;
+            """
+        let gotRec = try context.evaluate(recompileScript)
+        let expRec = try refCtx.evaluate(recompileScript)
+        guard case .number(let nRec) = expRec else {
+            Issue.record("expected number")
+            return
+        }
+        expectNumber(gotRec, nRec)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions <= 1)
+        #endif
+
+        // 3. Remainder whose -0.0 result IS observable must still preserve -0.0.
+        let observableScript = """
+            function negZeroRem(x) { return x % 4; }
+            let hits = 0;
+            for (let i = 0; i < 120; i++) {
+                const v = negZeroRem(i === 100 ? -8 : i);
+                if (Object.is(v, -0)) hits++;
+            }
+            hits;
+            """
+        expectNumber(try context.evaluate(observableScript), 1)
+        expectNumber(try refCtx.evaluate(observableScript), 1)
+    }
+
+    @Test func inlineConstStringStrictEqAndFusedBranch() throws {
+        let context = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { context.invalidate() }
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+
+        let script = """
+            function classify(items) {
+                let score = 0;
+                for (let i = 0; i < items.length; i++) {
+                    const v = items[i];
+                    if (v === "") score += 1;
+                    else if (v === "alpha") score += 2;
+                    else if (v === "beta-value") score += 3;
+                    else if (v === "1234567890123") score += 5;
+                    else if (v === "caf\\u00e9") score += 7;
+                    else if (v !== "other") score += 11;
+                    switch (v) {
+                    case "alpha": score += 13; break;
+                    case "beta-value": score += 17; break;
+                    case "": score += 19; break;
+                    case "longer-than-inline-string-value": score += 23; break;
+                    default: score += 29;
+                    }
+                }
+                return score;
+            }
+            const inputs = [
+                "", "alpha", "beta-value", "1234567890123", "caf\\u00e9",
+                "other", "longer-than-inline-string-value", "longer-" + "than-inline-string-value",
+                "alp" + "ha", 0, 1, null, undefined, false, true, { a: 1 },
+            ];
+            let out = 0;
+            for (let r = 0; r < 250; r++) out += classify(inputs);
+            out;
+            """
+        let got = try context.evaluate(script)
+        let exp = try refCtx.evaluate(script)
+        guard case .number(let expected) = exp else {
+            Issue.record("expected number")
+            return
+        }
+        expectNumber(got, expected)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions == 0)
+        #endif
+    }
+
+    @Test func stringScanningKnownStringStaysInTier2() throws {
+        let context = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { context.invalidate() }
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+
+        let script = """
+            function scanTokens(text) {
+                let sum = 0;
+                let i = 0;
+                while (i < text.length) {
+                    const ch = text[i];
+                    if (ch === " ") { i++; continue; }
+                    if (ch >= "0" && ch <= "9") {
+                        let j = i;
+                        while (text[j] >= "0" && text[j] <= "9") j++;
+                        sum += +text.slice(i, j);
+                        i = j;
+                        continue;
+                    }
+                    if (ch >= "a" && ch <= "z") {
+                        let j = i;
+                        while (text[j] >= "a" && text[j] <= "z") j++;
+                        sum += text.slice(i, j).length;
+                        i = j;
+                        continue;
+                    }
+                    sum += 1;
+                    i++;
+                }
+                return sum;
+            }
+            const sample = "let x = 12; let y = x + 34; while (x < 50) { x = x + 1; y = y + x; } ";
+            let total = 0;
+            for (let r = 0; r < 120; r++) total += scanTokens(sample);
+            total;
+            """
+        let got = try context.evaluate(script)
+        let exp = try refCtx.evaluate(script)
+        guard case .number(let expected) = exp else {
+            Issue.record("expected number")
+            return
+        }
+        expectNumber(got, expected)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions == 0)
         #endif
     }
 }
