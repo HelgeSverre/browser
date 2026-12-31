@@ -200,7 +200,7 @@ extension ViewportTests {
         box.performPress()
         #expect(tab.permissions.surfaceSharesAudio(id))
         #expect(prompt.isRemembering)
-        #expect(prompt.model.facts.last?.value == "Shared")
+        #expect(prompt.model.facts.last?.value == "Goes along with what you pick")
 
         // Sound that goes along shows in the chip and the panel while sharing.
         tab.permissions.surfaceSettled(id)

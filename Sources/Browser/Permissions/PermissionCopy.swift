@@ -195,6 +195,10 @@ enum PermissionCopy {
                     detail: "The site hears what this Mac plays, your call included, until you stop sharing."
                 )
                 model.isRemembering = audio
+                // Nothing is shared yet, so the row says what the next pick brings.
+                if audio, let last = model.facts.indices.last {
+                    model.facts[last].value = "Goes along with what you pick"
+                }
             }
         case .withheld:
             model = PermissionPromptModel(
