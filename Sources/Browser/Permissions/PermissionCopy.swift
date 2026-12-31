@@ -158,9 +158,10 @@ enum PermissionCopy {
         return model
     }
 
-    /// The request to share a window or screen. It has nothing to allow: the user consents by
-    /// picking in the macOS picker, so this names the site, states which sound goes along and offers
-    /// to cancel. When macOS refuses the browser, it offers the way to System Settings and another try.
+    /// The request to share a window or screen. It has nothing to answer: the user consents by
+    /// picking in the macOS picker and cancels by closing it, which the browser cannot do for them.
+    /// So this names the site and states which sound goes along. When macOS refuses the browser, it
+    /// offers the way to System Settings and another try.
     static func sharing(
         _ stage: TabPermissions.Request.SurfaceStage,
         site: String,
@@ -171,11 +172,11 @@ enum PermissionCopy {
         case .choosing:
             model = PermissionPromptModel(icon: .screen, tone: .ask, title: "Choose what \(site) can see")
             model.details = [
-                "Pick a window or screen in the macOS picker. The site sees only that, until you stop sharing."
+                "Pick a window or screen in the macOS picker, or close the picker to cancel. "
+                    + "The site sees only what you pick, until you stop sharing."
             ]
             model.factsTitle = soundTitle
             model.facts = facts(for: sound)
-            model.actions = [.init(title: "Cancel", kind: .secondary, identifier: "not-now")]
         case .withheld:
             model = PermissionPromptModel(
                 icon: .screenOff,

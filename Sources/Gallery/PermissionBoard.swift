@@ -219,14 +219,14 @@ extension Board {
             ]
         }
 
-        // The macOS picker is open. The prompt names the site and has nothing to allow.
+        // The macOS picker is open. The prompt names the site and has nothing to answer.
         var choose = Model(icon: .screen, tone: .ask, title: "Choose what example.org can see")
         choose.details = [
-            "Pick a window or screen in the macOS picker. The site sees only that, until you stop sharing."
+            "Pick a window or screen in the macOS picker, or close the picker to cancel. "
+                + "The site sees only what you pick, until you stop sharing."
         ]
         choose.factsTitle = "Sound"
         choose.facts = sound(microphone: nil)
-        choose.actions = [Model.Action(title: "Cancel", kind: .secondary, identifier: "cancel")]
 
         var denied = Model(icon: .screenOff, tone: .quiet, title: "Browser can’t share your screen")
         denied.details = [

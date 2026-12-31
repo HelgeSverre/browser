@@ -92,7 +92,7 @@ extension ViewportTests {
         #expect(first.permissions.state(of: .camera, origin: origin) == .denied)
     }
 
-    @Test func aRequestToShareNamesTheSiteOffersNothingToAllowAndCanBeCancelledOrTriedAgain() async throws {
+    @Test func aRequestToShareNamesTheSiteHasNothingToAnswerAndARefusalByMacOSCanBeTriedAgain() async throws {
         let browser = makeBrowser()
         let (window, tab) = try openWindow(browser)
         defer { tab.close() }
@@ -113,7 +113,7 @@ extension ViewportTests {
         window.address.chips[0].performPress()
         var prompt = try #require(window.permissionPanel.prompt)
         #expect(prompt.model.title == "Choose what example.test can see")
-        #expect(prompt.model.actions.map(\.title) == ["Cancel"])
+        #expect(prompt.model.actions.isEmpty, "The picker is where the user consents and cancels.")
         #expect(prompt.model.middleActions.isEmpty)
         #expect(prompt.model.remember == nil)
         #expect(prompt.model.facts.map(\.label) == ["Microphone", "Speaker", "Computer audio"])
@@ -130,14 +130,17 @@ extension ViewportTests {
         #expect(actions.withLock { $0 } == [.retry])
         #expect(tab.permissions.pending.count == 1, "Trying again keeps the request.")
 
+        // The picker opens again, macOS refuses again, and this time the user gives up.
         pickerOpens()
         #expect(window.address.chips.map(\.title) == ["Choosing what to share"])
+        tab.permissions.surfaceWithheld(id)
         window.address.chips[0].performPress()
         prompt = try #require(window.permissionPanel.prompt)
+        #expect(prompt.model.actions.map(\.title) == ["Not Now", "Try Again"])
         try promptButton("not-now", in: window).performPress()
         #expect(actions.withLock { $0 } == [.retry, .cancel])
         #expect(tab.permissions.pending.isEmpty)
-        #expect(window.address.chips.isEmpty, "Cancelling leaves no sign of sharing.")
+        #expect(window.address.chips.isEmpty, "Giving up leaves no sign of sharing.")
         #expect(window.permissionPanel.subject == nil)
     }
 

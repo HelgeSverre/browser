@@ -161,7 +161,7 @@
             #expect(capture.shared.isEmpty)
         }
 
-        @Test func cancellingInTheWindowClosesThePickerAndLeavesNothingShared() async throws {
+        @Test func aRequestTheTabDropsReleasesThePickerAndLeavesNothingShared() async throws {
             let capture = capture()
             await ask(capture)
             permissions.dismiss(try #require(permissions.pending.first))

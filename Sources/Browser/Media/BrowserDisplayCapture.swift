@@ -19,9 +19,7 @@ protocol SharedSurfaceSource: ScriptMediaCaptureSource {
 }
 
 /// Coordinates a fresh system picker request. ScreenCaptureKit owns one picker
-/// for the process. The broker therefore rejects a competing request and keeps
-/// a cancelled picker in a draining state until ScreenCaptureKit acknowledges
-/// it, so an old result cannot be delivered to a later document.
+/// for the process, so the broker rejects a competing request.
 ///
 /// The picker is the only place the user consents. The tab's permission service shows the request
 /// while it waits, so the window can name the site and offer to cancel. When macOS refuses the
@@ -228,28 +226,32 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
     }
 
     private var request: Request?
-    private var drainingCancelledPicker = false
     private var observing = false
 
     @MainActor
     func begin(id: UUID, completion: @escaping BrowserDisplayCapture.Completion) -> Bool {
-        guard request == nil, !drainingCancelledPicker else { return false }
+        guard request == nil else { return false }
         request = Request(id: id, completion: completion)
         let picker = SCContentSharingPicker.shared
-        picker.add(self)
-        observing = true
+        if !observing {
+            picker.add(self)
+            observing = true
+        }
         picker.isActive = true
         picker.present()
         return true
     }
 
+    /// Gives up the request. macOS has no call that closes its picker, and a picker made inactive
+    /// reports nothing more, so the broker waits for no answer: a picker left open stays until the
+    /// user closes it, and a choice made there with no request waiting shares nothing. When a page
+    /// asks before that, the choice answers the page that asked last, which the window names.
     @MainActor
     func cancel(id: UUID) {
         guard let request, request.id == id else { return }
         self.request = nil
-        drainingCancelledPicker = true
         request.completion(.failure(ScriptDisplayCaptureError.cancelled))
-        SCContentSharingPicker.shared.isActive = false
+        finishPickerCycle()
     }
 
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
@@ -316,7 +318,6 @@ final class BrowserDisplayPickerBroker: NSObject, SCContentSharingPickerObserver
             picker.remove(self)
             observing = false
         }
-        drainingCancelledPicker = false
     }
 }
 

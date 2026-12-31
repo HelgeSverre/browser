@@ -122,9 +122,9 @@ final class PermissionPanel {
         preview?.stop()
         preview = nil
         if let request, reason == .escape || reason == .outsidePress {
-            // While the macOS picker is open, a press elsewhere may be the user reaching for the
-            // window to share, so only Escape cancels.
-            if case .surface(.choosing) = request.kind, reason != .escape { return onClose() }
+            // While the macOS picker is open the request is cancelled there. Closing this prompt
+            // leaves it waiting: a press elsewhere may be the user reaching for the window to share.
+            if case .surface(.choosing) = request.kind { return onClose() }
             tab?.permissions.dismiss(request)
         }
         onClose()
