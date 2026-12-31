@@ -231,19 +231,18 @@ package struct VideoControlsGeometry: Sendable, Equatable {
         }
         if kept.contains(.fullscreen) { fullscreenButton = takeTrailing(Self.buttonSide) }
         if kept.contains(.captions) { captionsButton = takeTrailing(Self.buttonSide) }
-        // The slider opens between Mute and the buttons after it, and only where the scrubber
-        // keeps its minimum length.
+        if kept.contains(.mute) { muteButton = takeTrailing(Self.buttonSide) }
+        // The slider opens on the leading side of Mute, so the button stays under the pointer
+        // that opened it, and only where the scrubber keeps its minimum length.
         let sliderSpan = Self.volumeWidth + 12 + Self.gap
-        let fixedAfter =
-            Self.buttonSide + Self.gap + (kept.contains(.duration) ? durationWidth + Self.gap : 0)
+        let durationSpan = kept.contains(.duration) ? durationWidth + Self.gap : 0
         let scrubberFloor = kept.contains(.scrubber) ? Self.minimumTrack + Self.trackMargin * 2 : 0
-        if state.volumeOpen, kept.contains(.mute),
-            trailing - leading - fixedAfter - sliderSpan >= scrubberFloor
+        if state.volumeOpen, muteButton != nil,
+            trailing - leading - durationSpan - sliderSpan >= scrubberFloor
         {
             let slot = takeTrailing(Self.volumeWidth + 12)
-            volumeTrack = CGRect(x: slot.minX + 4, y: bar.midY - 2, width: Self.volumeWidth, height: 4)
+            volumeTrack = CGRect(x: slot.minX + 6, y: bar.midY - 2, width: Self.volumeWidth, height: 4)
         }
-        if kept.contains(.mute) { muteButton = takeTrailing(Self.buttonSide) }
         if kept.contains(.duration) {
             let slot = takeTrailing(durationWidth)
             durationLabel = CGRect(x: slot.minX, y: bar.minY, width: durationWidth, height: bar.height)

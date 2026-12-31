@@ -297,8 +297,11 @@ struct VideoControlsTests {
         let geometry = try #require(VideoControlsGeometry(content: content, state: state))
         let slider = try #require(geometry.volumeTrack)
         let mute = try #require(geometry.muteButton)
-        #expect(slider.minX >= mute.maxX)
-        #expect(slider.maxX <= (try #require(geometry.fullscreenButton)).minX)
+        // Mute stays where the pointer found it; the slider opens on its leading side.
+        #expect(
+            mute == (try #require(VideoControlsGeometry(content: content, state: self.state)?.muteButton))
+        )
+        #expect(slider.maxX <= mute.minX)
         let point = CGPoint(x: slider.minX + slider.width * 0.25, y: geometry.bar.midY)
         #expect(geometry.part(at: point) == .volume)
         #expect(geometry.action(at: point) == .setVolume(0.25))
