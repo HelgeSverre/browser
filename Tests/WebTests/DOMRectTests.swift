@@ -1692,6 +1692,66 @@ struct DOMRectTests {
         #expect(trace.count == 4)
     }
 
+    @Test(arguments: [false, true])
+    func stylingNewChildrenBeforeMeasurementReusesLayout(presented: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0 } section { height:130px } .hidden { display:none }
+                </style><section></section>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        let size = CGSize(width: 200, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let kept = presented ? page.makeLayout(viewport: size) : nil
+        defer { _ = kept?.contentHeight }
+        _ = kept?.paint(scroll: 0)
+        #expect(try context.evaluate("document.documentElement.scrollHeight").description == "130")
+        let before = trace.count
+        let hidden = try context.evaluate(
+            """
+            const root = document.documentElement;
+            const a = document.createElement('section'), b = document.createElement('section');
+            document.body.appendChild(a);
+            a.style.display = 'none';
+            document.body.appendChild(b);
+            b.classList.add('hidden');
+            root.scrollHeight;
+            """
+        )
+        #expect(hidden.description == "130")
+        #expect(trace.entries.dropFirst(before).isEmpty)
+        let visible = try context.evaluate(
+            """
+            const c = document.createElement('section');
+            document.body.appendChild(c);
+            c.style.height = '24px';
+            c.style.marginTop = '5px';
+            root.scrollHeight;
+            """
+        )
+        #expect(visible.description == "159")
+        #expect(trace.entries.dropFirst(before).map(\.kind) == [.flow])
+
+        // Reattaching an old child in its original position must not hide a
+        // style change made while it was outside the document.
+        let reattached = try context.evaluate(
+            """
+            c.remove();
+            c.style.height = '54px';
+            document.body.appendChild(c);
+            root.scrollHeight;
+            """
+        )
+        #expect(reattached.description == "189")
+    }
+
     @Test func childListHiddenAndVisibleMutationsReuseLayoutSafely() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -1803,6 +1863,30 @@ struct DOMRectTests {
     }
 
     @Test(arguments: [
+        (
+            ".marker + .item { height: 65px }",
+            "const n = document.createElement('div'); target.before(n); n.className='marker'; n.style.display='none';",
+            ".item",
+            "20,65"
+        ),
+        (
+            "",
+            "const n = document.createElement('div'); target.after(n); target.style.height='42px'; n.style.display='none';",
+            ".item",
+            "20,42"
+        ),
+        (
+            "",
+            "const p = target.parentNode; target.remove(); p.appendChild(target); target.style.height='33px';",
+            ".item",
+            "20,33"
+        ),
+        (
+            ".flag { height: 30px }",
+            "const n = document.createElement('div'); target.after(n); target.setAttribute('style','height:55px'); n.className='flag';",
+            ".item",
+            "20,55"
+        ),
         (
             "div.item:last-child { height: 50px }",
             "const n = document.createElement('div'); n.style.display='none'; document.getElementById('box').appendChild(n);",

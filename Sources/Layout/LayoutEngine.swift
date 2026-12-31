@@ -816,12 +816,14 @@ public final class LayoutEngine {
 
     package func updateForChildListChanges(
         parents: [Node],
+        styledChildren: Set<ObjectIdentifier>,
         isStylesheetAffecting: (Node) -> Bool
     ) -> GeometryStyleUpdate {
         guard !needsRebuildForPaint else { return .rebuild }
         let update = engine.updateChildListChanges(
             root,
             parents: parents,
+            styledChildren: styledChildren,
             isStylesheetAffecting: isStylesheetAffecting
         )
         switch update {

@@ -1292,6 +1292,7 @@ extension Engine {
     func updateChildListChanges(
         _ root: Box,
         parents: [Node],
+        styledChildren: Set<ObjectIdentifier>,
         isStylesheetAffecting: (Node) -> Bool
     ) -> LayoutEngine.GeometryStyleUpdate {
         guard !hasQueryContainers, !hasAutoContentVisibility, !hasRuby, !usesCounters,
@@ -1474,6 +1475,9 @@ extension Engine {
             guard insideCovered else { return .rebuild }
         }
 
+        // Only new boxes read their full style below. A surviving child may
+        // have been detached, edited, and put back without a net list change.
+        guard styledChildren.isSubset(of: allAddedIDs) else { return .rebuild }
         guard changedExistingOrderOrNodes else { return .unchanged }
 
         // Verify that no surviving element in the tree changed matched rules
