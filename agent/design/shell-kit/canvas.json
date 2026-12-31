@@ -543,6 +543,118 @@
       "w": 1280,
       "x": 4240,
       "y": 2600
+    },
+    "Media.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Paused",
+      "w": 1040,
+      "x": 0,
+      "y": 0
+    },
+    "MediaPlaying.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Playing · pointer on Pause",
+      "w": 1040,
+      "x": 1120,
+      "y": 0
+    },
+    "MediaScrub.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Scrubbing · time under the pointer",
+      "w": 1040,
+      "x": 2240,
+      "y": 0
+    },
+    "MediaVolume.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Volume slider open",
+      "w": 1040,
+      "x": 3360,
+      "y": 0
+    },
+    "MediaStart.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Before first play",
+      "w": 1040,
+      "x": 4480,
+      "y": 0
+    },
+    "MediaWaiting.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Waiting for data",
+      "w": 1040,
+      "x": 5600,
+      "y": 0
+    },
+    "MediaBright.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Muted · over a bright frame",
+      "w": 1040,
+      "x": 6720,
+      "y": 0
+    },
+    "MediaIdle.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Playing · controls hidden after 2.5 s",
+      "w": 1040,
+      "x": 7840,
+      "y": 0
+    },
+    "MediaMenu.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Video menu · dark",
+      "w": 1040,
+      "x": 0,
+      "y": 1300
+    },
+    "MediaMenuLight.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Video menu · light",
+      "w": 1040,
+      "x": 1120,
+      "y": 1300
+    },
+    "MediaMenuSpeed.dc.html": {
+      "h": 640,
+      "page": "media",
+      "title": "Video menu · playback speed",
+      "w": 1040,
+      "x": 2240,
+      "y": 1300
+    },
+    "MediaSizes.dc.html": {
+      "h": 1240,
+      "page": "media",
+      "title": "Narrow videos, other states, audio",
+      "w": 1360,
+      "x": 0,
+      "y": 2600
+    },
+    "MediaIcons.dc.html": {
+      "h": 690,
+      "page": "media",
+      "title": "Glyphs: today and proposed",
+      "w": 1360,
+      "x": 1440,
+      "y": 2600
+    },
+    "MediaRules.dc.html": {
+      "h": 1140,
+      "page": "media",
+      "title": "Metrics, keys, menu items and rules",
+      "w": 1360,
+      "x": 2880,
+      "y": 2600
     }
   },
   "createdOnFiles": {
@@ -568,7 +680,10 @@
     "t-perm-kit",
     "t-split",
     "t-split-drag",
-    "t-split-kit"
+    "t-split-kit",
+    "t-media",
+    "t-media-menu",
+    "t-media-kit"
   ],
   "notes": {
     "t-console": {
@@ -700,6 +815,33 @@
       "w": 240,
       "x": 0,
       "y": -300
+    },
+    "t-media": {
+      "kind": "title1",
+      "maxW": 8880,
+      "page": "media",
+      "text": "Video controls, painted over the element",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    },
+    "t-media-menu": {
+      "kind": "title1",
+      "maxW": 3280,
+      "page": "media",
+      "text": "Right click on a video",
+      "w": 240,
+      "x": 0,
+      "y": 1000
+    },
+    "t-media-kit": {
+      "kind": "title1",
+      "maxW": 4240,
+      "page": "media",
+      "text": "Sizes, glyphs and rules",
+      "w": 240,
+      "x": 0,
+      "y": 2300
     }
   },
   "order": [
@@ -761,6 +903,20 @@
     "SplitTabMenu.dc.html",
     "SplitNarrow.dc.html",
     "SplitTabs.dc.html",
+    "Media.dc.html",
+    "MediaPlaying.dc.html",
+    "MediaScrub.dc.html",
+    "MediaVolume.dc.html",
+    "MediaStart.dc.html",
+    "MediaWaiting.dc.html",
+    "MediaBright.dc.html",
+    "MediaIdle.dc.html",
+    "MediaMenu.dc.html",
+    "MediaMenuLight.dc.html",
+    "MediaMenuSpeed.dc.html",
+    "MediaSizes.dc.html",
+    "MediaIcons.dc.html",
+    "MediaRules.dc.html",
     "SplitRules.dc.html"
   ],
   "pages": [
@@ -779,6 +935,10 @@
     {
       "id": "split",
       "name": "Split tabs"
+    },
+    {
+      "id": "media",
+      "name": "Media controls"
     }
   ],
   "title": "Browser shell design kit"

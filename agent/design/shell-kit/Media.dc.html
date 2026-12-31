@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Video controls, paused</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: relative; width: {{rootW}}; height: {{rootH}}; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: {{pageBg}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 12px; line-height: 1.3">
+
+<div style="position: relative; flex: none; width: {{boxW}}; height: {{boxH}}; box-sizing: border-box; overflow: hidden; border-radius: {{boxR}}; background: {{c.bg}}; box-shadow: {{c.edge}}; color: {{c.fg}}">
+
+<sc-if value="{{video}}" hint-placeholder-val="{{true}}">
+<div aria-hidden="true" style="position: absolute; inset: 0; overflow: hidden; background: {{pic.sky}}">
+<span style="position: absolute; top: 16%; right: 15%; width: 13%; aspect-ratio: 1 / 1; border-radius: 50%; background: {{pic.sun}}"></span>
+<span style="position: absolute; left: -12%; bottom: -48%; width: 82%; height: 92%; border-radius: 50%; background: {{pic.far}}"></span>
+<span style="position: absolute; right: -22%; bottom: -58%; width: 92%; height: 96%; border-radius: 50%; background: {{pic.near}}"></span>
+</div>
+<sc-if value="{{shown}}" hint-placeholder-val="{{true}}">
+<div aria-hidden="true" style="position: absolute; left: 0; right: 0; bottom: 0; height: 96px; max-height: 100%; background: linear-gradient(to top, rgba(0, 0, 0, 0.66), rgba(0, 0, 0, 0.3) 46%, rgba(0, 0, 0, 0)); pointer-events: none"></div>
+</sc-if>
+</sc-if>
+
+<sc-if value="{{start}}" hint-placeholder-val="{{false}}">
+<button aria-label="Play" style="position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(18, 19, 22, 0.62); color: #FFFFFF; cursor: pointer">
+<svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.3v13.4a1 1 0 0 0 1.5.86l11-6.7a1 1 0 0 0 0-1.72l-11-6.7A1 1 0 0 0 7 5.3z" fill="currentColor"></path></svg>
+</button>
+</sc-if>
+
+<sc-if value="{{waiting}}" hint-placeholder-val="{{false}}">
+<svg width="48" height="48" viewBox="0 0 48 48" role="img" aria-label="Loading" style="position: absolute; left: 50%; top: 50%; margin: -24px 0 0 -24px"><circle cx="24" cy="24" r="19" fill="none" stroke="rgba(255, 255, 255, 0.28)" stroke-width="3"></circle><path d="M24 5a19 19 0 0 1 19 19" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"></path></svg>
+</sc-if>
+
+<sc-if value="{{captionsOn}}" hint-placeholder-val="{{false}}">
+<p style="position: absolute; left: 50%; bottom: 52px; margin: 0; transform: translateX(-50%); padding: 3px 9px; border-radius: 4px; background: rgba(0, 0, 0, 0.78); color: #FFFFFF; font-size: 15px; line-height: 1.35; white-space: nowrap">Captions sit 8 px above the bar</p>
+</sc-if>
+
+<sc-if value="{{shown}}" hint-placeholder-val="{{true}}">
+<div style="position: absolute; left: 0; right: 0; bottom: {{barLift}}; height: 44px; box-sizing: border-box; display: flex; align-items: center; justify-content: {{barAlign}}; gap: 2px; padding: 0 {{barPad}}">
+
+<button aria-label="{{play.label}}" style="flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; display: grid; place-items: center; background: {{play.bg}}; box-shadow: {{play.ring}}; color: inherit; cursor: pointer">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="{{play.f}}" fill="currentColor"></path><path d="{{play.s}}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+</button>
+
+<sc-if value="{{show.live}}" hint-placeholder-val="{{false}}">
+<span style="flex: none; margin-left: 6px; padding: 2px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.2); font-size: 11px; font-weight: 600; letter-spacing: 0.04em">LIVE</span>
+</sc-if>
+
+<sc-if value="{{show.time}}" hint-placeholder-val="{{true}}">
+<span style="flex: none; padding: 0 4px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums">{{current}}</span>
+</sc-if>
+
+<sc-if value="{{show.track}}" hint-placeholder-val="{{true}}">
+<div role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="85" aria-valuenow="{{seconds}}" aria-valuetext="{{current}} of 1:25" style="position: relative; flex: 1; min-width: 0; height: 32px; margin: 0 8px; cursor: pointer">
+<span style="position: absolute; left: 0; right: 0; top: 50%; height: {{trackH}}; margin-top: {{trackUp}}; border-radius: 99px; background: {{c.track}}"></span>
+<span style="position: absolute; left: 0; top: 50%; width: {{buffered}}; height: {{trackH}}; margin-top: {{trackUp}}; border-radius: 99px; background: {{c.buffered}}"></span>
+<span style="position: absolute; left: 0; top: 50%; width: {{played}}; height: {{trackH}}; margin-top: {{trackUp}}; border-radius: 99px; background: {{c.played}}"></span>
+<sc-if value="{{thumb}}" hint-placeholder-val="{{false}}">
+<span style="position: absolute; left: {{played}}; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: {{c.played}}; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45)"></span>
+<span style="position: absolute; left: {{played}}; bottom: 32px; transform: translateX(-50%); padding: 3px 7px; border-radius: 6px; background: rgba(18, 19, 22, 0.92); color: #FFFFFF; font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap">{{current}}</span>
+</sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{show.gap}}" hint-placeholder-val="{{false}}">
+<span style="flex: 1"></span>
+</sc-if>
+
+<sc-if value="{{show.duration}}" hint-placeholder-val="{{true}}">
+<span style="flex: none; padding: 0 4px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums">1:25</span>
+</sc-if>
+
+<sc-if value="{{show.mute}}" hint-placeholder-val="{{true}}">
+<button aria-label="{{mute.label}}" style="flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; display: grid; place-items: center; background: {{mute.bg}}; box-shadow: {{mute.ring}}; color: inherit; cursor: pointer">
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="{{mute.f}}" fill="currentColor"></path><path d="{{mute.s}}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+</button>
+</sc-if>
+
+<sc-if value="{{show.volume}}" hint-placeholder-val="{{false}}">
+<div role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="70" style="position: relative; flex: none; width: 56px; height: 32px; margin: 0 8px 0 4px; cursor: pointer">
+<span style="position: absolute; left: 0; right: 0; top: 50%; height: 4px; margin-top: -2px; border-radius: 99px; background: {{c.track}}"></span>
+<span style="position: absolute; left: 0; top: 50%; width: 70%; height: 4px; margin-top: -2px; border-radius: 99px; background: {{c.played}}"></span>
+<span style="position: absolute; left: 70%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: {{c.played}}; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45)"></span>
+</div>
+</sc-if>
+
+<sc-if value="{{show.captions}}" hint-placeholder-val="{{false}}">
+<button aria-label="Captions" aria-pressed="true" style="position: relative; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; display: grid; place-items: center; background: transparent; color: inherit; cursor: pointer">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6h15a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16.5v-9A1.5 1.5 0 0 1 4.5 6zM7 14h3.5M13.5 14H17"></path></svg>
+<span aria-hidden="true" style="position: absolute; left: 9px; right: 9px; bottom: 2px; height: 2px; border-radius: 1px; background: currentColor"></span>
+</button>
+</sc-if>
+
+<sc-if value="{{show.full}}" hint-placeholder-val="{{true}}">
+<button aria-label="{{full.label}}" style="flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; display: grid; place-items: center; background: transparent; color: inherit; cursor: pointer">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{full.s}}"></path></svg>
+</button>
+</sc-if>
+
+</div>
+</sc-if>
+</div>
+
+<sc-if value="{{menuOn}}" hint-placeholder-val="{{false}}">
+<div role="menu" aria-label="Video" style="position: absolute; left: 400px; top: 112px; width: 248px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{mt.raised}}; box-shadow: {{mt.pop}}; color: {{mt.text}}; font-size: 13px">
+<sc-for list="{{menuItems}}" as="it" hint-placeholder-count="14">
+<sc-if value="{{it.sep}}" hint-placeholder-val="{{false}}"><div style="height: 1px; margin: 4px 10px; background: {{it.rule}}"></div></sc-if>
+<sc-if value="{{it.item}}" hint-placeholder-val="{{true}}">
+<div role="menuitem" style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; background: {{it.bg}}; color: {{it.fg}}">
+<span style="flex: none; width: 14px; height: 14px; display: grid; place-items: center"><sc-if value="{{it.check}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="On"><path d="M5 12l5 5 9-10"></path></svg></sc-if></span>
+<span style="flex: 1">{{it.label}}</span>
+<span style="font-size: 12px; color: {{it.sc}}">{{it.shortcut}}</span>
+<sc-if value="{{it.sub}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+</div>
+</sc-if>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{speedOn}}" hint-placeholder-val="{{false}}">
+<div role="menu" aria-label="Playback speed" style="position: absolute; left: 652px; top: 224px; width: 148px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{mt.raised}}; box-shadow: {{mt.pop}}; color: {{mt.text}}; font-size: 13px">
+<sc-for list="{{speeds}}" as="sp" hint-placeholder-count="6">
+<div role="menuitemradio" aria-checked="{{sp.checked}}" style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px">
+<span style="flex: none; width: 14px; height: 14px; display: grid; place-items: center"><sc-if value="{{sp.check}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg></sc-if></span>
+<span style="flex: 1">{{sp.label}}</span>
+</div>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["paused","playing","hover","scrub","volume","start","waiting","focus","live","idle"],"default":"paused"},"size":{"editor":"enum","options":["page","480","280","200","120","72"],"default":"page"},"kind":{"editor":"enum","options":["video","audio"],"default":"video"},"frame":{"editor":"enum","options":["dark","bright"],"default":"dark"},"muted":{"editor":"enum","options":["no","yes"],"default":"no"},"captions":{"editor":"enum","options":["no","yes"],"default":"no"},"full":{"editor":"enum","options":["no","yes"],"default":"no"},"menu":{"editor":"enum","options":["none","open","speed"],"default":"none"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1040,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const p = this.props;
+    const state = p.state ?? 'paused';
+    const size = String(p.size ?? 'page');
+    const audio = p.kind === 'audio';
+    const light = p.theme === 'light';
+    const muted = p.muted === 'yes';
+    const fullscreen = p.full === 'yes';
+    const menu = p.menu ?? 'none';
+    const page = size === 'page' && !audio;
+
+    const dims = { page: [960, 540], 480: [480, 270], 280: [280, 158], 200: [200, 112], 120: [120, 68], 72: [72, 44] };
+    const [w, h] = audio ? [320, 44] : dims[size] || dims.page;
+
+    // Parts leave in a fixed order as the element narrows: captions, duration, current time,
+    // scrubber, mute, full screen. The scrubber needs 64 px of track to stay.
+    const live = state === 'live';
+    const show = {
+      live,
+      time: !live && w >= 240,
+      duration: !live && w >= 280,
+      track: !live && w >= 200,
+      mute: w >= 112,
+      volume: state === 'volume' && w >= 360,
+      captions: p.captions === 'yes' && w >= 360 && !audio,
+      full: !audio && w >= 112,
+    };
+    show.gap = !show.track && w >= 112;
+
+    const c = audio
+      ? light
+        ? { bg: '#FFFFFF', edge: 'inset 0 0 0 1px #CFD2D8', fg: '#1B1C1F', track: 'rgba(27, 28, 31, 0.16)', buffered: 'rgba(27, 28, 31, 0.2)', played: '#1B1C1F', hover: 'rgba(27, 28, 31, 0.08)' }
+        : { bg: '#2B2D33', edge: 'inset 0 0 0 1px #3D4048', fg: '#ECEDEF', track: 'rgba(236, 237, 239, 0.2)', buffered: 'rgba(236, 237, 239, 0.22)', played: '#ECEDEF', hover: 'rgba(236, 237, 239, 0.12)' }
+      : { bg: '#1E2127', edge: 'none', fg: '#FFFFFF', track: 'rgba(255, 255, 255, 0.3)', buffered: 'rgba(255, 255, 255, 0.34)', played: '#FFFFFF', hover: 'rgba(255, 255, 255, 0.18)' };
+
+    const pic = p.frame === 'bright'
+      ? { sky: '#DCE6EE', sun: '#F2B45F', far: '#B7CAD8', near: '#F3F6F9' }
+      : { sky: '#20242C', sun: '#E9B872', far: '#2E3A45', near: '#3A4956' };
+
+    const icon = {
+      play: { f: 'M7 5.3v13.4a1 1 0 0 0 1.5.86l11-6.7a1 1 0 0 0 0-1.72l-11-6.7A1 1 0 0 0 7 5.3z', s: '' },
+      pause: { f: 'M7.2 5h2.6a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H7.2a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM14.2 5h2.6a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2.6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z', s: '' },
+      volume: { f: 'M3.8 9.6h3l4.3-3.5a.75.75 0 0 1 1.2.6v10.6a.75.75 0 0 1-1.2.6l-4.3-3.5h-3a.8.8 0 0 1-.8-.8v-3.2a.8.8 0 0 1 .8-.8z', s: 'M15.6 9.3a3.8 3.8 0 0 1 0 5.4M18.2 6.8a7.3 7.3 0 0 1 0 10.4' },
+      muted: { f: 'M3.8 9.6h3l4.3-3.5a.75.75 0 0 1 1.2.6v10.6a.75.75 0 0 1-1.2.6l-4.3-3.5h-3a.8.8 0 0 1-.8-.8v-3.2a.8.8 0 0 1 .8-.8z', s: 'M16.2 9.6l4.8 4.8M21 9.6l-4.8 4.8' },
+      enter: 'M4.5 9V5.5a1 1 0 0 1 1-1H9M15 4.5h3.5a1 1 0 0 1 1 1V9M19.5 15v3.5a1 1 0 0 1-1 1H15M9 19.5H5.5a1 1 0 0 1-1-1V15',
+      exit: 'M9 4.5V8a1 1 0 0 1-1 1H4.5M19.5 9H16a1 1 0 0 1-1-1V4.5M15 19.5V16a1 1 0 0 1 1-1h3.5M4.5 15H8a1 1 0 0 1 1 1v3.5',
+    };
+
+    const playing = ['playing', 'hover', 'scrub', 'volume', 'waiting', 'focus', 'live', 'idle'].includes(state);
+    const ring = '0 0 0 2px #7C9CFF';
+    const play = Object.assign({}, playing ? icon.pause : icon.play, {
+      label: playing ? 'Pause' : 'Play',
+      bg: state === 'hover' ? c.hover : 'transparent',
+      ring: 'none',
+    });
+    const mute = Object.assign({}, muted ? icon.muted : icon.volume, {
+      label: muted ? 'Unmute' : 'Mute',
+      bg: state === 'volume' ? c.hover : 'transparent',
+      ring: state === 'focus' ? ring : 'none',
+    });
+
+    const seconds = state === 'start' ? 0 : state === 'scrub' ? 42 : 7;
+    const fraction = (seconds / 85 * 100).toFixed(1) + '%';
+    const thick = state === 'scrub';
+
+    const mt = light
+      ? { raised: '#FFFFFF', border: '#CFD2D8', text: '#1B1C1F', sub: '#5F636B', accent: '#3457D5', onAccent: '#FFFFFF', pop: '0 0 0 1px #CFD2D8, 0 12px 32px rgba(20, 22, 28, 0.16)' }
+      : { raised: '#2B2D33', border: '#3D4048', text: '#ECEDEF', sub: '#A4A8B1', accent: '#7C9CFF', onAccent: '#0E1220', pop: '0 0 0 1px #3D4048, 0 12px 32px rgba(0, 0, 0, 0.45)' };
+    const item = (label, shortcut, o) => Object.assign({
+      item: true, sep: false, label, shortcut: shortcut || '', sub: false, check: false,
+      bg: 'transparent', fg: mt.text, sc: mt.sub,
+    }, o);
+    const hot = { bg: mt.accent, fg: mt.onAccent, sc: mt.onAccent };
+    const sep = () => ({ sep: true, item: false, rule: mt.border });
+    const speed = (label, check) => ({ label, check, checked: check ? 'true' : 'false' });
+
+    return {
+      rootW: (page ? 1040 : w) + 'px',
+      rootH: (page ? 640 : h) + 'px',
+      pageBg: page ? '#F1F2F5' : 'transparent',
+      boxW: w + 'px',
+      boxH: h + 'px',
+      boxR: audio ? '10px' : page ? '12px' : '6px',
+      video: !audio,
+      shown: state !== 'idle',
+      start: state === 'start',
+      waiting: state === 'waiting',
+      captionsOn: p.captions === 'yes' && !audio,
+      c, pic, show, play, mute,
+      full: { label: fullscreen ? 'Exit full screen' : 'Enter full screen', s: fullscreen ? icon.exit : icon.enter },
+      barPad: fullscreen ? '20px' : w < 112 ? '0' : '8px',
+      barLift: fullscreen ? '12px' : '0',
+      barAlign: w < 112 ? 'center' : 'flex-start',
+      current: '0:' + String(seconds).padStart(2, '0'),
+      seconds,
+      played: fraction,
+      buffered: state === 'waiting' ? fraction : state === 'start' ? '6%' : state === 'scrub' ? '71%' : '31%',
+      trackH: thick ? '6px' : '4px',
+      trackUp: thick ? '-3px' : '-2px',
+      thumb: thick,
+      menuOn: menu !== 'none',
+      speedOn: menu === 'speed',
+      mt,
+      menuItems: [
+        item(playing ? 'Pause' : 'Play', 'Space'), item(muted ? 'Unmute' : 'Mute', 'M'),
+        item('Loop'), item('Show controls', '', { check: true }),
+        item('Playback speed', 'Normal', Object.assign({ sub: true }, menu === 'speed' ? hot : {})), sep(),
+        item('Picture in picture'), item('Enter full screen', 'F'), sep(),
+        item('Open video in new tab'), item('Save video as…'), item('Copy video address'), sep(),
+        item('Copy video frame'), item('Save video frame as…'),
+      ],
+      speeds: [speed('0.5×', false), speed('0.75×', false), speed('Normal', true), speed('1.25×', false), speed('1.5×', false), speed('2×', false)],
+    };
+  }
+}
+</script>
+</body>
+</html>
