@@ -425,11 +425,23 @@ struct ObjectCreationTests {
             Object.assign(targetSetter, { a: 1, b: 42 });
             out.push(targetSetter.a, setterSaw, Object.hasOwn(targetSetter, 'b'));
 
-            // Inherited non-writable data property must throw.
+            // Only the second write reaches the proxy. Its failure leaves the first write in place.
             const protoRO = Object.create(null, { b: { value: 1, writable: false } });
-            let threwRO = false;
-            try { Object.assign(Object.create(protoRO), { a: 1, b: 2 }); } catch (e) { threwRO = e instanceof TypeError; }
-            out.push(threwRO);
+            let traps = "";
+            const proxy = new Proxy(protoRO, {
+                set(target, key, value, receiver) {
+                    traps += key;
+                    return Reflect.set(target, key, value, receiver);
+                }
+            });
+            for (const parent of [protoRO, proxy]) {
+                const middle = Object.create(parent, { a: { value: 0, writable: true } });
+                const receiver = Object.create(middle);
+                let threwRO = false;
+                try { Object.assign(receiver, { a: 1, b: 2, c: 3 }); } catch (e) { threwRO = e instanceof TypeError; }
+                out.push(threwRO, receiver.a, middle.a, Object.keys(receiver).join());
+            }
+            out.push(traps);
 
             // Inherited frozen array length must throw when assigned via Object.assign.
             const frozenArr = Object.freeze([1, 2]);
@@ -472,7 +484,7 @@ struct ObjectCreationTests {
         )
         #expect(
             result.description
-                == "a,b,c|1,20,3|true|3|7|true|1|42|false|true|true|9|true|1,2,b,Symbol(k)|7|false|1|5|z|true"
+                == "a,b,c|1,20,3|true|3|7|true|1|42|false|true|1|0|a|true|1|0|a|b|true|9|true|1,2,b,Symbol(k)|7|false|1|5|z|true"
         )
     }
 

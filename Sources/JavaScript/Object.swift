@@ -2939,18 +2939,9 @@ extension JSObject {
         guard shape.kindClass == .ordinary, !isProxy, hostProperties == nil,
             !flags.contains(.usesIntrinsicPrototype)
         else { return false }
-        // Validate the entire prototype chain and every target slot before mutating anything.
-        var proto = prototypeRef
-        while let ref = proto {
-            let candidate = ref.takeUnretainedValue()
-            if candidate.isProxy || candidate.hostProperties != nil
-                || candidate.flags.contains(.usesIntrinsicPrototype)
-                || (candidate.shape.kindClass != .ordinary && candidate.shape.kindClass != .function)
-            {
-                return false
-            }
-            proto = candidate.prototypeRef
-        }
+        // Each key stops at its first descriptor. The chain cannot change during
+        // validation, so later keys can reuse checks on the shared prefix.
+        var unchecked = prototypeRef?.toOpaque()
         let keys = sourceShape.table.keys
         var absentCount = 0
         for index in 0..<sourceCount {
@@ -2963,6 +2954,13 @@ extension JSObject {
                 var walk = prototypeRef
                 while let ref = walk {
                     let candidate = ref.takeUnretainedValue()
+                    if ref.toOpaque() == unchecked {
+                        guard !candidate.isProxy, candidate.hostProperties == nil,
+                            !candidate.flags.contains(.usesIntrinsicPrototype),
+                            candidate.shape.kindClass == .ordinary || candidate.shape.kindClass == .function
+                        else { return false }
+                        unchecked = candidate.prototypeRef?.toOpaque()
+                    }
                     if let protoIndex = candidate.shape.index(of: key) {
                         let attributes = candidate.shape.property(at: protoIndex).attributes
                         guard attributes.isData, attributes.contains(.writable) else { return false }
