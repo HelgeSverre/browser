@@ -179,7 +179,7 @@ final class JSRegistry<Value: AnyObject> {
             let base = entries.baseAddress.unsafelyUnwrapped
             let survivors = count - first
             if survivors > 0 {
-                (base + start).update(from: base + first, count: survivors)
+                (base + start).moveInitialize(from: base + first, count: survivors)
             }
             count -= dropped
         }
