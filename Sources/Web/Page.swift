@@ -199,6 +199,7 @@ public final class Page {
         var key: MeasurementSnapshotKey
     }
     private var measurementSnapshot: MeasurementSnapshot?
+    private var presentationSnapshot: MeasurementSnapshot?
     private var fontRevision: UInt64 = 0
     private var imageRevision: UInt64 = 0
     package private(set) var authorSheetParseCount = 0
@@ -998,7 +999,27 @@ public final class Page {
         )
     }
 
+    /// Inline style changes can leave the last displayed box tree intact.
+    /// A different viewport, resource set or interaction must start fresh.
+    private func presentedStyleCandidate(for viewport: LayoutViewport? = nil) -> LayoutEngine? {
+        guard let geometry = clientGeometry, let current = geometry.inlineStyleCandidate,
+            let target = viewport ?? geometry.viewport, let snapshot = presentationSnapshot,
+            snapshot.layout === current, snapshot.key == currentMeasurementSnapshotKey(for: target),
+            !current.requiresPaintRebuild, !interaction.hasPendingChanges, inlineFrames.isEmpty,
+            let scripts, scripts.video.isEmpty, scripts.mediaPresentation.isEmpty,
+            scripts.documentFontFaces == nil, !scripts.animatedStylesChanged,
+            timeline.nextDeadline == nil, timeline.activeAnimations().isEmpty
+        else { return nil }
+        return current
+    }
+
     private func reusableMeasurement(for viewport: LayoutViewport) -> LayoutEngine? {
+        if let candidate = presentedStyleCandidate(for: viewport) {
+            // The presenter may have coalesced edits from several tasks.
+            // Recheck all styles, including selector matches outside the edited nodes.
+            if case .rebuild = candidate.updateForGeometry() { return nil }
+            return candidate.requiresPaintRebuild ? nil : candidate
+        }
         guard scripts?.mediaPresentation.isEmpty != false,
             scripts?.video.isEmpty != false,
             !interaction.hasPendingChanges,
@@ -1036,6 +1057,10 @@ public final class Page {
         let layout =
             reusableMeasurement(for: target)
             ?? buildLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        presentationSnapshot = MeasurementSnapshot(
+            layout: layout,
+            key: currentMeasurementSnapshotKey(for: target)
+        )
         // The first observer (or script realm) can appear after the first paint.
         layout.paintObserver = { [weak self] in
             guard let observers = self?.scripts?.intersectionObservers, observers.hasTargets else {
@@ -2684,6 +2709,7 @@ public final class Page {
         var animatedStylesChanged = false
         package var animationTickImpact: DocumentTimeline.StyleTickImpact = .none
         var retainedStyleMutation: ScriptBridge.RetainedStyleMutation?
+        var presentedStyleLayout: ObjectIdentifier?
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
@@ -2713,11 +2739,14 @@ public final class Page {
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
-            if needsLayout, !needsPaint, !animatedStylesChanged, !styleAttributesChanged,
+            if needsLayout, !needsPaint, !animatedStylesChanged,
+                !styleAttributesChanged || presentedStyleLayout != nil,
                 userActions.isEmpty, editedTextControls.isEmpty, refreshedLayout == nil, history == nil,
-                let mutation = retainedStyleMutation, let current = layout
+                let current = layout,
+                retainedStyleMutation != nil || presentedStyleLayout == ObjectIdentifier(current)
             {
-                if !mutation.includesDescendants, mutation.inlineStyleTarget == nil,
+                if let mutation = retainedStyleMutation, !mutation.includesDescendants,
+                    mutation.inlineStyleTarget == nil,
                     let target = mutation.classMutationTarget,
                     let isolated = current.updateForIsolatedClassMutation(
                         target: target,
@@ -2733,7 +2762,7 @@ public final class Page {
                         return true
                     }
                 }
-                switch mutation.updateGeometry(in: current) {
+                switch retainedStyleMutation?.updateGeometry(in: current) ?? current.updateForGeometry() {
                 case .unchanged, .paintOnly, .repositionedOutOfFlow, .reflow:
                     if current.requiresPaintRebuild { layout = nil }
                     return true
@@ -3484,16 +3513,18 @@ public final class Page {
         bridge.styleAttributesChanged = false
         let scrolled = bridge.scrollChanged
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
-        let retainedStyleMutation =
+        let canRetainStyles =
             !formControlsChanged && !measuredScroll && !scrolled
-                && !animatedStylesChanged && !bridge.animatedStylesChanged && plannedSubmissions.isEmpty
-            ? bridge.takeRetainedStyleMutation() : nil
+            && !animatedStylesChanged && !bridge.animatedStylesChanged && plannedSubmissions.isEmpty
+        let retainedStyleMutation = canRetainStyles ? bridge.takeRetainedStyleMutation() : nil
         return TaskUpdate(
             needsLayout: bridge.needsLayout || formControlsChanged || measuredScroll,
             needsPaint: needsPaint || scrolled || bridge.needsPaint || location.pendingScroll != nil,
             animatedStylesChanged: animatedStylesChanged || bridge.animatedStylesChanged,
             animationTickImpact: tickImpact,
             retainedStyleMutation: retainedStyleMutation,
+            presentedStyleLayout: canRetainStyles && retainedStyleMutation == nil && bridge.needsLayout
+                ? presentedStyleCandidate().map(ObjectIdentifier.init) : nil,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
             editedTextControls: document.takeEditedTextControls(),
@@ -3664,11 +3695,11 @@ public final class Page {
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
-        let retainedStyleMutation =
+        let canRetainStyles =
             wasFullscreen == isFullscreen && arrival == nil && !formControlsChanged
-                && !imagesNeedLayout && !measuredScroll && !scrolled && scripts?.animatedStylesChanged != true
-                && plannedSubmissions.isEmpty && followed?.scrolledFrame != true
-            ? scripts?.takeRetainedStyleMutation() : nil
+            && !imagesNeedLayout && !measuredScroll && !scrolled && scripts?.animatedStylesChanged != true
+            && plannedSubmissions.isEmpty && followed?.scrolledFrame != true
+        let retainedStyleMutation = canRetainStyles ? scripts?.takeRetainedStyleMutation() : nil
         if scripts?.observesAnimationLifecycleEvents != true {
             _ = timeline.pollLifecycleEvents()
         }
@@ -3682,6 +3713,9 @@ public final class Page {
                 || location.pendingScroll != nil,
             animatedStylesChanged: scripts?.animatedStylesChanged == true,
             retainedStyleMutation: retainedStyleMutation,
+            presentedStyleLayout: canRetainStyles && retainedStyleMutation == nil
+                && scripts?.needsLayout == true
+                ? presentedStyleCandidate().map(ObjectIdentifier.init) : nil,
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,

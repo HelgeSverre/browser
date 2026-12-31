@@ -144,6 +144,8 @@ final class ClientGeometry {
     }
     private var measurement: LayoutEngine?
     private weak var presentedCandidate: LayoutEngine?
+    private var beganWithInlineStyle = false
+    var inlineStyleCandidate: LayoutEngine? { beganWithInlineStyle ? presentedCandidate : nil }
     private var measurementCandidate: LayoutEngine?
     private struct BoxIndex {
         var values: [ObjectIdentifier: ClientBox]
@@ -412,6 +414,7 @@ final class ClientGeometry {
             clearChildListChanges()
             if let currentPresented {
                 presentedCandidate = currentPresented
+                beganWithInlineStyle = target != nil
                 measurementCandidate = nil
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
@@ -424,6 +427,7 @@ final class ClientGeometry {
                 retainedHitNodes = currentHitNodes
             }
             measurement = nil
+            if classMutation != nil { beganWithInlineStyle = false }
             // Once a mutation is untracked, a later write cannot replace it.
             if currentPresented != nil || currentMeasurement != nil || styleMutation != nil {
                 styleMutation = ScriptBridge.RetainedStyleMutation(

@@ -119,6 +119,7 @@ extension Engine {
         discardOtherContainerContents()
 
         var rollback: [GeometryRollbackEntry] = []
+        var canvasImages: [(Box, CGImage?)] = []
         var changedBoxes: [(box: Box, parent: Box?)] = []
         var reflow = false
         var relayoutInPlace = false
@@ -355,6 +356,12 @@ extension Engine {
                 return true
             }
 
+            // A whole-tree update can include drawing alongside style changes.
+            // Keep the size established by layout, but take the new pixels.
+            if let size = box.canvasSize {
+                guard let canvas = canvasProvider?(box.node), canvas.size == size else { return false }
+                canvasImages.append((box, canvas.bitmap))
+            }
             let cascaded = cascadedStyle(for: box.node, parent: styleParent, pseudoElement: box.pseudoElement)
             if !box.hasViewportTypography, hasViewportTypography(cascaded) { return false }
             let updated = resolvedFontSize(in: cascaded, parent: styleParent)
@@ -404,6 +411,15 @@ extension Engine {
                 if !onlyCustomProperties {
                     let allowGridTrackRelayout = canRelayoutGridTracksInPlace(box, updated: updated)
                     for property in changed {
+                        // Inset clips are resolved against the painted box on every frame.
+                        // Keep the stacking context and the clipping boundary in place.
+                        if property == "clip-path", !box.isInlineContainer,
+                            case .inset? = box.style[property].flatMap(CSSClipPath.init)?.shape,
+                            case .inset? = updated[property].flatMap(CSSClipPath.init)?.shape
+                        {
+                            hasPaintChange = true
+                            continue
+                        }
                         if isPaintOnlyForGeometry(property, on: box, needsPaintRebuild: &localPaintRebuild) {
                             hasPaintChange = true
                             continue
@@ -740,6 +756,9 @@ extension Engine {
             )
         }
 
+        for (box, bitmap) in canvasImages {
+            box.image = bitmap.map(DecodedImage.init)
+        }
         // layoutDocument updates the timeline after rebuilding the subtree.
         if reflow { return blockReflow }
         if relayoutInPlace {
