@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// RFC 3550 receive sequence and interarrival-jitter accounting for one SSRC.
 public struct RTPReceiveStatistics: Sendable, Equatable {
@@ -100,5 +101,53 @@ public struct RTPSessionStatistics: Sendable, Equatable {
     public init(sent: RTPSendStatistics, received: RTPReceiveStatistics) {
         self.sent = sent
         self.received = received
+    }
+}
+
+/// Transport totals for one video source. The same reference follows the SSRC
+/// through renegotiation, and its changing values never affect media equality.
+package final class RTPVideoTraffic: Sendable, Hashable {
+    private struct State: Sendable {
+        var bytesReceived: UInt64?
+        var framesSent: UInt64 = 0
+        var timestamp: UInt32?
+        var hasPicture = false
+        var interrupted = false
+    }
+    private let state = Mutex(State())
+    package init() {}
+
+    package static func == (lhs: RTPVideoTraffic, rhs: RTPVideoTraffic) -> Bool { lhs === rhs }
+    package func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
+    package var bytesReceived: UInt64? { state.withLock { $0.bytesReceived } }
+    package var framesSent: UInt64 { state.withLock { $0.framesSent } }
+
+    package static func isH264Slice(_ unit: Data) -> Bool {
+        (1...5).contains((unit.first ?? 0) & 0x1F)
+    }
+
+    func received(_ packet: RTPPacket) {
+        state.withLock { $0.bytesReceived = ($0.bytesReceived ?? 0) &+ UInt64(packet.payload.count) }
+    }
+
+    /// Each H.264 NAL is a separate send. Count the picture at its marker
+    /// only if all its sends completed, including every packet of each NAL.
+    func sent(_ frame: RTPFrame, codec: RTPCodec, complete: Bool) {
+        state.withLock { totals in
+            if totals.timestamp != frame.timestamp {
+                totals.timestamp = frame.timestamp
+                totals.hasPicture = false
+                totals.interrupted = false
+            }
+            if !complete { totals.interrupted = true }
+            if codec.isVP8 || (codec.isH264 && Self.isH264Slice(frame.payload)) {
+                totals.hasPicture = true
+            }
+            if frame.marker {
+                if totals.hasPicture && !totals.interrupted { totals.framesSent &+= 1 }
+                totals.timestamp = nil
+            }
+        }
     }
 }

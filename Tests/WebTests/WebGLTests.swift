@@ -856,6 +856,33 @@ import Testing
         #expect(page.title == "0,255,0,255|255,0,0,255|0,0,255,255|true|true|true|true|true|true|true|0")
     }
 
+    @Test func compressedTextureUploadsPropagateConversionErrorsInOrder() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const gl = document.createElement("canvas").getContext("webgl2");
+                  const data = new Uint8Array(16);
+                  const order = [];
+                  const error = new Error("level");
+                  const level = { valueOf() { order.push("level"); throw error; } };
+                  const offset = { valueOf() { order.push("offset"); return 0; } };
+                  try {
+                    gl.compressedTexImage3D(gl.TEXTURE_3D, level, 0, 2, 2, 1, 0, data, offset);
+                  } catch (e) { order.push(e === error); }
+                  try {
+                    gl.compressedTexSubImage3D(gl.TEXTURE_3D, level, 0, 0, 0, 2, 2, 1, 0, data, offset);
+                  } catch (e) { order.push(e === error); }
+                  document.title = order.join(",");
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "level,true,level,true")
+    }
+
     @Test func webgl1GatesBlendMinMaxBehindExtBlendMinMax() async throws {
         let page = Page(
             html: """
