@@ -76,6 +76,16 @@ final class WebGLContext: CanvasBackingContext {
 
     // MARK: - CanvasBackingContext
 
+    // Presentation can clear the script-visible drawing buffer. Keep its
+    // last image for page repaints until the canvas itself changes.
+    private var displayImage: CGImage?
+
+    func imageForDisplay() -> CGImage? {
+        if let displayImage { return displayImage }
+        displayImage = snapshotImage()
+        return displayImage
+    }
+
     func snapshotImage() -> CGImage? {
         guard !isContextLost else { return nil }
         return backend.snapshotCGImage()
@@ -89,6 +99,7 @@ final class WebGLContext: CanvasBackingContext {
     }
 
     func close() {
+        displayImage = nil
         surface.close()
         clearBindings()
         extensions.reset()
@@ -119,6 +130,7 @@ final class WebGLContext: CanvasBackingContext {
     func canvasDidResize() {
         guard !isContextLost else { return }
         let size = surface.dimensions
+        displayImage = nil
         backend.resize(width: size.width, height: size.height)
         surface.didPaint()
     }
@@ -153,6 +165,7 @@ final class WebGLContext: CanvasBackingContext {
             recordError(WebGLConstants.invalidOperation)
             return
         }
+        displayImage = nil
         isContextLost = true
         contextLostErrorPending = true
         canRestoreContext = false
@@ -231,6 +244,7 @@ final class WebGLContext: CanvasBackingContext {
 
     func didMutateDrawFramebuffer() {
         if isDefaultDrawFramebufferBound {
+            displayImage = nil
             surface.didPaint()
         }
     }

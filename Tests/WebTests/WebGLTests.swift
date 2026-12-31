@@ -620,16 +620,18 @@ import Testing
                 == "true|true|true|true|true|true|lost:true:true,restored:true:false|true|true|0,255,0,255"
         )
 
-        // Present the frame via Page.layout: preserveDrawingBuffer=false should clear on next read.
-        let result = page.layout(viewport: CGSize(width: 40, height: 40))
-        let presentedImage = try #require(
-            result.displayList.commands.compactMap {
-                if case .image(let img, _, _) = $0 { return img }
-                return nil
-            }.first
-        )
-        let presentedPx = Self.readPixel(presentedImage, x: 0, y: 0)
-        #expect(presentedPx.r == 0 && presentedPx.g == 255 && presentedPx.b == 0 && presentedPx.a == 255)
+        func displayedPixel() throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+            let result = page.layout(viewport: CGSize(width: 40, height: 40))
+            let image = try #require(
+                result.displayList.commands.compactMap {
+                    if case .image(let img, _, _) = $0 { return img }
+                    return nil
+                }.first
+            )
+            return Self.readPixel(image, x: 0, y: 0)
+        }
+        let first = try displayedPixel()
+        #expect(first.r == 0 && first.g == 255 && first.b == 0 && first.a == 255)
 
         // After presentation, preserveDrawingBuffer: false resets drawing buffer to transparent black.
         _ = try await page.evaluateConsole(
@@ -639,6 +641,7 @@ import Testing
               const pxAfter = new Uint8Array(4);
               glAfter.readPixels(0, 0, 1, 1, glAfter.RGBA, glAfter.UNSIGNED_BYTE, pxAfter);
               document.title = Array.from(pxAfter).join(",");
+              document.body.append("caption");
             }
             """,
             in: page.console,
@@ -646,6 +649,21 @@ import Testing
         )
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "0,0,0,0")
+        let repaint = try displayedPixel()
+        #expect(repaint.g == 255 && repaint.a == 255)
+
+        _ = try await page.evaluateConsole(
+            "gl.clearColor(1, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT)",
+            in: page.console,
+            session: session
+        )
+        let redrawn = try displayedPixel()
+        #expect(redrawn.r == 255 && redrawn.g == 0 && redrawn.a == 255)
+
+        _ = try await page.evaluateConsole("c.width = 10", in: page.console, session: session)
+        let resized = try displayedPixel()
+        #expect(resized.a == 0)
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func crossOriginImageTexImage2DThrowsSecurityError() async throws {
