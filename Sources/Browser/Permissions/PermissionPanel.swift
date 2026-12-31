@@ -184,6 +184,7 @@ final class PermissionPanel {
             live: tab.permissions.live.map(\.capability),
             refused: tab.permissions.refused(for: site),
             shared: tab.sharedSurfaces,
+            canChangeShared: tab.canChangeShared,
             sound: tab.sound,
             rows: rows
         )
@@ -211,6 +212,11 @@ final class PermissionPanel {
         }
         if action == "stop-sharing" {
             tab.stopCapture([.screen])
+            return
+        }
+        if action == "change-share" {
+            // The macOS picker opens. The share goes on until the user picks something else.
+            tab.changeShared()
             return
         }
         // Answering shows the next waiting request at once, so this one has to be gone first.

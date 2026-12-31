@@ -248,7 +248,8 @@ extension Board {
         screen.factsTitle = "Sound"
         screen.facts = sound(microphone: nil)
         screen.middleActions = [
-            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing")
+            Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing"),
+            Model.Action(title: "Share Something Else", kind: .secondary, identifier: "change-share"),
         ]
 
         // Sharing during a call, with a device name too long for its row.
@@ -266,6 +267,7 @@ extension Board {
         call.facts = sound(microphone: "Conference room ceiling microphone array, left channel")
         call.middleActions = [
             Model.Action(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing"),
+            Model.Action(title: "Share Something Else", kind: .secondary, identifier: "change-share"),
             Model.Action(title: "Stop Microphone", kind: .secondary, identifier: "stop"),
         ]
 

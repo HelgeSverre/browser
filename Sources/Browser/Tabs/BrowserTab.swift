@@ -70,6 +70,12 @@ final class BrowserTab: Hashable {
     /// The windows and screens a page in this tab shares.
     var sharedSurfaces: [SharedSurface] { mediaCapture.sharedSurfaces }
 
+    /// Whether the site panel offers to share something else.
+    var canChangeShared: Bool { mediaCapture.canChangeShared }
+
+    /// Opens the macOS picker so the user can swap what is shared.
+    func changeShared() { mediaCapture.changeShared() }
+
     /// The microphone the page records and the outputs chosen for it.
     var sound: PermissionCopy.Sound { mediaCapture.sound(for: site) }
 

@@ -259,6 +259,9 @@ final class TabPermissions: @unchecked Sendable {
         notify()
     }
 
+    /// A running capture changed what it shows, such as another shared window.
+    func captureChanged() { notify() }
+
     /// A capture ended. An answer given for one visit covers camera and microphone only while they run.
     func ended(_ capability: SiteCapability, origin: String) {
         let cleared = lock.withLock { () -> Bool? in
