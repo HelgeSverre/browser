@@ -351,6 +351,61 @@ struct DOMRectTests {
         #expect(displayed.frames[id]?.width == 85)
     }
 
+    @Test(arguments: [
+        ("<iframe hidden></iframe>", true),
+        ("<iframe style='width:0;height:0;border:0'></iframe>", true),
+        ("<iframe width=60 height=30></iframe>", false),
+        ("<canvas width=40 height=20></canvas>", false),
+    ])
+    func measuredReflowWithEmbeddedContentCanBePresented(
+        content: String,
+        reusable: Bool
+    ) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0 } header { position:sticky; top:0 }
+                section { height:50px } .short { height:20px } main { height:500px }
+                </style><header><section></section></header><main></main>\(content)
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = LayoutViewport(size: CGSize(width: 320, height: 180))
+        try await page.prepare(session: session, viewport: viewport)
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let main = try #require(page.document.descendants.first { $0.tag == "main" })
+        let initial = try context.evaluate(
+            """
+            const surface = document.querySelector('canvas') || document.createElement('canvas');
+            surface.getContext('2d').fillRect(0, 0, 1, 1);
+            const article = document.querySelector('main');
+            scrollTo(0, 80);
+            article.offsetTop;
+            """
+        )
+        #expect(initial.description == "50")
+        let measured = try #require(page.clientGeometry?.reusableMeasurement(for: viewport))
+        let first = page.makeLayout(viewport: viewport.size)
+        #expect((first === measured) == reusable)
+        _ = first.paint(scroll: 80)
+        let updated = try context.evaluate(
+            """
+            document.querySelector('header').classList.add('compact');
+            document.querySelector('section').classList.add('short');
+            article.offsetTop;
+            """
+        )
+        #expect(updated.description == "20")
+        let second = page.makeLayout(viewport: viewport.size)
+        #expect((second === first) == reusable)
+        let offset = page.takeRequestedScroll(in: second, preserving: 80) ?? 80
+        #expect(offset == 50)
+        let result = second.paint(scroll: offset)
+        #expect(result.frames[ObjectIdentifier(main)]?.minY == -30)
+    }
+
     @Test(arguments: [false, true])
     func classEditsInsideOneBlockReflowFollowingContent(forced: Bool) async throws {
         let session = BrowserSession()

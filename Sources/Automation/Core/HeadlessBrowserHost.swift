@@ -1033,6 +1033,9 @@ private actor HeadlessTarget {
     private var pendingReplacements = 0
     private var consoleTask: Task<Void, Never>?
     private var networkTask: Task<Void, Never>?
+    // ClientGeometry refers weakly to the host's last paint. Keep it alive
+    // across turns so the next script read can use the published geometry.
+    private var pumpLayout: LayoutEngine?
     /// Keeps documents live after automation has committed a navigation. A
     /// document can schedule timers, fetches, and child-frame commits long
     /// after the command that created it returns.
@@ -1353,6 +1356,7 @@ private actor HeadlessTarget {
 
     private func stopDocumentTaskPump() {
         documentTaskPumpGeneration &+= 1
+        pumpLayout = nil
         // Supersede a sleeping pump by finishing its stream. Only interrupt
         // in-flight page work here. A navigation returned by that work can be
         // running on this very task, and owns a separately cancellable load.
@@ -1456,6 +1460,7 @@ private actor HeadlessTarget {
         defer {
             wake.finish()
             if generation == documentTaskPumpGeneration {
+                pumpLayout = nil
                 documentTaskPump = nil
                 documentTaskPumpWake = nil
             }
@@ -1483,6 +1488,7 @@ private actor HeadlessTarget {
                     scrollOffset =
                         current.takeRequestedScroll(in: layout, preserving: scrollOffset) ?? scrollOffset
                     _ = layout.paint(scroll: scrollOffset)
+                    pumpLayout = layout
                 }
                 (deadline, fetching) = current.observeTasks(wake)
                 nextPresentation = .now + .seconds(1.0 / 60)
