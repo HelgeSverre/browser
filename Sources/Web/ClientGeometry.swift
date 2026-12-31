@@ -181,6 +181,7 @@ final class ClientGeometry {
     private var cachedHitNodes: [ObjectIdentifier: Node]?
     /// Object identities keep detached nodes out of the geometry cache.
     private var styleMutation: ScriptBridge.RetainedStyleMutation?
+    var didRequestViewportScroll: ((LayoutEngine, LayoutViewport) -> Void)?
     var didScroll: ((Node?) -> Void)?
     var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var requestedScroll: Double?
@@ -272,10 +273,7 @@ final class ClientGeometry {
             if let viewport, offset != viewport.scrollOffset,
                 let layout = currentLayout(reader: "smoothScroll")
             {
-                requestedScroll = offset.y
-                setViewportScroll(offset.y, left: offset.x, in: layout)
-                refreshScrollTimelines(in: layout)
-                didScroll?(nil)
+                requestViewportScroll(to: offset, in: layout)
                 changed = true
             }
         }
@@ -1324,11 +1322,17 @@ final class ClientGeometry {
             return true
         }
         viewportSmoothScroll = nil
+        requestViewportScroll(to: target, in: layout)
+        return true
+    }
+
+    private func requestViewportScroll(to target: CGPoint, in layout: LayoutEngine) {
         requestedScroll = target.y
         setViewportScroll(target.y, left: target.x, in: layout)
+        // A scroll handler may change the layout before the next paint.
+        if let viewport { didRequestViewportScroll?(layout, viewport) }
         refreshScrollTimelines(in: layout)
         didScroll?(nil)
-        return true
     }
 
     /// A queued pointer may have been hit-tested at a different scroll position.
