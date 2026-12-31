@@ -590,6 +590,32 @@ struct WebAssemblyInterpreter {
             case CompiledOpcode.nop.rawValue:
                 break
 
+            case CompiledOpcode.binaryLocals.rawValue:
+                // The validated peak includes both pushes. If space is tight
+                // execute each get normally so the exact failing step is charged.
+                if !checkStackLimit && side == nil {
+                    let lhs = UInt32(truncatingIfNeeded: bits[base &+ Int(instr.a)])
+                    let rhs = UInt32(truncatingIfNeeded: bits[base &+ Int(truncatingIfNeeded: instr.b)])
+                    let result: UInt32
+                    switch instr.aux {
+                    case CompiledOpcode.i32Add.rawValue: result = lhs &+ rhs
+                    case CompiledOpcode.i32Sub.rawValue: result = lhs &- rhs
+                    case CompiledOpcode.i32Mul.rawValue: result = lhs &* rhs
+                    case CompiledOpcode.f32Add.rawValue:
+                        result = (Float(bitPattern: lhs) + Float(bitPattern: rhs)).bitPattern
+                    case CompiledOpcode.f32Sub.rawValue:
+                        result = (Float(bitPattern: lhs) - Float(bitPattern: rhs)).bitPattern
+                    case CompiledOpcode.f32Mul.rawValue:
+                        result = (Float(bitPattern: lhs) * Float(bitPattern: rhs)).bitPattern
+                    default: preconditionFailure("Unexpected binary operation on locals")
+                    }
+                    bits[sp] = UInt64(result)
+                    sp &+= 1
+                    pc &+= 2
+                    continue
+                }
+                fallthrough
+
             case CompiledOpcode.localGet.rawValue:
                 if checkStackLimit {
                     guard sp < stackLimit else {
