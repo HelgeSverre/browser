@@ -170,6 +170,26 @@ struct Tier2ExecutionTests {
         #endif
     }
 
+    @Test("Promoting a loop at function entry preserves live locals across the switch")
+    func entryLoopKeepsLocalDuringPromotion() throws {
+        let context = JSContext(limits: JSExecutionLimits(maximumSteps: 500_000, jitMode: .auto))
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function countSteps(n) {
+                var count;
+                do { count = (count | 0) + 1; } while (--n > 0);
+                return count;
+            }
+            let total = 0;
+            for (let i = 0; i < 100; ++i) total += countSteps(500, 11);
+            total + ":" + countSteps(9, 42);
+            """
+        )
+        expectString(result, "50000:9")
+    }
+
     @Test("Tier-2 compiles unboxed i32 loops and deoptimizes cleanly on signed Int32 overflow")
     func int32LoopAndOverflowDeopt() throws {
         let context = makeTier2Context()

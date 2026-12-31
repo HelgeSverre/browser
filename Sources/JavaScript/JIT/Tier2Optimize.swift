@@ -2030,9 +2030,10 @@ enum Tier2Optimizer {
                             )
                             valueMap[res.id] = argsArr
                         }
-                    } else if pIdx >= 0 && pIdx < site.args.count {
+                    } else if pIdx >= 0 && pIdx < site.calleeCode.parameterCount && pIdx < site.args.count {
                         valueMap[res.id] = site.args[pIdx]
                     } else {
+                        // Inlining always starts a fresh call. Extra arguments never initialize locals.
                         valueMap[res.id] = getUndef()
                     }
                 } else {

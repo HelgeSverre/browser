@@ -387,7 +387,8 @@ enum IROp {
     case constUndefined
     /// Opaque constant loaded from `code.constants[index]` (for BigInt/other primitives).
     case constTagged(code: JSBytecode, constantIndex: Int)
-    /// Function parameter: `-2` = function, `-1` = `this`, `0..<parameterCount` = arguments.
+    /// Frame input: `-2` = function, `-1` = `this`, `0..<parameterCount` = arguments.
+    /// Later slots can hold rest, arguments or live locals when entering a running loop.
     case param(index: Int)
     case phi([IRPhiIncoming])
 
@@ -3016,7 +3017,13 @@ enum Tier2IRBuilder {
         }
         let initialUndef = emitEntry(.constUndefined, type: .tagged)
         for r in 0..<code.registerCount where entryEnv[r] == nil {
-            entryEnv[r] = initialUndef
+            // A profiling burst can resume at word zero after several iterations.
+            // Fresh frames already initialize these locals to undefined.
+            if jumpsToEntry && liveIn[0].contains(r) {
+                entryEnv[r] = emitEntry(.param(index: r), type: .tagged)
+            } else {
+                entryEnv[r] = initialUndef
+            }
         }
         var seenDerivedSuperCall = false
         var seenDerivedBindThis = false
