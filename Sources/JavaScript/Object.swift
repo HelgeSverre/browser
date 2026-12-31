@@ -2029,12 +2029,9 @@ extension JSObject {
                     let taken = slot.knownObject
                     if !keepSlotsBuffer { slot.setUndefined() }
                     let action: UInt8 = taken._withUnsafeGuaranteedRef { obj in
-                        if !obj.isShallow {
-                            return obj.isRegistered ? 1 : 2
-                        }
-                        if let realm, obj.isPoolable && obj.realm === realm {
-                            return 3
-                        }
+                        if obj.isRegistered { return 1 }
+                        if !obj.isShallow { return 2 }
+                        if let realm, obj.isPoolable && obj.realm === realm { return 3 }
                         return 0
                     }
                     switch action {
@@ -2069,6 +2066,17 @@ extension JSObject {
         }
     }
 
+    /// Non-capturing classification for `passOnAndDestroyElements` so the hot loop stays inline.
+    /// 0 = deep (not shallow), 1 = poolable script function, 2 = poolable ordinary/array,
+    /// 3 = weak key, 4 = other shallow.
+    @inline(__always)
+    private final var elementDestroyAction: UInt8 {
+        if !isShallow { return 0 }
+        if isPoolable { return kind == .function ? 1 : 2 }
+        if isWeakKey { return 3 }
+        return 4
+    }
+
     @inline(never)
     private func passOnAndDestroyElements(_ heap: JSThreadHeap, recycleInto realm: JSRealm?) {
         let buffer = elements.mutableBuffer
@@ -2093,26 +2101,51 @@ extension JSObject {
                 }
                 weakKeys.removeAll(keepingCapacity: true)
             }
-            for index in 0..<count {
-                let slot = base + index
-                if slot.holdsPlainData { continue }
-                if slot.isObject {
-                    let taken = slot.knownObject
-                    if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
-                        slot.setUndefined()
-                        heap.discard(taken)
-                        continue
-                    }
-                    if let realm {
-                        if taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
-                            taken.isOnlyReference
-                        {
-                            slot.setUndefined()
-                            realm.recycleShallow(taken, in: heap)
+            if let realm {
+                let realmOpaque = Unmanaged.passUnretained(realm).toOpaque()
+                var recycledCount = 0
+                for index in 0..<count {
+                    let slot = base + index
+                    if slot.holdsPlainData { continue }
+                    if slot.isObject {
+                        let taken = slot.knownObject
+                        let action = taken._withUnsafeGuaranteedRef { $0.elementDestroyAction }
+                        if action == 1 {
+                            if taken.isOnlyReference,
+                                taken._withUnsafeGuaranteedRef({
+                                    $0.realm.map { Unmanaged.passUnretained($0).toOpaque() } == realmOpaque
+                                })
+                            {
+                                slot.setUndefined()
+                                realm.recycleShallowFunction(
+                                    Unmanaged<JSFunction>.fromOpaque(taken.toOpaque()),
+                                    in: heap
+                                )
+                                recycledCount &+= 1
+                            }
                             continue
                         }
-                        if taken._withUnsafeGuaranteedRef({ $0.isWeakKey && $0.realm === realm }),
-                            taken.isOnlyReference
+                        if action == 0 {
+                            slot.setUndefined()
+                            heap.discard(taken)
+                            continue
+                        }
+                        if action == 2 {
+                            if taken.isOnlyReference,
+                                taken._withUnsafeGuaranteedRef({
+                                    $0.realm.map { Unmanaged.passUnretained($0).toOpaque() } == realmOpaque
+                                })
+                            {
+                                slot.setUndefined()
+                                realm.recycleShallow(taken, in: heap)
+                                recycledCount &+= 1
+                            }
+                            continue
+                        }
+                        if action == 3, taken.isOnlyReference,
+                            taken._withUnsafeGuaranteedRef({
+                                $0.realm.map { Unmanaged.passUnretained($0).toOpaque() } == realmOpaque
+                            })
                         {
                             slot.setUndefined()
                             if !borrowedBatch {
@@ -2122,6 +2155,19 @@ extension JSObject {
                             weakKeys.append(taken)
                             if weakKeys.count == 512 { flushWeakKeys(realm) }
                             continue
+                        }
+                    }
+                }
+                if recycledCount > 0 { realm.creditRecycled(recycledCount) }
+            } else {
+                for index in 0..<count {
+                    let slot = base + index
+                    if slot.holdsPlainData { continue }
+                    if slot.isObject {
+                        let taken = slot.knownObject
+                        if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
+                            slot.setUndefined()
+                            heap.discard(taken)
                         }
                     }
                 }
@@ -2174,6 +2220,120 @@ extension JSObject {
     final func markHoldsObjectsAndRegister(in realm: JSRealm) {
         flags.set(.holdsObjects)
         if !isRegistered { realm.register(self) }
+    }
+
+    /// Marks both `.holdsObjects` and `.registered` in one flag store for a freshly allocated
+    /// object being appended directly to its realm's registry.
+    @inline(__always)
+    final func markHoldsObjectsAndRegistered() {
+        flags = Flags(
+            rawValue: flags.rawValue | Flags.holdsObjects.rawValue | Flags.registered.rawValue
+        )
+    }
+
+    /// Fast pool reset for a plain script closure with no stored slots, elements, or built-in slots.
+    /// Returns true if reset in place (keeping `shape` and intrinsic `prototypeRef`).
+    @inline(__always)
+    final func tryResetSimpleClosureForPool() -> Bool {
+        guard
+            !holdsObjects && slots == nil && elements.isEmpty && elements.length == 0
+                && builtinSlotTagBits == 0
+        else { return false }
+        if let prototype = prototypeRef,
+            !prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype })
+        {
+            return false
+        }
+        flags = .lengthWritable
+        graphPosition = 0
+        return true
+    }
+
+    /// Specialized pool reset for a uniquely owned, poolable `.ordinary` object returning to `realm`
+    /// during a batch registry sweep (caller drains `heap` once after the sweep).
+    @inline(__always)
+    final func resetOrdinaryForPool(_ heap: JSThreadHeap, recycleInto realm: JSRealm) {
+        let keepSlots = slots != nil && slotClass > 0 && slotClass <= JSSlotBuffer.largestKeptClass
+        if holdsObjects {
+            if let slots {
+                if !keepSlots { self.slots = nil }
+                let count = Int(shape.slotCount)
+                for index in 0..<count {
+                    let slot = slots + index
+                    if slot.words.pointee.isReferenceFree { continue }
+                    if slot.isObject {
+                        let taken = slot.knownObject
+                        if !keepSlots { slot.setUndefined() }
+                        if taken._withUnsafeGuaranteedRef({ $0.isRegistered }) {
+                            taken.release()
+                            continue
+                        }
+                        let action: UInt8 = taken._withUnsafeGuaranteedRef { obj in
+                            if !obj.isShallow { return 1 }
+                            if obj.isPoolable && obj.realm === realm { return 2 }
+                            return 0
+                        }
+                        switch action {
+                        case 1:
+                            if taken.isOnlyReference {
+                                heap.discard(taken)
+                            } else {
+                                taken.release()
+                            }
+                        case 2:
+                            if taken.isOnlyReference {
+                                realm.recycleShallow(taken, in: heap)
+                            } else {
+                                taken.release()
+                            }
+                        default:
+                            taken.release()
+                        }
+                        continue
+                    }
+                    slot.deinitialize(count: 1)
+                }
+                if !keepSlots { JSSlotBuffer.free(slots, slotClass, in: heap) }
+            }
+            if !elements.isEmpty { passOnAndDestroyElements(heap, recycleInto: realm) }
+        } else if let slots {
+            slots.deinitializeRegisters(count: Int(shape.slotCount))
+            if !keepSlots {
+                self.slots = nil
+                JSSlotBuffer.free(slots, slotClass, in: heap)
+            }
+            if !elements.isEmpty { elements.destroy() }
+        } else if !elements.isEmpty {
+            elements.destroy()
+        }
+        if builtinSlotTagBits != 0, hasBuiltinSlot(.collection), let ref = takeCollectionForPool() {
+            if realm.allowsObjectPooling, ref.isOnlyReference {
+                realm.recycleCollectionUnmanaged(ref, in: heap)
+            } else {
+                ref.release()
+            }
+        }
+        if elements.length != 0 || !elements.isEmpty {
+            elements = JSDenseElements(holes: 0)
+        }
+        if keepSlots {
+            flags = Flags(rawValue: Flags.lengthWritable.rawValue | Flags.pooledSlots.rawValue)
+        } else {
+            slots = nil
+            slotClass = 0
+            flags = .lengthWritable
+        }
+        graphPosition = 0
+        if let prototype = prototypeRef,
+            !prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype })
+        {
+            prototypeRef = nil
+            if !prototype.isOnlyReference {
+                prototype.release()
+            } else {
+                heap.discard(prototype)
+            }
+        }
     }
 
     @inline(__always)

@@ -240,27 +240,31 @@ final class JSThreadHeap {
     /// Zero-ARC version taking ownership of `scope` directly.
     @inline(__always)
     static func keepScopeUnmanaged(_ scope: Unmanaged<JSScope>) {
-        let heap = unretained.takeUnretainedValue()
-        guard !heap.scopePool.isFull else { return scope.release() }
-        let parent = scope._withUnsafeGuaranteedRef { $0.resetForPool(heap) }
-        let parentWasOnly: Bool
+        unretained._withUnsafeGuaranteedRef { heap in
+            heap.keepScopeUnmanagedNoDrain(scope)
+            heap.drainIfNeeded()
+        }
+    }
+
+    /// Resets and pools `scope` on `self` without a TLS lookup or draining `self`; callers in a
+    /// batch sweep call `drainIfNeeded()` once after the loop.
+    @inline(__always)
+    func keepScopeUnmanagedNoDrain(_ scope: Unmanaged<JSScope>) {
+        guard !scopePool.isFull else { return scope.release() }
+        let (depth, parent) = scope._withUnsafeGuaranteedRef { ($0.depth, $0.resetForPool(self)) }
         if let parent {
-            if parent.isOnlyReference {
-                heap.discard(parent)
-                parentWasOnly = true
+            // Shallow scope chains cannot overflow the native stack, so skip the uniqueness check.
+            if depth > 64 && parent.isOnlyReference {
+                discard(parent)
             } else {
                 parent.release()
-                parentWasOnly = false
             }
-        } else {
-            parentWasOnly = false
         }
-        if !heap.scopePool.isFull {
-            heap.scopePool.pushUnmanaged(scope)
+        if !scopePool.isFull {
+            scopePool.pushUnmanaged(scope)
         } else {
             scope.release()
         }
-        if parentWasOnly || heap.hasDiscarded { heap.drainIfNeeded() }
     }
 
     @inline(__always)

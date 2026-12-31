@@ -235,7 +235,7 @@ struct JSBindings: ~Copyable {
 
     @inline(__always)
     private func slot(of packed: PackedASCII) -> Int? {
-        guard let names = names.map(Unmanaged.passUnretained) else { return nil }
+        guard slotCount > 0, let names = names.map(Unmanaged.passUnretained) else { return nil }
         return names._withUnsafeGuaranteedRef { $0.slot(of: packed) }
     }
 
@@ -298,6 +298,7 @@ struct JSBindings: ~Copyable {
     /// Prepares for a change of the names, which the layout does not describe from then on.
     private mutating func makeNamesUnique() {
         isFixed = false
+        if slotCount == 0 { names = nil }
         if names == nil {
             names = JSBindingNames(capacity: JSSlotBuffer.capacity(of: sizeClass))
         } else if !isKnownUniquelyReferenced(&names) {
@@ -353,7 +354,7 @@ struct JSBindings: ~Copyable {
                 }
             }
         }
-        names = other.names
+        if names !== other.names { names = other.names }
         slotCount = other.slotCount
         if !other.longSlots.isEmpty { longSlots = other.longSlots }
         isFixed = other.isFixed
@@ -365,7 +366,7 @@ struct JSBindings: ~Copyable {
         let count = shared.count
         reserveSlots(count)
         values?.initialize(repeating: Binding(value: .undefined), count: count)
-        names = shared
+        if names !== shared { names = shared }
         slotCount = UInt32(count)
     }
 
@@ -393,8 +394,8 @@ struct JSBindings: ~Copyable {
                 }
             }
         }
-        if names != nil {
-            if !wasFixed, isKnownUniquelyReferenced(&names) {
+        if names != nil && !wasFixed {
+            if isKnownUniquelyReferenced(&names) {
                 names.unsafelyUnwrapped.removeAll()
             } else {
                 names = nil
@@ -432,15 +433,26 @@ struct JSBindings: ~Copyable {
 
     // MARK: Enumeration
 
-    var isEmpty: Bool { names?.isEmpty != false && longSlots.isEmpty }
+    var isEmpty: Bool { slotCount == 0 || (names?.isEmpty != false && longSlots.isEmpty) }
 
     /// The bindings, and the slots of removed names.
     var count: Int { Int(slotCount) }
 
     var keys: [JSString] {
+        guard slotCount > 0 else { return [] }
         var keys = Array(longSlots.keys)
         names?.forEach { keys.append(.unpackPackedASCII($0)) }
         return keys
+    }
+
+    /// Whether any active slot currently holds a `JSObject` value (zero retain/release).
+    @inline(__always)
+    var containsAnyObject: Bool {
+        guard slotCount > 0, let values else { return false }
+        for slot in 0..<Int(slotCount) {
+            if (values + slot).valueStorage.isObject { return true }
+        }
+        return false
     }
 
     /// Whether a value is an object that `body` accepts.

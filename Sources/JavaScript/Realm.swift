@@ -558,27 +558,95 @@ final class JSRealm {
         }
     }
 
+    /// Credits `quartersSinceCollection` for recycled objects while keeping a 1/8 residual tick so
+    /// long loops with an existing cycle still trigger collection within bounded allocations.
+    @inline(__always)
+    func creditRecycled(_ count: Int) {
+        let credit = count - (count >> 3)
+        if credit > 0 { quartersSinceCollection = max(0, quartersSinceCollection - credit) }
+    }
+
+    /// Fast-path helper to reset and push an ordinary object into its slot-class pool without
+    /// holding an `inout` borrow across `resetOrdinaryForPool` (which can recursively recycle
+    /// shallow child objects into the same pool).
+    @inline(__always)
+    private func recycleOrdinaryBySlotClass(_ object: Unmanaged<JSObject>, in heap: JSThreadHeap) {
+        let sc = object._withUnsafeGuaranteedRef { $0.pooledTargetSlotClass }
+        guard !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
+        object._withUnsafeGuaranteedRef { $0.resetOrdinaryForPool(heap, recycleInto: self) }
+        guard allowsObjectPooling, !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
+        pushOrdinaryPool(object, slotClass: sc)
+    }
+
+    /// Fast registry-sweep recycle path. Caller already verified `allowsObjectPooling` and will
+    /// call `heap.drainIfNeeded()` once after the sweep.
+    @inline(__always)
+    func recycleFromRegistry(_ object: Unmanaged<JSObject>, in heap: JSThreadHeap) {
+        let kind: JSObject.Kind? = object._withUnsafeGuaranteedRef { $0.isPoolable ? $0.kind : nil }
+        guard let kind else { return object.release() }
+        switch kind {
+        case .ordinary:
+            recycleOrdinaryBySlotClass(object, in: heap)
+        case .array:
+            guard !arrayPool.isFull else { return object.release() }
+            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
+            guard allowsObjectPooling, !arrayPool.isFull else { return object.release() }
+            arrayPool.pushUnmanaged(object)
+        case .function:
+            recycleShallowFunction(Unmanaged<JSFunction>.fromOpaque(object.toOpaque()), in: heap)
+        default:
+            object.release()
+        }
+    }
+
+    /// Dedicated fast-path recycle for a uniquely owned, poolable script `JSFunction`.
+    @inline(__always)
+    func recycleShallowFunction(_ function: Unmanaged<JSFunction>, in heap: JSThreadHeap) {
+        guard !functionPool.isFull else { return function.release() }
+        var fastReset = false
+        let refs = function._withUnsafeGuaranteedRef {
+            fn -> (
+                node: Unmanaged<JSFunctionNode>?, closure: Unmanaged<JSScope>?
+            ) in
+            let r = fn.takeScriptTarget()
+            fn.forwarding = .none
+            fastReset = fn.tryResetSimpleClosureForPool()
+            return r
+        }
+        refs.node?.release()
+        if let closure = refs.closure {
+            if closure.isOnlyReference {
+                if closure._withUnsafeGuaranteedRef({ !$0.hasResources }) {
+                    heap.keepScopeUnmanagedNoDrain(closure)
+                } else {
+                    heap.discard(closure)
+                }
+            } else {
+                closure.release()
+            }
+        }
+        if !fastReset {
+            function._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
+        }
+        guard allowsObjectPooling, !functionPool.isFull else { return function.release() }
+        functionPool.pushUnmanaged(function)
+    }
+
     @inline(__always)
     private func recyclePoolableUnmanaged(_ object: Unmanaged<JSObject>, in heap: JSThreadHeap) {
         let kind = object._withUnsafeGuaranteedRef { $0.kind }
         switch kind {
         case .ordinary:
-            let sc = object._withUnsafeGuaranteedRef { $0.pooledTargetSlotClass }
-            guard !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
-            object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
-            guard allowsObjectPooling, !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
-            pushOrdinaryPool(object, slotClass: sc)
+            recycleOrdinaryBySlotClass(object, in: heap)
+            heap.drainIfNeeded()
         case .array:
             guard !arrayPool.isFull else { return object.release() }
             object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
             guard allowsObjectPooling, !arrayPool.isFull else { return object.release() }
             arrayPool.pushUnmanaged(object)
         case .function:
-            guard !functionPool.isFull else { return object.release() }
-            let function = Unmanaged<JSFunction>.fromOpaque(object.toOpaque())
-            function._withUnsafeGuaranteedRef { $0.resetFunctionForPool(heap) }
-            guard allowsObjectPooling, !functionPool.isFull else { return function.release() }
-            functionPool.pushUnmanaged(function)
+            recycleShallowFunction(Unmanaged<JSFunction>.fromOpaque(object.toOpaque()), in: heap)
+            heap.drainIfNeeded()
         default:
             object.release()
         }
@@ -592,22 +660,14 @@ final class JSRealm {
         let kind = object._withUnsafeGuaranteedRef { $0.kind }
         switch kind {
         case .ordinary:
-            let sc = object._withUnsafeGuaranteedRef { $0.pooledTargetSlotClass }
-            guard !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
-            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
-            guard allowsObjectPooling, !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
-            pushOrdinaryPool(object, slotClass: sc)
+            recycleOrdinaryBySlotClass(object, in: heap)
         case .array:
             guard !arrayPool.isFull else { return object.release() }
             object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
             guard allowsObjectPooling, !arrayPool.isFull else { return object.release() }
             arrayPool.pushUnmanaged(object)
         case .function:
-            guard !functionPool.isFull else { return object.release() }
-            let function = Unmanaged<JSFunction>.fromOpaque(object.toOpaque())
-            function._withUnsafeGuaranteedRef { $0.resetFunctionFieldsForPool(heap) }
-            guard allowsObjectPooling, !functionPool.isFull else { return function.release() }
-            functionPool.pushUnmanaged(function)
+            recycleShallowFunction(Unmanaged<JSFunction>.fromOpaque(object.toOpaque()), in: heap)
         default:
             object.release()
         }
@@ -661,7 +721,15 @@ final class JSRealm {
         objectsUntilSearch -= 1
         if objectsUntilSearch < 0 { dropDead() }
         if hasObjects {
-            object._withUnsafeGuaranteedRef { $0.markHoldsObjectsAndRegister(in: self) }
+            if !isClosed {
+                object._withUnsafeGuaranteedRef { $0.markHoldsObjectsAndRegistered() }
+                hasRegistrationsSinceDrop = true
+                quartersSinceCollection += 4
+                objects.append(object.retain())
+                if objects.isWindowFull { objectsUntilSearch = 0 }
+            } else {
+                object._withUnsafeGuaranteedRef { $0.markHoldsObjectsAndRegister(in: self) }
+            }
         }
     }
 
@@ -986,12 +1054,13 @@ final class JSRealm {
     private func dropDeadReturningDropped() -> (objects: Int, scopes: Int) {
         objectsUntilSearch = Self.searchInterval
         hasRegistrationsSinceDrop = false
+        let heap = JSThreadHeap.unretained.takeUnretainedValue()
         // The functions go first, because they hold scopes. Defer settling `objects` until after
         // any isolated closure-cycle sweep so objects kept alive only by a broken scope are dropped
         // in the recent window instead of aging into the settled region.
         let willSweepScopes = allowsObjectPooling && !sweepingClosureCycles && scopes.hasRecentEntries
-        var droppedObjects = objects.dropRecent(allowSettle: !willSweepScopes)
-        var droppedScopes = scopes.dropRecent()
+        var droppedObjects = objects.dropRecent(allowSettle: !willSweepScopes, realm: self, heap: heap)
+        var droppedScopes = scopes.dropRecent(heap: heap)
         if willSweepScopes {
             var brokeAny = false
             if scopes.hasRecentEntries {
@@ -1002,7 +1071,6 @@ final class JSRealm {
                 )
                 let count = sweepScopeBuffer.count
                 if count > 0 {
-                    let heap = JSThreadHeap.unretained.takeUnretainedValue()
                     for index in 0..<count {
                         let scopeRef = sweepScopeBuffer[index]
                         if allowsObjectPooling,
@@ -1017,17 +1085,19 @@ final class JSRealm {
                     sweepScopeBuffer.removeAll(keepingCapacity: true)
                     if brokeAny {
                         heap.drainIfNeeded()
-                        droppedObjects += objects.dropRecent()
-                        droppedScopes += scopes.dropRecent()
+                        droppedObjects += objects.dropRecent(realm: self, heap: heap)
+                        droppedScopes += scopes.dropRecent(heap: heap)
                     }
                 }
                 sweepingClosureCycles = false
             }
             if !brokeAny && objects.isWindowFull {
-                objects.settleRecent()
+                objects.settleRecent(realm: self, heap: heap)
             }
         }
-        let credit = (droppedObjects + droppedScopes) * 4
+        // Credit 4 quarters per dropped registration plus 87.5% of the per-object allocation tick
+        // for dropped objects so short-lived loops do not thrash `collectCycles`.
+        let credit = (droppedObjects + droppedScopes) * 4 + (droppedObjects - (droppedObjects >> 3))
         if credit > 0 { quartersSinceCollection = max(0, quartersSinceCollection - credit) }
         return (droppedObjects, droppedScopes)
     }
@@ -1046,14 +1116,18 @@ final class JSRealm {
     func add(_ scope: JSScope) {
         // This can run code of the host, so it comes first.
         if scopes.isWindowFull {
+            let heap = JSThreadHeap.unretained.takeUnretainedValue()
             // Sweep dead recent objects first so dead closures release their scopes before
             // `scopes.dropRecent()` settles survivors (matching `dropDeadReturningDropped()`).
-            var dropped = 0
+            var droppedObjects = 0
             if objects.hasRecentEntries {
-                dropped += objects.dropRecent(allowSettle: false)
+                droppedObjects = objects.dropRecent(allowSettle: false, realm: self, heap: heap)
             }
-            dropped += scopes.dropRecent()
-            if dropped > 0 { quartersSinceCollection = max(0, quartersSinceCollection - dropped * 4) }
+            let droppedScopes = scopes.dropRecent(heap: heap)
+            objectsUntilSearch = Self.searchInterval
+            let credit =
+                (droppedObjects + droppedScopes) * 4 + (droppedObjects - (droppedObjects >> 3))
+            if credit > 0 { quartersSinceCollection = max(0, quartersSinceCollection - credit) }
         }
         guard !scope.registeredInRealm, !isClosed else { return }
         scope.registeredInRealm = true

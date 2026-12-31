@@ -1298,4 +1298,58 @@ struct ObjectCreationTests {
         )
         #expect(result.description == "true,true,true,true,true,true,true,true,true,true,true")
     }
+
+    @Test("recycled loop scopes, closures, and literal objects preserve bindings and collect real cycles")
+    func recycledScopesClosuresAndCycleSafety() throws {
+        let context = JSContext()
+        // 1. Repeated per-iteration loop captures + subsequent `with` scope reuse
+        let captureResult = try context.evaluate(
+            """
+            function runCaptures() {
+                const fns = [];
+                for (let idx = 0; idx < 1200; idx++) fns.push(() => idx);
+                let total = 0;
+                for (const fn of fns) total += fn();
+                return total;
+            }
+            let sum = 0;
+            for (let round = 0; round < 4; round++) sum += runCaptures();
+            let withResult = 0;
+            const box = { alpha: 42 };
+            with (box) {
+                withResult = alpha + (typeof idx === 'undefined' ? 1 : 0);
+            }
+            [sum, withResult].join(',');
+            """
+        )
+        #expect(captureResult.description == "2877600,43")
+
+        // 2. Real object-literal cycle and self-referencing closure cycle are reclaimed by collectCycles
+        let cycleResult = try context.evaluate(
+            """
+            let weakObj, weakClosure;
+            (function () {
+                const a = { v: 1, peer: null };
+                const b = { v: 2, peer: a };
+                a.peer = b;
+                weakObj = new WeakRef(a);
+
+                let selfFn;
+                selfFn = () => selfFn;
+                weakClosure = new WeakRef(selfFn);
+            })();
+            // Interleave short-lived pooled object literals.
+            let node = { v: 0, next: null, tag: 'x' };
+            for (let i = 0; i < 3000; i++) node = { v: i, next: i % 8 ? node : null, tag: 'x' };
+            node.v;
+            """
+        )
+        #expect(cycleResult.description == "2999")
+        let outcome = context.collectCycles()
+        #expect(outcome.reclaimed >= 2)
+        let afterCollect = try context.evaluate(
+            "[weakObj.deref() === undefined, weakClosure.deref() === undefined].join(',')"
+        )
+        #expect(afterCollect.description == "true,true")
+    }
 }
