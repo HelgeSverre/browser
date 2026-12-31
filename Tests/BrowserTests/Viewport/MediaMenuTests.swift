@@ -1,4 +1,5 @@
 import AppKit
+import Automation
 import Interface
 import Testing
 import Web
@@ -242,6 +243,64 @@ extension ViewportTests {
         }
         #expect(!message.isEmpty && browser.downloads.entries.first?.canRetry == true)
         #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func aRightClickFromARemoteClientOpensTheMenuTheUsersOwnWould() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        await load("/media-menu", in: tab)
+        let adapter = BrowserAutomationAdapter(browser: browser)
+        KitMenu.dismiss()
+        defer { KitMenu.dismiss() }
+        let target = tab.id.raw.uuidString
+        // A left press opens nothing.
+        try await adapter.dispatchMouseEvent(
+            targetId: target,
+            event: AutomationMouseEvent(kind: .pressed, x: 100, y: 60, button: "left", buttons: 1)
+        )
+        try await adapter.dispatchMouseEvent(
+            targetId: target,
+            event: AutomationMouseEvent(kind: .released, x: 100, y: 60, button: "left")
+        )
+        #expect(KitMenu.shown?.isShown != true)
+        try await adapter.dispatchMouseEvent(
+            targetId: target,
+            event: AutomationMouseEvent(kind: .pressed, x: 100, y: 60, button: "right", buttons: 2)
+        )
+        let menu = try #require(KitMenu.shown)
+        #expect(menu.isShown && menu.automationIdentifier == "video-menu")
+    }
+
+    @Test func savingALocalFileCopiesItAndAMissingOneFails() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appending(path: "source.bin")
+        try Data([1, 2, 3, 4]).write(to: source)
+        let file = folder.appending(path: "copy.bin")
+        try Data([9]).write(to: file)
+        let tab = browser.openTab()
+        await load("/start", in: tab)
+
+        tab.saveResource(source, to: file)
+        let saved = try #require(browser.downloads.entries.first)
+        await browser.downloads.waitForCompletion(of: saved.id)
+        // The panel has asked about the name, so the file there is replaced.
+        #expect(try Data(contentsOf: file) == Data([1, 2, 3, 4]))
+
+        let other = folder.appending(path: "other.bin")
+        tab.saveResource(folder.appending(path: "missing.bin"), to: other)
+        let failed = try #require(browser.downloads.entries.first { $0.id != saved.id })
+        await browser.downloads.waitForCompletion(of: failed.id)
+        guard case .failed = browser.downloads.entries.first(where: { $0.id == failed.id })?.transferState
+        else {
+            Issue.record("Expected a failed download")
+            return
+        }
+        #expect(!FileManager.default.fileExists(atPath: other.path))
     }
 
     @Test func theViewportShowsOnePictureInPictureAndClosesItWithItsDocument() async throws {

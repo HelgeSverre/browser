@@ -118,7 +118,7 @@ final class MediaMenu: NSObject {
         var source: [NSMenuItem] = []
         if target.canFetchSource, let url = target.source {
             source.append(item("Open \(noun) in new tab", "open", .send(.open(url))))
-            if url.hasScheme(.http, .https) {
+            if url.hasScheme(.http, .https) || url.isFileURL {
                 source.append(item("Save \(noun) as…", "save", .save(url)))
             }
             source.append(item("Copy \(noun) address", "copy-address", .copyAddress(url)))

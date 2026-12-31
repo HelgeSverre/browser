@@ -151,18 +151,27 @@ extension PictureInPictureSource {
 extension Node {
     fileprivate var isMediaElement: Bool { namespace == .html && (tag == "video" || tag == "audio") }
 
-    /// Whether the element shows something of its own at a point inside it: it is a link or in
-    /// one, an image or another replaced element, a form control, or it holds text. An element
-    /// without any of these over a video is part of a player, such as a click shield or a shade.
-    fileprivate var hasContentOfItsOwn: Bool {
+    /// Whether the element is content, or holds any: it is a link or in one, an image or another
+    /// replaced element, a form control, or text sits somewhere inside it. An element with none
+    /// of these over a video is part of a player, such as a click shield or a shade. A container
+    /// of page content counts as content in its empty stretches too, so a video that is only a
+    /// backdrop never takes the menu from the page laid over it.
+    fileprivate var holdsContent: Bool {
+        if flatTreeElementAncestors.contains(where: { $0.tag == "a" && $0["href"] != nil }) { return true }
+        if isContentItself { return true }
+        return flatTreeDescendants.contains { $0.isContentItself }
+    }
+
+    private var isContentItself: Bool {
+        if isText { return data.contains { !$0.isWhitespace } }
+        guard isElement else { return false }
         if namespace == .svg { return true }
         let content: Set<String> = [
             "img", "picture", "canvas", "svg", "iframe", "object", "embed", "input", "button", "select",
             "textarea", "meter", "progress",
         ]
         if namespace == .html, content.contains(tag) { return true }
-        if flatTreeElementAncestors.contains(where: { $0.tag == "a" && $0["href"] != nil }) { return true }
-        return children.contains { $0.isText && $0.data.contains { !$0.isWhitespace } }
+        return tag == "a" && self["href"] != nil
     }
 }
 
@@ -175,7 +184,7 @@ extension ScriptBridge {
         func covered() -> Node? {
             for node in stack() {
                 if node.isMediaElement { return node }
-                if node.hasContentOfItsOwn { return nil }
+                if node.holdsContent { return nil }
             }
             return nil
         }

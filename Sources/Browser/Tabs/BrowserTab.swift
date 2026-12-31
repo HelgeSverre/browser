@@ -936,6 +936,18 @@ final class BrowserTab: Hashable {
         let folder = file.deletingLastPathComponent().lastPathComponent
         let task = Task { [session, current] in
             defer { continuation.finish() }
+            if url.isFileURL {
+                // A local file is copied; there is no server to wait for.
+                do {
+                    let files = FileManager.default
+                    if files.fileExists(atPath: file.path) { try files.removeItem(at: file) }
+                    try files.copyItem(at: url, to: file)
+                    continuation.yield(.completed(destination: file, bytes: nil, summary: "Saved"))
+                } catch {
+                    continuation.yield(.failed(error.localizedDescription))
+                }
+                return
+            }
             continuation.yield(.waiting(detail: "Waiting for \(url.host() ?? url.absoluteString)"))
             do {
                 guard let download = try await session.download(url, to: file, from: current) else {

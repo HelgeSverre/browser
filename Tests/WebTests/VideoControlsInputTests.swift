@@ -417,11 +417,8 @@ struct MediaContextMenuTests {
         #expect(try await rightClick("inlink", at: CGPoint(x: 110, y: 130)) == nil)
         #expect(try await rightClick("button", at: CGPoint(x: 30, y: 170)) == nil)
         #expect(try await rightClick("picture", at: CGPoint(x: 110, y: 170)) == nil)
-        // Beside that content, only its empty container is above the video.
-        #expect(
-            try await rightClick("content", at: CGPoint(x: 190, y: 105))
-                == ObjectIdentifier(try node("backdrop"))
-        )
+        // An empty stretch of the container that holds that content is the page's as well.
+        #expect(try await rightClick("content", at: CGPoint(x: 190, y: 105)) == nil)
         // No media element is painted under this point.
         #expect(try await rightClick("content", at: CGPoint(x: 250, y: 250)) == nil)
     }
