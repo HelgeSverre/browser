@@ -291,9 +291,15 @@ logs=.build/agent-test
 mkdir -p "$logs"
 find "$logs" -name '*.log' -mtime +1 -delete
 
+# Swift Testing marks progress with ◇: a test or a case of a parameterized test that started or
+# passed. Such a line repeats the case's arguments, which may hold any text, "error:" included,
+# so it is never read as a failure.
+progress=$'^(\x1b\\[[0-9;]*m)?◇'
+
 report() {
     if [[ -n $verbose ]]; then cat; return; fi
-    grep --line-buffered -E 'error:|atal error|✘|↳|Another instance of SwiftPM|(Test run with|Executed) [1-9][0-9]* test' \
+    grep --line-buffered -vE "$progress" \
+        | grep --line-buffered -E 'error:|atal error|✘|↳|Another instance of SwiftPM|(Test run with|Executed) [1-9][0-9]* test' \
         | grep --line-buffered -vE '↳ (Testing Library Version|Target Platform):' || true
 }
 
@@ -388,7 +394,8 @@ for product in $products; do
     if ((code)); then
         result=$code
         # A crash or a failed launch may print none of the lines above.
-        [[ -n $verbose ]] || grep -qE 'error:|✘' "$log" || tail -n 20 "$log"
+        # Read the whole pipe. An early match with grep -q can give the first grep SIGPIPE under pipefail.
+        [[ -n $verbose ]] || grep -vE "$progress" "$log" | grep -E 'error:|✘' >/dev/null || tail -n 20 "$log"
     elif ! grep -qE '(Test run with|Executed) [1-9][0-9]* test' "$log"; then
         # swift test exits 0 when a filter matches nothing.
         echo "agent/test: no test ran in $product" >&2
