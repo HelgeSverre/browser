@@ -1020,6 +1020,62 @@ import Web
         #expect(try await currentScroll() == "200")
     }
 
+    @Test func scriptedScrollAnchorsAcrossAResizeBeforeOrAfterPaint() async throws {
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 200)
+
+        func position(
+            shrinkingBy amount: Int,
+            paintFirst: Bool = false,
+            consumeRequest: Bool = false,
+            anchoring: Bool = true,
+            laterScroll: Bool = false
+        ) async throws -> String {
+            let page = Page(
+                html: """
+                    <style>
+                      html { overflow-anchor: \(anchoring ? "auto" : "none") }
+                      body { margin:0 } header { position:sticky; top:0; height:80px }
+                      main { height:600px }
+                    </style>
+                    <div style="height:200px"></div><header></header><main></main>
+                    <script>
+                      addEventListener("scroll", () => {
+                        document.querySelector("header").style.height = "\(80 - amount)px";
+                        \(laterScroll ? "scrollTo(0, 280)" : "")
+                      }, {once:true});
+                    </script>
+                    """,
+                url: origin
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, viewport: .init(size: viewport))
+            _ = page.layout(viewport: viewport, scroll: 0)
+            _ = try await page.evaluateConsole("scrollTo(0,240)", in: page.console, session: session)
+            // A host can consume a request before drawing, or take it at paint time.
+            let current = consumeRequest || paintFirst ? try #require(page.takeRequestedScroll()) : 0
+            if paintFirst { _ = page.makeLayout(viewport: viewport).paint(scroll: current) }
+            while try await page.runDueTask(session: session) != nil {}
+            let layout = page.makeLayout(viewport: viewport)
+            let offset = page.takeRequestedScroll(in: layout, preserving: current) ?? current
+            _ = layout.paint(scroll: offset)
+            _ = try await page.evaluateConsole(
+                "document.title = [scrollY, document.querySelector('main').getBoundingClientRect().top].join(',')",
+                in: page.console,
+                session: session
+            )
+            #expect(page.diagnostics.isEmpty)
+            return page.title
+        }
+
+        // The first row starts 40px below the viewport edge at the requested offset.
+        #expect(try await position(shrinkingBy: 20) == "220,40")
+        #expect(try await position(shrinkingBy: 32, consumeRequest: true) == "208,40")
+        #expect(try await position(shrinkingBy: 32, paintFirst: true) == "208,40")
+        #expect(try await position(shrinkingBy: 32, anchoring: false) == "240,8")
+        #expect(try await position(shrinkingBy: 20, laterScroll: true) == "280,-20")
+    }
+
     @Test func cssEscapeSerializesIdentifiersForSelectors() async throws {
         let page = Page(
             html: """

@@ -1388,13 +1388,7 @@ extension Page {
                 if remaining.dy != 0 {
                     let maxScroll = max(0, layout.contentHeight - viewport.height)
                     newScroll = min(max(0, scroll + remaining.dy), maxScroll)
-                    if clientGeometry?.scrollViewport(to: newScroll) == true,
-                        let moved = clientGeometry?.viewport
-                    {
-                        // Wheel input can trigger a scroll handler before another
-                        // paint. Select the anchor using the pre-handler layout.
-                        recordScroll(in: layout, viewport: moved)
-                    }
+                    _ = clientGeometry?.scrollViewport(to: newScroll)
                 }
             }
             return (update, newScroll)

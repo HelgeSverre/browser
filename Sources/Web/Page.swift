@@ -1085,6 +1085,9 @@ public final class Page {
             guard let self else { return nil }
             return (self.styleSheet, self.timeline)
         }
+        geometry.didRequestViewportScroll = { [weak self] layout, viewport in
+            self?.recordScroll(in: layout, viewport: viewport)
+        }
         geometry.trace = forcedLayoutTrace
         geometry.now = frameClock
         clientGeometry = geometry
@@ -1210,7 +1213,7 @@ public final class Page {
             && clientGeometry?.viewport?.scroll == location.history.scroll
     }
 
-    func recordScroll(in layout: LayoutEngine, viewport: LayoutViewport) {
+    private func recordScroll(in layout: LayoutEngine, viewport: LayoutViewport) {
         location.history.scroll = viewport.scroll
         scrollAnchor = layout.scrollAnchor(in: viewport)
     }
@@ -1227,22 +1230,30 @@ public final class Page {
         preserving scroll: Double? = nil
     ) -> Double? {
         defer { location.pendingScroll = nil }
-        if let requested = takeRequestedScroll() ?? explicit { return requested }
+        if let requested = takeRequestedScroll() {
+            guard needsScrollAnchorUpdate else { return requested }
+            return adjustedScroll(in: layout, preserving: requested) ?? requested
+        }
+        if let explicit { return explicit }
         switch location.pendingScroll {
         case .position(let offset): return offset
         case .fragment(let fragment):
             return layout.fragmentScrollOffset(fragment, from: history.scroll ?? 0)
         case nil:
-            guard let scroll, scroll > 0, scroll == location.history.scroll,
-                let anchor = scrollAnchor, let viewport = clientGeometry?.viewport
-            else { return nil }
-            let adjusted = layout.anchoredScrollOffset(
-                for: anchor,
-                from: scroll,
-                viewportHeight: viewport.size.height
-            )
-            return adjusted == scroll ? nil : adjusted
+            return adjustedScroll(in: layout, preserving: scroll)
         }
+    }
+
+    private func adjustedScroll(in layout: LayoutEngine, preserving scroll: Double?) -> Double? {
+        guard let scroll, scroll > 0, scroll == location.history.scroll,
+            let anchor = scrollAnchor, let viewport = clientGeometry?.viewport
+        else { return nil }
+        let adjusted = layout.anchoredScrollOffset(
+            for: anchor,
+            from: scroll,
+            viewportHeight: viewport.size.height
+        )
+        return adjusted == scroll ? nil : adjusted
     }
 
     public func layout(
