@@ -77,7 +77,11 @@ package final class WebAssemblyHost {
         var bounds = MemoryBuffer.executionLimits(in: context)
         bounds.fuel = fuel
         limits = bounds
-        execution = WebAssemblyExecutionContext(limits: bounds, propagatesExceptions: true) {
+        execution = WebAssemblyExecutionContext(
+            limits: bounds,
+            propagatesExceptions: true,
+            makeCodeAllocator: { [weak context] in context?.makeWasmCodeAllocator() }
+        ) {
             [weak context] in
             Task.isCancelled || context?.interruptionRequested != false
         }
