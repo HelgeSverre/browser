@@ -6012,20 +6012,15 @@
                     asm.blr(.x9)
                     asm.bind(getterScopesDone)
                 }
-                emitAddress(
-                    into: .x0,
-                    base: Self.rRegs,
-                    offset: JSBytecode.functionRegister * MemoryLayout<JSValue>.stride
-                )
-                asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
-                asm.blr(.x9)
-                emitAddress(
-                    into: .x0,
-                    base: Self.rRegs,
-                    offset: JSBytecode.thisRegister * MemoryLayout<JSValue>.stride
-                )
-                asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
-                asm.blr(.x9)
+                // A getter or a direct call from Tier 2 can return one of these slots.
+                // The shared return path moves and clears the source itself.
+                for register in [JSBytecode.functionRegister, JSBytecode.thisRegister] {
+                    let offset = register * MemoryLayout<JSValue>.stride
+                    if offset == src { continue }
+                    emitAddress(into: .x0, base: Self.rRegs, offset: offset)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
+                    asm.blr(.x9)
+                }
                 asm.b(getterNoDirectFP)
 
                 asm.bind(normalFlags)
