@@ -92,6 +92,111 @@ extension ViewportTests {
         #expect(first.permissions.state(of: .camera, origin: origin) == .denied)
     }
 
+    @Test func aRequestToShareNamesTheSiteOffersNothingToAllowAndCanBeCancelledOrTriedAgain() async throws {
+        let browser = makeBrowser()
+        let (window, tab) = try openWindow(browser)
+        defer { tab.close() }
+        await load("/start", in: tab)
+        let actions = Mutex<[TabPermissions.SurfaceAction]>([])
+        let id = UUID()
+        func pickerOpens() {
+            tab.permissions.choosingSurface(id, origin: origin) { action in
+                actions.withLock { $0.append(action) }
+            }
+        }
+
+        // While the macOS picker is open the window names the site. The picker is the only consent.
+        pickerOpens()
+        #expect(window.address.chips.map(\.title) == ["Choosing what to share"])
+        #expect(window.address.chips.map(\.tone) == [.ask])
+        #expect(PermissionCopy.indicator(for: tab.permissions, isShown: true) == .none)
+        window.address.chips[0].performPress()
+        var prompt = try #require(window.permissionPanel.prompt)
+        #expect(prompt.model.title == "Choose what example.test can see")
+        #expect(prompt.model.actions.map(\.title) == ["Cancel"])
+        #expect(prompt.model.middleActions.isEmpty)
+        #expect(prompt.model.remember == nil)
+        #expect(prompt.model.facts.map(\.label) == ["Microphone", "Speaker", "Computer audio"])
+        #expect(prompt.model.facts.map(\.value) == ["Not in use", "System default", "Not shared"])
+
+        // macOS refuses the browser: the open prompt changes and the page keeps waiting.
+        tab.permissions.surfaceWithheld(id)
+        #expect(window.address.chips.map(\.title) == ["Screen sharing turned off"])
+        #expect(window.address.chips.map(\.tone) == [.quiet])
+        #expect(prompt.model.title == "Browser can’t share your screen")
+        #expect(prompt.model.middleActions.map(\.title) == ["Open System Settings"])
+        #expect(prompt.firstKeyView !== (try promptButton("retry", in: window)))
+        try promptButton("retry", in: window).performPress()
+        #expect(actions.withLock { $0 } == [.retry])
+        #expect(tab.permissions.pending.count == 1, "Trying again keeps the request.")
+
+        pickerOpens()
+        #expect(window.address.chips.map(\.title) == ["Choosing what to share"])
+        window.address.chips[0].performPress()
+        prompt = try #require(window.permissionPanel.prompt)
+        try promptButton("not-now", in: window).performPress()
+        #expect(actions.withLock { $0 } == [.retry, .cancel])
+        #expect(tab.permissions.pending.isEmpty)
+        #expect(window.address.chips.isEmpty, "Cancelling leaves no sign of sharing.")
+        #expect(window.permissionPanel.subject == nil)
+    }
+
+    @Test func sharingDuringACallShowsBothAndEachHasItsOwnStop() async throws {
+        let browser = makeBrowser()
+        let (window, tab) = try openWindow(browser)
+        defer { tab.close() }
+        await load("/start", in: tab)
+        tab.permissions.began(.microphone, origin: origin)
+        tab.permissions.began(.screen, origin: origin)
+        await eventually { window.address.chips.count == 2 }
+        #expect(window.address.chips.map(\.title) == ["In use", "Sharing"])
+        #expect(window.address.chips.map(\.tone) == [.live, .live])
+
+        window.address.chips[1].performPress()
+        let panel = try #require(window.permissionPanel.prompt)
+        #expect(panel.model.title == "example.test can see what you share and is using your microphone")
+        #expect(panel.model.middleActions.map(\.title) == ["Stop Sharing", "Stop Microphone"])
+        #expect(panel.model.middleActions.map(\.identifier) == ["stop-sharing", "stop"])
+        #expect(panel.model.facts.last?.value == "Not shared")
+
+        // When the share ends the call's devices stay, and so does their sign.
+        tab.permissions.ended(.screen, origin: origin)
+        await eventually { window.address.chips.count == 1 }
+        #expect(window.address.chips.map(\.title) == ["In use"])
+        #expect(panel.model.title == "example.test is using your microphone")
+        #expect(panel.model.middleActions.map(\.title) == ["Stop Microphone"])
+        #expect(panel.model.facts.isEmpty)
+    }
+
+    @Test(arguments: [
+        (SharedSurface(kind: .window, name: "Notes", owner: "Editor"), "one of your windows", "Notes"),
+        (SharedSurface(kind: .window), "one of your windows", "A window"),
+        (SharedSurface(kind: .screen), "your screen", "Entire screen"),
+        (SharedSurface(kind: .application, name: "Editor"), "one of your apps", "Editor"),
+        (SharedSurface(kind: .unknown), "what you share", "A window or screen"),
+    ])
+    func theSitePanelSaysWhatIsSharedAndWhichSoundGoesAlong(
+        surface: SharedSurface,
+        seen: String,
+        named: String
+    ) {
+        let sound = PermissionCopy.Sound(microphone: "Headset", outputs: ["Desk speakers", "Headphones"])
+        let model = PermissionCopy.sitePanel(
+            for: origin,
+            live: [.screen],
+            refused: [],
+            shared: [surface],
+            sound: sound,
+            rows: []
+        )
+        #expect(model.title == "example.test can see \(seen)")
+        #expect(model.sources.map(\.title) == [named])
+        #expect(model.details[0].contains("everything on that screen") == (surface.kind == .screen))
+        #expect(model.facts.map(\.value) == ["Headset", "Desk speakers, Headphones", "Not shared"])
+        #expect(model.middleActions.map(\.title) == ["Stop Sharing"])
+        #expect(model.middleActions.map(\.kind) == [.destructive])
+    }
+
     @Test func leavingTheSiteEndsWhatWasAllowedForTheVisitAndARefusalShowsAsBlocked() async throws {
         let browser = makeBrowser()
         let (window, tab) = try openWindow(browser)

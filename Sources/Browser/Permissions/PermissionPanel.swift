@@ -56,7 +56,12 @@ final class PermissionPanel {
         guard let tab, let subject, isShown else { return }
         switch subject {
         case .request(let id):
-            if !tab.permissions.pending.contains(where: { $0.id == id }) { close() }
+            guard let request = tab.permissions.pending.first(where: { $0.id == id }) else { return close() }
+            // A request to share changes while it waits: macOS may refuse, and the sound may change.
+            if case .surface = request.kind {
+                prompt?.model = model(for: request)
+                fit()
+            }
         case .site(let site):
             guard tab.site == site else { return close() }
             prompt?.model = siteModel(for: site, in: tab)
@@ -109,6 +114,9 @@ final class PermissionPanel {
         preview?.stop()
         preview = nil
         if let request, reason == .escape || reason == .outsidePress {
+            // While the macOS picker is open, a press elsewhere may be the user reaching for the
+            // window to share, so only Escape cancels.
+            if case .surface(.choosing) = request.kind, reason != .escape { return onClose() }
             tab?.permissions.dismiss(request)
         }
         onClose()
@@ -140,7 +148,7 @@ final class PermissionPanel {
                 )
             }
         }
-        return PermissionCopy.prompt(for: request, devices: choices, withheld: withheld)
+        return PermissionCopy.prompt(for: request, devices: choices, withheld: withheld, sound: tab.sound)
     }
 
     private func siteModel(for site: String, in tab: BrowserTab) -> PermissionPromptModel {
@@ -149,7 +157,8 @@ final class PermissionPanel {
             for: site,
             live: tab.permissions.live.map(\.capability),
             refused: tab.permissions.refused(for: site),
-            sharedSurface: tab.sharedSurface,
+            shared: tab.sharedSurfaces,
+            sound: tab.sound,
             rows: rows
         )
     }
@@ -169,8 +178,13 @@ final class PermissionPanel {
         let request = shownRequest
         let remember = prompt?.isRemembering == true
         let choice = choice
+        // Each running capture has its own button, so ending a share leaves the call's devices on.
         if action == "stop" {
-            tab.stopCapture(Set(tab.permissions.live.map(\.capability)))
+            tab.stopCapture([.camera, .microphone])
+            return
+        }
+        if action == "stop-sharing" {
+            tab.stopCapture([.screen])
             return
         }
         // Answering shows the next waiting request at once, so this one has to be gone first.
@@ -189,10 +203,16 @@ final class PermissionPanel {
             if let request { tab.permissions.choose(choice, for: request) }
         case "not-now":
             if let request { tab.permissions.dismiss(request) }
+        case "retry":
+            // The request shows again as soon as the picker reopens.
+            if let request { tab.permissions.retry(request) }
         case "open-system-settings":
             // The request keeps waiting behind its chip while the user is in System Settings.
+            let capabilities = request?.capabilities ?? []
             let pane =
-                request?.capabilities.contains(.camera) == true ? "Privacy_Camera" : "Privacy_Microphone"
+                capabilities.contains(.screen)
+                ? "Privacy_ScreenCapture"
+                : capabilities.contains(.camera) ? "Privacy_Camera" : "Privacy_Microphone"
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
                 NSWorkspace.shared.open(url)
             }

@@ -22,6 +22,14 @@ enum PermissionCopy {
         let selected: Int
     }
 
+    /// The sound that goes to and from a page, as the prompts about sharing state it.
+    struct Sound: Equatable {
+        /// The microphone the page records. Nil when it records none.
+        var microphone: String?
+        /// The outputs the user chose for the site. Empty when it plays on the system default.
+        var outputs: [String] = []
+    }
+
     /// The capabilities whose answer the site panel lists, in the order shown.
     static let listed: [SiteCapability] = [.camera, .microphone, .location, .notifications, .clipboardRead]
 
@@ -34,7 +42,7 @@ enum PermissionCopy {
         switch capability {
         case .camera: off ? .cameraOff : .camera
         case .microphone: off ? .microphoneOff : .microphone
-        case .screen: .screen
+        case .screen: off ? .screenOff : .screen
         case .soundOutput: .speaker
         case .location: .location
         case .notifications: .bell
@@ -78,13 +86,15 @@ enum PermissionCopy {
 
     /// The prompt for a waiting request. `devices` names the connected inputs per capability, with the
     /// chosen one's index. `withheld` lists the capabilities macOS has turned off for the browser.
-    static func prompt(
+    @MainActor static func prompt(
         for request: TabPermissions.Request,
         devices: [SiteCapability: (names: [String], selected: Int)],
-        withheld: [SiteCapability]
+        withheld: [SiteCapability],
+        sound: Sound = Sound()
     ) -> PermissionPromptModel {
         let site = name(of: request.origin)
         let capabilities = request.capabilities
+        if case .surface(let stage) = request.kind { return sharing(stage, site: site, sound: sound) }
         guard withheld.isEmpty else {
             var model = PermissionPromptModel(
                 icon: icon(for: withheld[0], off: true),
@@ -148,6 +158,103 @@ enum PermissionCopy {
         return model
     }
 
+    /// The request to share a window or screen. It has nothing to allow: the user consents by
+    /// picking in the macOS picker, so this names the site, states which sound goes along and offers
+    /// to cancel. When macOS refuses the browser, it offers the way to System Settings and another try.
+    static func sharing(
+        _ stage: TabPermissions.Request.SurfaceStage,
+        site: String,
+        sound: Sound
+    ) -> PermissionPromptModel {
+        var model: PermissionPromptModel
+        switch stage {
+        case .choosing:
+            model = PermissionPromptModel(icon: .screen, tone: .ask, title: "Choose what \(site) can see")
+            model.details = [
+                "Pick a window or screen in the macOS picker. The site sees only that, until you stop sharing."
+            ]
+            model.factsTitle = soundTitle
+            model.facts = facts(for: sound)
+            model.actions = [.init(title: "Cancel", kind: .secondary, identifier: "not-now")]
+        case .withheld:
+            model = PermissionPromptModel(
+                icon: .screenOff,
+                tone: .quiet,
+                title: "Browser can’t share your screen"
+            )
+            model.details = [
+                "macOS has screen recording turned off for Browser. "
+                    + "\(site) keeps waiting until you try again or close this.",
+                "macOS may ask you to reopen Browser after you turn it on.",
+            ]
+            model.middleActions = [
+                .init(title: "Open System Settings", kind: .secondary, identifier: "open-system-settings")
+            ]
+            model.actions = [
+                .init(title: "Not Now", kind: .secondary, identifier: "not-now"),
+                .init(title: "Try Again", kind: .primary, identifier: "retry"),
+            ]
+        }
+        return model
+    }
+
+    static let soundTitle = "Sound"
+
+    /// Which sound goes along with sharing: the microphone and the speaker stay as the page set them
+    /// up, and what the computer plays is never part of a shared window or screen.
+    static func facts(for sound: Sound) -> [PermissionPromptModel.Fact] {
+        [
+            .init(
+                icon: sound.microphone == nil ? .microphoneOff : .microphone,
+                label: "Microphone",
+                value: sound.microphone ?? "Not in use",
+                identifier: "sound.microphone"
+            ),
+            .init(
+                icon: .speaker,
+                label: "Speaker",
+                value: sound.outputs.isEmpty ? "System default" : sound.outputs.joined(separator: ", "),
+                identifier: "sound.speaker"
+            ),
+            .init(icon: .audio, label: "Computer audio", value: "Not shared", identifier: "sound.computer"),
+        ]
+    }
+
+    /// What the site sees, after "can see".
+    private static func seen(_ surfaces: [SharedSurface]) -> String {
+        guard surfaces.count == 1 else { return "what you share" }
+        return switch surfaces[0].kind {
+        case .window: "one of your windows"
+        case .screen: "your screen"
+        case .application: "one of your apps"
+        case .unknown: "what you share"
+        }
+    }
+
+    /// What is shared, after "Sharing".
+    private static func shared(_ surfaces: [SharedSurface]) -> String {
+        guard surfaces.count == 1 else { return "" }
+        return switch surfaces[0].kind {
+        case .window: " a window"
+        case .screen: " a screen"
+        case .application: " an app"
+        case .unknown: ""
+        }
+    }
+
+    private static func source(_ surface: SharedSurface) -> PermissionPromptModel.Source {
+        switch surface.kind {
+        case .window:
+            .init(
+                title: surface.name ?? "A window",
+                detail: surface.owner.map { "Window in \($0)" } ?? "Window on this Mac"
+            )
+        case .screen: .init(title: "Entire screen", detail: "Everything on one display")
+        case .application: .init(title: surface.name ?? "An app", detail: "Every window of this app")
+        case .unknown: .init(title: "A window or screen", detail: "Shared from this Mac")
+        }
+    }
+
     /// The selector rows of the site panel for `origin`.
     static func rows(for origin: String, in permissions: TabPermissions) -> [Row] {
         listed.map { capability in
@@ -171,27 +278,46 @@ enum PermissionCopy {
         for origin: String,
         live: [SiteCapability],
         refused: [SiteCapability],
-        sharedSurface: String?,
+        shared: [SharedSurface] = [],
+        sound: Sound = Sound(),
         rows: [Row]
     ) -> PermissionPromptModel {
         let site = name(of: origin)
         let inputs = live.filter { $0 == .camera || $0 == .microphone }
+        let stopInputs = PermissionPromptModel.Action(
+            title: "Stop " + inputs.map { sentenceCase(noun(for: $0)) }.joined(separator: " and "),
+            kind: .secondary,
+            identifier: "stop"
+        )
         var model: PermissionPromptModel
-        if !inputs.isEmpty {
+        if live.contains(.screen) {
+            // Sharing comes first: it shows more than a camera does. Each capture has its own stop.
+            let using = inputs.isEmpty ? "" : " and is using your \(list(inputs))"
+            model = PermissionPromptModel(
+                icon: .screen,
+                tone: .live,
+                title: "\(site) can see \(seen(shared))\(using)"
+            )
+            model.details = [
+                shared.contains { $0.kind == .screen }
+                    ? "You chose it in the macOS picker. The site sees everything on that screen, "
+                        + "notifications included."
+                    : "You chose it in the macOS picker. The site sees nothing else on your screen."
+            ]
+            model.sources = shared.isEmpty ? [source(SharedSurface(kind: .unknown))] : shared.map(source)
+            model.factsTitle = soundTitle
+            model.facts = facts(for: sound)
+            model.middleActions = [
+                .init(title: "Stop Sharing", kind: .destructive, identifier: "stop-sharing")
+            ]
+            if !inputs.isEmpty { model.middleActions.append(stopInputs) }
+        } else if !inputs.isEmpty {
             model = PermissionPromptModel(
                 icon: icon(for: inputs[0]),
                 tone: .live,
                 title: "\(site) is using your \(list(inputs))"
             )
-            let title = "Stop " + inputs.map { sentenceCase(noun(for: $0)) }.joined(separator: " and ")
-            model.middleAction = .init(title: title, kind: .secondary, identifier: "stop")
-        } else if live.contains(.screen) {
-            model = PermissionPromptModel(icon: .screen, tone: .live, title: "\(site) can see what you share")
-            model.details = ["You chose it in the macOS picker. The site sees nothing else on your screen."]
-            model.sources = [
-                .init(title: sharedSurface ?? "A window or screen", detail: "Shared from this Mac")
-            ]
-            model.middleAction = .init(title: "Stop Sharing", kind: .destructive, identifier: "stop")
+            model.middleActions = [stopInputs]
         } else if !refused.isEmpty {
             model = PermissionPromptModel(
                 icon: icon(for: refused[0], off: true),
@@ -219,7 +345,11 @@ enum PermissionCopy {
     }
 
     /// The chips the address field shows for a tab on `site`.
-    @MainActor static func chips(for permissions: TabPermissions, site: String?) -> [Chip] {
+    @MainActor static func chips(
+        for permissions: TabPermissions,
+        site: String?,
+        shared: [SharedSurface] = []
+    ) -> [Chip] {
         var chips: [Chip] = []
         let live = permissions.live.map(\.capability)
         let inputs = live.filter { $0 == .camera || $0 == .microphone }
@@ -229,9 +359,30 @@ enum PermissionCopy {
             )
         }
         if live.contains(.screen) {
-            chips.append(Chip(target: .site, icons: [.screen], title: "Sharing", tone: .live))
+            chips.append(
+                Chip(target: .site, icons: [.screen], title: "Sharing" + self.shared(shared), tone: .live)
+            )
         }
         for request in permissions.pending {
+            if case .surface(let stage) = request.kind {
+                // The macOS picker is open, or macOS refused the browser.
+                chips.append(
+                    stage == .choosing
+                        ? Chip(
+                            target: .request(request.id),
+                            icons: [.screen],
+                            title: "Choosing what to share",
+                            tone: .ask
+                        )
+                        : Chip(
+                            target: .request(request.id),
+                            icons: [.screenOff],
+                            title: "Screen sharing turned off",
+                            tone: .quiet
+                        )
+                )
+                continue
+            }
             chips.append(
                 Chip(
                     target: .request(request.id),
@@ -260,13 +411,20 @@ enum PermissionCopy {
 
     /// What a tab item shows for the tab: running capture, or a request waiting in a tab that is not
     /// in front.
-    @MainActor static func indicator(for permissions: TabPermissions, isShown: Bool) -> TabIndicator {
+    @MainActor static func indicator(
+        for permissions: TabPermissions,
+        isShown: Bool,
+        shared: [SharedSurface] = []
+    ) -> TabIndicator {
         let live = permissions.live.map(\.capability)
         let inputs = live.filter { $0 == .camera || $0 == .microphone }
         if let first = inputs.first {
             return .capture(icon(for: first), label: "Using the \(list(inputs))")
         }
-        if live.contains(.screen) { return .capture(.screen, label: "Sharing a window or screen") }
+        if live.contains(.screen) {
+            let what = self.shared(shared)
+            return .capture(.screen, label: "Sharing" + (what.isEmpty ? " a window or screen" : what))
+        }
         if !isShown, permissions.pending.contains(where: { !$0.isQuiet }) { return .waiting }
         return .none
     }

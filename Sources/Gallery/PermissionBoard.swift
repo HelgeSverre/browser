@@ -181,11 +181,13 @@ extension Board {
         )
         inUse.width = PermissionPromptStyle.wideWidth
         inUse.devices = [camera(preview: false), microphone]
-        inUse.middleAction = Model.Action(
-            title: "Stop Camera and Microphone",
-            kind: .secondary,
-            identifier: "stop"
-        )
+        inUse.middleActions = [
+            Model.Action(
+                title: "Stop Camera and Microphone",
+                kind: .secondary,
+                identifier: "stop"
+            )
+        ]
         inUse.permissionsTitle = "Permissions for this site"
         inUse.permissions = [
             permission(.camera, "Camera", "Allowed this time"),

@@ -67,8 +67,11 @@ final class BrowserTab: Hashable {
         return HTTPOrigin(current)?.serialized
     }
 
-    /// The name of the window or screen a page in this tab shares.
-    var sharedSurface: String? { mediaCapture.sharedSurface }
+    /// The windows and screens a page in this tab shares.
+    var sharedSurfaces: [SharedSurface] { mediaCapture.sharedSurfaces }
+
+    /// The microphone the page records and the outputs chosen for it.
+    var sound: PermissionCopy.Sound { mediaCapture.sound(for: site) }
 
     /// Ends running capture, as the site panel's Stop button asks.
     func stopCapture(_ capabilities: Set<SiteCapability>) {
