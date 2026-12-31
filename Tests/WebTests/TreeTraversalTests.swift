@@ -1130,8 +1130,24 @@ import Testing
             const child = document.createElement("i");
             child.className = "inside";
             host.append(child);
-            check(host.getElementsByTagName("i")[0] === child, "element tag receiver");
-            check(host.getElementsByClassName("inside")[0] === child, "element class receiver");
+            const inside = host.getElementsByClassName("inside");
+            const items = host.getElementsByTagNameNS("*", "i");
+            const named = document.getElementsByName("selected");
+            check(host.getElementsByTagName("i")[0] === child && items[0] === child, "element tag receiver");
+            check(inside[0] === child && !named.length, "element class receiver");
+            child.className = "";
+            child.setAttribute("name", "selected");
+            check(inside.item(0) === null && named[0] === child, "attribute change");
+            host.remove();
+            check(!named.length && items.length === 1, "detached scope");
+            other.adoptNode(host);
+            child.remove();
+            document.adoptNode(host);
+            check(!items.length, "detached round trip");
+            other.body.append(host);
+            host.append(marker);
+            marker.className = "inside";
+            check(inside.length === 1 && inside.item(0) === marker, "adopted scope");
             check(tags.length === 1 && classes.length === 1, "arity");
             check(rejects("TypeError", () => tags.call(document.createTextNode("x"), "i")), "invalid receiver");
             """

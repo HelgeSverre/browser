@@ -15,8 +15,39 @@ enum CollectionKind {
     }
 }
 
+/// An iteration reads length and each index in turn. Walk the subtree once
+/// per document revision. Weak entries let removed elements die even when
+/// the script keeps the list without reading it again.
+final class LiveElementIndex {
+    struct Entry {
+        weak var node: Node?
+    }
+
+    private let root: Node
+    private weak var document: Node?
+    private var revision: UInt64 = 0
+    private var entries: [Entry] = []
+
+    init(_ root: Node) {
+        self.root = root
+    }
+
+    // A detached root can move between documents and back without changing
+    // the original document's revision. Query it directly until reconnected.
+    func matches(_ nodes: () -> [Node]) -> [Entry]? {
+        guard root.isConnected, let owner = root.nodeDocument else { return nil }
+        if document !== owner || revision != owner.selectorRevision {
+            entries = nodes().map { Entry(node: $0) }
+            document = owner
+            revision = owner.selectorRevision
+        }
+        return entries
+    }
+}
+
 final class CollectionSource: JSReferenceHolder {
     let kind: CollectionKind
+    let index: LiveElementIndex?
     let nodes: () -> [Node]
     weak var snapshotBridge: ScriptBridge?
 
@@ -27,7 +58,8 @@ final class CollectionSource: JSReferenceHolder {
         }
     }
 
-    init(_ kind: CollectionKind, _ nodes: @escaping () -> [Node]) {
+    init(_ kind: CollectionKind, queryRoot: Node?, _ nodes: @escaping () -> [Node]) {
+        self.index = queryRoot.map(LiveElementIndex.init)
         self.kind = kind
         self.nodes = nodes
     }
@@ -65,11 +97,14 @@ struct CollectionInterfaces {
         let context = bridge.context
         func installList(_ interface: JSHostInterface, named: Bool) {
             interface.getter("length") { receiver in
-                .number(Double(try CollectionSource.from(receiver, named: named).nodes().count))
+                let source = try CollectionSource.from(receiver, named: named)
+                let count = source.index?.matches(source.nodes)?.count ?? source.nodes().count
+                return .number(Double(count))
             }
             interface.method("item", length: 1) { [weak bridge] receiver, arguments in
                 let source = try CollectionSource.from(receiver, named: named)
-                return try bridge?.collectionItem(arguments, nodes: source.nodes) ?? .null
+                return try bridge?.collectionItem(arguments, cache: source.index, nodes: source.nodes)
+                    ?? .null
             }
         }
 
@@ -165,9 +200,9 @@ extension ScriptBridge {
             guard let value = arguments.first else { throw JSError.type("Missing element name") }
             let name = try context.domString(value)
             let attribute = QualifiedName("name")
-            return makeCollection(.nodeList, owner: cachedWrapper(for: document)) {
-                document.descendants.filter {
-                    $0.isElement && $0.namespace == .html && $0.attributeList[dom: attribute] == name
+            return makeCollection(.nodeList, owner: cachedWrapper(for: document), queryRoot: document) {
+                document.matchingElementDescendants {
+                    $0.namespace == .html && $0.attributeList[dom: attribute] == name
                 }
             }
         }
@@ -188,10 +223,9 @@ extension ScriptBridge {
             let scope = try wrappedParent(receiver, as: kind)
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
             let htmlName = name.asciiLowercased
-            return makeCollection(owner: cachedWrapper(for: scope)) {
-                scope.descendants.filter {
-                    $0.isElement
-                        && (name == "*" || $0.qualifiedName == ($0.usesHTMLCasing ? htmlName : name))
+            return makeCollection(owner: cachedWrapper(for: scope), queryRoot: scope) {
+                scope.matchingElementDescendants {
+                    name == "*" || $0.qualifiedName == ($0.usesHTMLCasing ? htmlName : name)
                 }
             }
         }
@@ -208,9 +242,8 @@ extension ScriptBridge {
                 requestedNamespace = value.isEmpty ? nil : value
             }
             let localName = try context.string(arguments[1])
-            return makeCollection(owner: cachedWrapper(for: scope)) {
-                scope.descendants.filter { node in
-                    guard node.isElement else { return false }
+            return makeCollection(owner: cachedWrapper(for: scope), queryRoot: scope) {
+                scope.matchingElementDescendants { node in
                     let nsMatches = requestedNamespace == "*" || node.namespace.uri == requestedNamespace
                     let nameMatches = localName == "*" || node.tag == localName
                     return nsMatches && nameMatches
@@ -223,9 +256,9 @@ extension ScriptBridge {
             let scope = try wrappedParent(receiver, as: kind)
             guard let source = arguments.first?.description else { throw JSError.type("Missing class names") }
             let requested = classTokens(source)
-            return makeCollection(owner: cachedWrapper(for: scope)) {
+            return makeCollection(owner: cachedWrapper(for: scope), queryRoot: scope) {
                 guard !requested.isEmpty else { return [] }
-                return scope.descendants.filter { node in
+                return scope.matchingElementDescendants { node in
                     guard node.namespace == .html else { return false }
                     let classes = Set(classTokens(node["class"] ?? ""))
                     return requested.allSatisfy(classes.contains)
@@ -328,12 +361,22 @@ extension ScriptBridge {
         return names
     }
 
-    func collectionItem(_ arguments: [JSValue], nodes: () -> [Node]) throws -> JSValue {
+    func collectionItem(_ arguments: [JSValue], cache: LiveElementIndex? = nil, nodes: () -> [Node]) throws
+        -> JSValue
+    {
         guard let value = arguments.first else { throw JSError.type("Missing index") }
         let index = Int(try context.int32(value))
+        return wrap(Self.collectionNode(at: index, cache: cache, nodes: nodes))
+    }
+
+    private static func collectionNode(at position: Int, cache: LiveElementIndex?, nodes: () -> [Node])
+        -> Node?
+    {
+        if let entries = cache?.matches(nodes) {
+            return entries.indices.contains(position) ? entries[position].node : nil
+        }
         let entries = nodes()
-        guard entries.indices.contains(index) else { return .null }
-        return wrap(entries[index])
+        return entries.indices.contains(position) ? entries[position] : nil
     }
 
     static func namedItem(_ key: String, nodes: [Node]) -> Node? {
@@ -345,6 +388,7 @@ extension ScriptBridge {
         on list: JSObject,
         kind: CollectionKind = .nodeList,
         select: Node? = nil,
+        cache: LiveElementIndex? = nil,
         nodes: @escaping () -> [Node]
     ) {
         list.defineLiveProperties(
@@ -372,8 +416,7 @@ extension ScriptBridge {
             value: { [weak self, weak list] key in
                 guard let self else { return nil }
                 if let index = JSObject.arrayIndex(key) {
-                    let entries = nodes()
-                    return entries.indices.contains(index) ? wrap(entries[index]) : nil
+                    return Self.collectionNode(at: index, cache: cache, nodes: nodes).map(wrap)
                 }
                 guard kind.named, list?.inheritsStoredProperty(key) == false else { return nil }
                 if case .formControls = kind { return namedControl(key, nodes: nodes) }
@@ -400,6 +443,7 @@ extension ScriptBridge {
         _ kind: CollectionKind = .html,
         owner: JSObject? = nil,
         snapshot: Bool = false,
+        queryRoot: Node? = nil,
         nodes: @escaping () -> [Node]
     ) -> JSValue {
         let type: JSObject
@@ -414,8 +458,8 @@ extension ScriptBridge {
             select = owner
         }
         let list = context.makeHostObject(prototype: type)
-        installCollectionIndices(on: list, kind: kind, select: select, nodes: nodes)
-        let source = CollectionSource(kind, nodes)
+        let source = CollectionSource(kind, queryRoot: queryRoot, nodes)
+        installCollectionIndices(on: list, kind: kind, select: select, cache: source.index, nodes: nodes)
         if snapshot { source.snapshotBridge = self }
         if let owner { JSHostSlot("owner")[list] = .object(owner) }
         list.hostState = source
