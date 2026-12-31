@@ -410,10 +410,51 @@ extension JSInterpreter {
     }
 
     /// Creates or reuses a pooled non-native script function in the current realm.
+    ///
+    /// A function without a binding of its own name closes over `scope` itself. That is the case of
+    /// nearly every arrow function and callback, which a loop can create once for each iteration, so it
+    /// reads the realm, the prototype and the shapes without counting references to them.
     @inline(__always)
     func makePooledFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
+        guard !node.bindsOwnName else { return makePooledFunctionBindingName(node, scope: scope) }
+        if !scope.registeredInRealm { registerClosure(scope) }
+        let isPlain = !node.isAsync && !node.isGenerator
+        return Unmanaged.passUnretained(realm)._withUnsafeGuaranteedRef { realm -> JSObject in
+            let shapes = Unmanaged.passUnretained(realm.shapes)
+            let prototype = Unmanaged.passUnretained(
+                isPlain ? functionPrototype : functionPrototype(for: node)
+            )
+            let function = prototype._withUnsafeGuaranteedRef { prototype in
+                shapes._withUnsafeGuaranteedRef { shapes in
+                    realm.takeFunction(node, closure: scope, prototype: prototype, shapes: shapes)
+                        ?? JSFunction(node, closure: scope, prototype: prototype, shapes: shapes)
+                }
+            }
+            realm.addUnregisteredObject()
+            if let code = node.compiledRaw, !scope.hasWith {
+                function.code = Unmanaged.fromOpaque(code)
+            }
+            return function
+        }
+    }
+
+    /// Registers the record that a new function closes over, which nothing has registered yet.
+    @inline(never)
+    private func registerClosure(_ scope: JSScope) {
+        if let parentRaw = scope.parentRaw,
+            Unmanaged<JSScope>.fromOpaque(parentRaw)._withUnsafeGuaranteedRef({ $0.registeredInRealm })
+        {
+            realm.add(scope)
+        } else {
+            registerScope(scope)
+        }
+    }
+
+    /// The same for a function that may bind its own name in a record of its own.
+    @inline(never)
+    private func makePooledFunctionBindingName(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
         var closure = scope
-        if node.bindsOwnName { node.dropUnusedOwnName(stackLimit: executionState.pointee.stackLimit) }
+        node.dropUnusedOwnName(stackLimit: executionState.pointee.stackLimit)
         if node.bindsOwnName {
             if let recycled = JSThreadHeap.takeScope() {
                 recycled.enter(scope)
@@ -423,15 +464,7 @@ extension JSInterpreter {
             }
             setStaticLayout(closure, node.ownNameScopeLayout())
         }
-        if !closure.registeredInRealm {
-            if let parentRaw = closure.parentRaw,
-                Unmanaged<JSScope>.fromOpaque(parentRaw)._withUnsafeGuaranteedRef({ $0.registeredInRealm })
-            {
-                realm.add(closure)
-            } else {
-                registerScope(closure)
-            }
-        }
+        if !closure.registeredInRealm { registerClosure(closure) }
         let prototype =
             (!node.isAsync && !node.isGenerator) ? functionPrototype : self.functionPrototype(for: node)
         let function: JSFunction

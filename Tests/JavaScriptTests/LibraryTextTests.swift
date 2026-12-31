@@ -26,6 +26,13 @@ struct LibraryTextTests {
             const text = `${part}${part}`, more = `${text}${1}${text}`;
             text === part + part && more === text + "1" + text
             """,
+            """
+            let base = "x".repeat(20);
+            const first = base + "ab", second = base + "cde", short = `${base}${7}${"yz"}`;
+            base += "q";
+            first === "x".repeat(20) + "ab" && second === "x".repeat(20) + "cde"
+                && short === "x".repeat(20) + "7yz" && base === "x".repeat(20) + "q"
+            """,
         ])
     }
 
@@ -35,6 +42,12 @@ struct LibraryTextTests {
             "'x\\ud83d\\ude00'.indexOf('\\ude00') === 2 && 'x\\ud83d\\ude00'.split('').length === 3",
             "[...'\\ude00\\ud83d\\ude00\\ud83d'].map(c => c.length).join() === '1,2,1'",
             "'\\ud83d'.concat('\\ude00') === '\\u{1f600}' && ('\\ud83d' + '\\ude00').codePointAt(0) === 0x1f600",
+            """
+            const long = '\\u{1f600}' + 'a'.repeat(14) + '\\ud83d';
+            'a\\ud83d'.codePointAt(1) === 0xd83d && '\\ud83d\\ude00'.codePointAt(1) === 0xde00
+                && 'ab'.codePointAt(2) === undefined && 'ab'.codePointAt(-1) === undefined
+                && long.codePointAt(0) === 0x1f600 && long.codePointAt(long.length - 1) === 0xd83d
+            """,
             "'\\ud800\\u00e9'.toUpperCase() === '\\ud800\\u00c9' && '\\ud800e\\u0301'.normalize() === '\\ud800\\u00e9'",
             "'\\uffff' > '\\u{10000}' && 'b' > 'abc' && !('a' > 'ab') && '' < '\\0'",
         ])
