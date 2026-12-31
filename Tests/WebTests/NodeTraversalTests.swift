@@ -230,4 +230,72 @@ import Web
         #expect(!survivingChild.isConnected)
         #expect(survivingDetached.ownerDocument == nil)
     }
+
+    @Test func attributeListAndSelectorDescendantTraversalStayConsistentAcrossBoundaries() throws {
+        let attrHost = Node(tag: "div")
+        #expect(attrHost.attributeList["a"] == nil)
+        for i in 0..<10 {
+            let name = "k\(i)"
+            attrHost.attributeList[name] = "v\(i)"
+            #expect(attrHost.attributeList[name] == "v\(i)")
+        }
+        attrHost.attributeList[QualifiedName("href", namespace: QualifiedName.xlink, prefix: "xlink")] =
+            "#target"
+        #expect(attrHost.attributeList["href"] == nil)
+        #expect(attrHost.attributeList.first(qualified: "xlink:href")?.value == "#target")
+        #expect(attrHost.attributes.count == 10)
+        // Cross back below the dictionary threshold.
+        for i in 0..<8 {
+            attrHost.attributeList["k\(i)"] = nil
+        }
+        #expect(attrHost.attributeList["k8"] == "v8")
+        #expect(attrHost.attributeList["k9"] == "v9")
+        #expect(attrHost.attributeList["k0"] == nil)
+        #expect(attrHost.attributeList.first(qualified: "xlink:href")?.value == "#target")
+        #expect(attrHost.attributes == ["k8": "v8", "k9": "v9"])
+
+        // DOMString equality and hashing across short, long, unicode, and unpaired cases.
+        let pairs: [(DOMString, DOMString, Bool)] = [
+            ("", "", true),
+            ("alpha", "alpha", true),
+            ("alpha", "beta", false),
+            ("0123456789abcdef", "0123456789abcdef", true),
+            ("0123456789abcdef_longer_value", "0123456789abcdef_longer_value", true),
+            ("0123456789abcdef_longer_value", "0123456789abcdef_longer_other", false),
+            (.unpaired([0xD800]), .unpaired([0xD800]), true),
+            (.unpaired([0xD800]), .unpaired([0xD801]), false),
+            (.unicode("a"), .unpaired([0x0061]), false),
+        ]
+        for (a, b, expected) in pairs {
+            #expect((a == b) == expected)
+            if expected { #expect(a.hashValue == b.hashValue) }
+        }
+
+        // Wide flat + nested traversal skips text/comment nodes in document order.
+        let doc = Node(tag: "#document")
+        let container = try doc.createElement(named: "section")
+        doc.append(container)
+        for i in 0..<24 {
+            container.append(Node(tag: "#text", data: "t\(i)"))
+            let item = try doc.createElement(named: "div")
+            item.setAttribute("data-i", value: "\(i)")
+            if i == 10 {
+                let inner = try doc.createElement(named: "span")
+                inner.setAttribute("data-i", value: "nested")
+                item.append(inner)
+            }
+            container.append(item)
+        }
+        let firstSpan = container.firstElementDescendant { $0.tag == "span" }
+        #expect(firstSpan?["data-i"] == "nested")
+        let allMatches = container.matchingElementDescendants { $0["data-i"] == "10" || $0.tag == "span" }
+        #expect(allMatches.map { $0["data-i"] } == ["10", "nested"])
+
+        // Cycle check fast path rejects single-text-child elements without mistaking self.
+        let leaf = try doc.createElement(named: "a")
+        let text = Node(characterDataTag: "#text", domData: "hello", ownerDocument: doc)
+        try leaf.insertSingleDetachedChild(text, before: nil)
+        #expect(leaf.isHostIncludingInclusiveAncestor(of: leaf))
+        #expect(!leaf.isHostIncludingInclusiveAncestor(of: container))
+    }
 }

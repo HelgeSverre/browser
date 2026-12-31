@@ -30,8 +30,9 @@ package struct AttributeList {
     package private(set) var entries: [Entry] = []
     /// CSP checks the parse error even though only the first attribute survives.
     package var hadDuplicateAttribute = false
-    // A lone attribute already has a known position. Allocate the index
-    // only when a second entry arrives, including namespaced entries.
+    // Small elements avoid allocating a dictionary; linear scans over a handful
+    // of contiguous entries beat SipHash and table probing in L1 cache.
+    private static let dictionaryThreshold = 8
     private var indices: [String: Int] = [:]
 
     package init(_ values: [String: String] = [:]) {
@@ -41,19 +42,27 @@ package struct AttributeList {
 
     package var names: [String] { entries.map { $0.name.qualified } }
     var values: [String: String] {
-        if entries.count == 1, entries[0].name.namespace == nil {
-            return [entries[0].name.localName: entries[0].value]
+        if indices.isEmpty {
+            var result: [String: String] = [:]
+            result.reserveCapacity(entries.count)
+            for entry in entries where entry.name.namespace == nil {
+                result[entry.name.localName] = entry.value
+            }
+            return result
         }
         return indices.mapValues { entries[$0].value }
     }
 
     private func unqualifiedIndex(_ name: String) -> Int? {
-        guard entries.count > 1 else {
-            guard let first = entries.first, first.name.namespace == nil, first.name.localName == name
-            else { return nil }
-            return 0
+        if !indices.isEmpty { return indices[name] }
+        let target = name.utf8
+        for i in entries.indices {
+            let entryName = entries[i].name
+            if entryName.namespace == nil && entryName.localName.utf8.elementsEqual(target) {
+                return i
+            }
         }
-        return indices[name]
+        return nil
     }
 
     package subscript(name: String) -> String? {
@@ -73,7 +82,7 @@ package struct AttributeList {
     }
 
     package func first(qualified name: String) -> Entry? {
-        if indices.count == entries.count { return indices[name].map { entries[$0] } }
+        if !indices.isEmpty && indices.count == entries.count { return indices[name].map { entries[$0] } }
         return entries.first { $0.name.qualified == name }
     }
 
@@ -98,16 +107,22 @@ package struct AttributeList {
             if let index {
                 entries[index] = entry
             } else {
-                if entries.count == 1, entries[0].name.namespace == nil {
-                    indices[entries[0].name.localName] = 0
-                }
-                if !entries.isEmpty, name.namespace == nil { indices[name.localName] = entries.count }
+                let newIndex = entries.count
                 entries.append(entry)
+                if !indices.isEmpty {
+                    if name.namespace == nil { indices[name.localName] = newIndex }
+                } else if entries.count >= Self.dictionaryThreshold {
+                    indices.reserveCapacity(entries.count)
+                    for i in entries.indices where entries[i].name.namespace == nil {
+                        indices[entries[i].name.localName] = i
+                    }
+                }
             }
             return (true, oldValue)
         } else if let index {
             entries.remove(at: index)
-            if entries.count < 2 {
+            if indices.isEmpty { return (true, oldValue) }
+            if entries.count < Self.dictionaryThreshold / 2 {
                 indices = [:]
                 return (true, oldValue)
             }

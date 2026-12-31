@@ -39,7 +39,7 @@ extension Node {
                 copy.cryptographicNonce = source.cryptographicNonce
             }
             copy.prefix = source.prefix
-            copy.quirksMode = source.quirksMode
+            if source.quirksMode { copy.quirksMode = true }
             copy.xmlMetadata = source.xmlMetadata
             if source.namespace == .html, source.tag == "script" {
                 // HTML §4.12.1 propagates already-started, but never parser ownership.
