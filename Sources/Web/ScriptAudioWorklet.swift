@@ -125,7 +125,7 @@ final class ScriptAudioWorklet {
             do { clone = try bridge.context.serializeStructuredClone(.object(config)) } catch {
                 throw JSHostException("DataCloneError", "Cannot clone processor options")
             }
-            let local = PortQueue()
+            let local = PortQueue(receivesAudioQuanta: true)
             let remote = PortQueue()
             local.entangle(with: remote)
             let id = UUID()

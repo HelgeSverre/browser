@@ -23,6 +23,12 @@ final class PortQueue: Sendable {
     // HTML's unshipped port message queue orders even messages that arrived
     // before start(), across all local channels.
     private static let sequence = Atomic<UInt64>(0)
+    fileprivate static var nextOrder: UInt64 { sequence.load(ordering: .relaxed) }
+    fileprivate let receivesAudioQuanta: Bool
+
+    init(receivesAudioQuanta: Bool = false) {
+        self.receivesAudioQuanta = receivesAudioQuanta
+    }
     private static let transferLock = Mutex(())
 
     var peer: PortQueue? { state.withLock { $0.peer } }
@@ -324,10 +330,30 @@ final class MessagePorts {
         }
     }
 
-    func deliverNext() throws -> Bool {
+    func deliverNext(
+        now: () -> ContinuousClock.Instant = { .now },
+        checkpoint: (() throws -> Void)? = nil
+    ) throws -> Bool {
         guard let (object, queue) = next() else { return false }
         let origin = (object.hostState as? any ScriptMessageTarget)?.origin ?? ""
+        guard queue.receivesAudioQuanta, let checkpoint else {
+            try events.deliverMessage(queue.take(), on: object, origin: origin)
+            return true
+        }
+
+        // At 48 kHz one processor can post 375 times per second. Share the
+        // document's render pass for already queued quanta from this port.
+        // A checkpoint may transfer the port or start an older queue.
+        let boundary = PortQueue.nextOrder
+        let deadline = now() + .seconds(1.0 / 60)
         try events.deliverMessage(queue.take(), on: object, origin: origin)
+        while let order = queue.status.first, order < boundary, now() < deadline {
+            try checkpoint()
+            guard let (receiver, candidate) = next(), receiver === object, candidate === queue,
+                let order = candidate.status.first, order < boundary
+            else { break }
+            try events.deliverMessage(queue.take(), on: object, origin: origin)
+        }
         return true
     }
 

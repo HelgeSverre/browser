@@ -1213,7 +1213,7 @@ final class ScriptBridge {
                 try deliverMessage()
                 return
             }
-            if try workers?.deliverNext() == true {
+            if try workers?.deliverNext(checkpoint: checkpoint) == true {
                 preferDueTask = true
                 return
             }
