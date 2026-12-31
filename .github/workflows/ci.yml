@@ -1,8 +1,6 @@
 name: CI
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # Release already runs the complete suite on version tags. Keep other runs manual for now.
   workflow_dispatch:
 
 permissions:
@@ -23,21 +21,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - name: Check whether the pull request affects Test262
-        if: github.event_name == 'pull_request'
-        id: corpus
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # Compare the tested merge with its base, including all commits in the PR.
-          # A missing base or a failed diff falls through to running the corpus.
-          if git diff --quiet --no-renames "$BASE" HEAD -- \
-            Sources/JavaScript Sources/JavaScriptTesting Sources/JavaScriptShell \
-            Tests/JavaScriptTests Tests/JavaScriptShellTests agent/specs/ecma \
-            Package.swift .github/workflows/ci.yml; then
-            echo 'unchanged=true' >> "$GITHUB_OUTPUT"
-          fi
       - name: Keep captures and other ignored files out of Git
         run: |
           tracked=$(git ls-files --cached --ignored --exclude-per-directory=.gitignore)
@@ -62,5 +45,4 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw dist/Browser.app/Contents/Info.plist)" = no.helgesverre.browser
           test "$(plutil -extract NSAppTransportSecurity.NSAllowsArbitraryLoads raw dist/Browser.app/Contents/Info.plist)" = true
       - name: Run the pinned Test262 corpus
-        if: steps.corpus.outputs.unchanged != 'true'
         run: swift test -c "$CONFIGURATION" --skip-build --filter Test262ConformanceTests
