@@ -216,7 +216,7 @@ enum PermissionCopy {
                 value: sound.outputs.isEmpty ? "System default" : sound.outputs.joined(separator: ", "),
                 identifier: "sound.speaker"
             ),
-            .init(icon: .audio, label: "Computer audio", value: "Not shared", identifier: "sound.computer"),
+            .init(icon: .muted, label: "Computer audio", value: "Not shared", identifier: "sound.computer"),
         ]
     }
 

@@ -287,7 +287,7 @@ struct PermissionPromptTests {
         model.facts = [
             Model.Fact(icon: .microphone, label: "Microphone", value: device, identifier: "sound.microphone"),
             Model.Fact(
-                icon: .audio,
+                icon: .muted,
                 label: "Computer audio",
                 value: "Not shared",
                 identifier: "sound.computer"

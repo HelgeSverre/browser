@@ -41,6 +41,13 @@ final class PermissionPanel {
         subject = .request(request.id)
         if case .choice(_, let selected) = request.kind { choice = selected }
         present(model(for: request), named: "Permission request", under: anchor)
+        panel?.staysOpenWithoutKey = Self.staysBesidePicker(request)
+    }
+
+    /// The macOS picker takes keyboard focus when it opens. The prompt that names the site stays
+    /// beside it, so the user sees who asks while choosing.
+    private static func staysBesidePicker(_ request: TabPermissions.Request) -> Bool {
+        if case .surface(.choosing) = request.kind { true } else { false }
     }
 
     func showSite(of tab: BrowserTab, under anchor: NSView) {
@@ -60,6 +67,7 @@ final class PermissionPanel {
             // A request to share changes while it waits: macOS may refuse, and the sound may change.
             if case .surface = request.kind {
                 prompt?.model = model(for: request)
+                panel?.staysOpenWithoutKey = Self.staysBesidePicker(request)
                 fit()
             }
         case .site(let site):
