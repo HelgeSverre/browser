@@ -234,6 +234,22 @@ package final class CanvasBitmap {
     private var pixels = Data()
     private var snapshot: CGImage?
 
+    // After a full clear every row is identical. Keep just one until a
+    // nonuniform draw, pixel write or snapshot needs the full bitmap.
+    private var hasRepeatedRow: Bool { height > 1 && pixels.count == width * 4 }
+
+    private func expandRows() {
+        guard hasRepeatedRow else { return }
+        let stride = width * 4
+        pixels.count = stride * height
+        pixels.withUnsafeMutableBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            for row in 1..<height {
+                base.advanced(by: row * stride).copyMemory(from: base, byteCount: stride)
+            }
+        }
+    }
+
     package init?(width: Int, height: Int) {
         // Match the maximum texture dimension accepted by the renderers.
         let sides = 1...DecodedImage.maximumTextureDimension
@@ -264,6 +280,7 @@ package final class CanvasBitmap {
         let area = dirty.standardized.intersection(sourceRect).intersection(targetRect)
         guard !area.isEmpty else { return false }
         if pixels.isEmpty { pixels = Data(count: width * height * 4) }
+        expandRows()
         snapshot = nil
         let count = Int(area.width) * 4
         for row in Int(area.minY)..<Int(area.maxY) {
@@ -290,8 +307,9 @@ package final class CanvasBitmap {
         let bottom = min(self.height, y + height)
         guard left < right, top < bottom, !pixels.isEmpty else { return }
         let count = (right - left) * 4
+        let rowBytes = hasRepeatedRow ? 0 : self.width * 4
         for row in top..<bottom {
-            let source = (row * self.width + left) * 4
+            let source = row * rowBytes + left * 4
             let start = ((row - y) * width + left - x) * 4
             bytes.replaceSubrange(start..<(start + count), with: pixels[source..<(source + count)])
             for offset in stride(from: start, to: start + count, by: 4) {
@@ -308,6 +326,7 @@ package final class CanvasBitmap {
         clips: [CanvasClipPath],
         alpha: Double = 1,
         blendMode: CGBlendMode = .normal,
+        repeatsRow: Bool = false,
         _ body: (CGContext) -> Void
     ) -> Bool {
         // CGContext.clip() ignores a missing path, while clipping the
@@ -315,6 +334,8 @@ package final class CanvasBitmap {
         guard !clips.contains(where: { $0.path.isEmpty }),
             let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return false }
+        if !repeatsRow { expandRows() }
+        let height = repeatsRow && (pixels.isEmpty || hasRepeatedRow) ? 1 : self.height
         if pixels.isEmpty { pixels = Data(count: width * height * 4) }
         snapshot = nil
         return pixels.withUnsafeMutableBytes { bytes in
@@ -355,11 +376,18 @@ package final class CanvasBitmap {
         alpha: Double,
         blendMode: CGBlendMode,
         effects: CanvasEffects,
+        repeatsRow: Bool = false,
         ink: @autoclosure () -> CGRect,
         _ body: @escaping (CGContext) -> Void
     ) -> Bool {
         guard !effects.isEmpty else {
-            return withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode, body)
+            return withCanvasContext(
+                clips: clips,
+                alpha: alpha,
+                blendMode: blendMode,
+                repeatsRow: repeatsRow,
+                body
+            )
         }
         let ink = ink()
         guard ink.isNull || [ink.minX, ink.minY, ink.maxX, ink.maxY].allSatisfy(\.isFinite) else {
@@ -393,6 +421,16 @@ package final class CanvasBitmap {
     ) -> Bool {
         guard !rect.isEmpty else { return false }
         if pixels.isEmpty { return false }
+        if clips.isEmpty, transform.b == 0, transform.c == 0 {
+            let area = rect.applying(transform)
+            if area.minX.isFinite, area.minY.isFinite, area.maxX.isFinite, area.maxY.isFinite,
+                area.contains(CGRect(x: 0, y: 0, width: width, height: height))
+            {
+                snapshot = nil
+                pixels = Data(count: width * 4)
+                return true
+            }
+        }
         return withCanvasContext(clips: clips, alpha: 1, blendMode: .clear) { context in
             context.concatenate(transform)
             context.fill(rect)
@@ -486,11 +524,23 @@ package final class CanvasBitmap {
         clips: [CanvasClipPath],
         effects: CanvasEffects = CanvasEffects()
     ) -> Bool {
-        self.paint(
+        // Paths already contain the drawing transform. Let Core Graphics
+        // cover the fractional horizontal edges and blend each source in order.
+        var rect = CGRect.zero
+        let repeatsRow: Bool
+        if case .color = paint, clips.isEmpty, effects.isEmpty, blendMode == .normal,
+            pixels.isEmpty || hasRepeatedRow, path.isRect(&rect)
+        {
+            repeatsRow = rect.minY <= 0 && rect.maxY >= CGFloat(height)
+        } else {
+            repeatsRow = false
+        }
+        return self.paint(
             clips: clips,
             alpha: alpha,
             blendMode: blendMode,
             effects: effects,
+            repeatsRow: repeatsRow,
             ink: path.boundingBoxOfPath
         ) { [self] context in
             switch paint {
@@ -639,6 +689,7 @@ package final class CanvasBitmap {
     package var image: CGImage? {
         if let snapshot { return snapshot }
         guard !pixels.isEmpty else { return nil }
+        expandRows()
         snapshot = makeImage()
         return snapshot
     }
