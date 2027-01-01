@@ -235,6 +235,8 @@ import Testing
         let loopback = ICEEndpoint(host: .ipv4(0x7F00_0001), port: 0)
         let sockets = try [UDPDatagramSocket(bind: loopback), UDPDatagramSocket(bind: loopback)]
         let candidates = try await candidates(for: sockets, prefix: "controlled-restart")
+        let initialSocket = try UDPDatagramSocket(bind: loopback)
+        let initialEndpoint = try await initialSocket.localEndpoint
         let remoteSocket = try UDPDatagramSocket(bind: loopback)
         let remoteEndpoint = try await remoteSocket.localEndpoint
         let agent = ICEAgent(
@@ -245,6 +247,7 @@ import Testing
         defer {
             Task {
                 await agent.close()
+                await initialSocket.close()
                 await remoteSocket.close()
             }
         }
@@ -261,7 +264,7 @@ import Testing
             localCredentials: .init(usernameFragment: "initial", password: "initial-password"),
             remoteCredentials: initialRemoteCredentials
         )
-        try await remoteSocket.send(initialRequest, to: candidates[1].endpoint)
+        try await initialSocket.send(initialRequest, to: candidates[1].endpoint)
         let initialPair = try #require(
             try await withinOneSecond(
                 { await selectedPair(from: agent.events) },
@@ -269,7 +272,7 @@ import Testing
             )
         )
         #expect(initialPair.local == candidates[1])
-        #expect(initialPair.remote.endpoint == remoteEndpoint)
+        #expect(initialPair.remote.endpoint == initialEndpoint)
 
         try await agent.restart(
             localCredentials: .init(usernameFragment: "restart", password: "restart-password"),
@@ -310,14 +313,22 @@ import Testing
         #expect(higherPair.local == candidates[0])
         #expect(higherPair.remote.endpoint == remoteEndpoint)
 
-        let payload = Data([0x52, 0x53, 0x54])
-        try await remoteSocket.send(payload, to: candidates[0].endpoint)
-        #expect(
-            try await withinOneSecond(
-                { await selectedDatagram(from: agent.events) },
-                onTimeout: { await agent.close() }
-            ) == payload
-        )
+        // A peer may send on either nominated path. The earlier generation
+        // used the same local socket, but its remote endpoint is no longer valid.
+        try await initialSocket.send(Data([0x40]), to: candidates[1].endpoint)
+        for pair in [lowerPair, higherPair] {
+            let payload = Data([0x52, 0x53, 0x54])
+            try await remoteSocket.send(payload, to: pair.local.endpoint)
+            let received = try #require(
+                try await withinOneSecond(
+                    { await nextDatagram(from: agent.events) },
+                    onTimeout: { await agent.close() }
+                )
+            )
+            #expect(received.payload == payload)
+            #expect(received.pair == pair)
+            #expect(await agent.selectedPair == higherPair)
+        }
     }
 
     private func candidates(for sockets: [UDPDatagramSocket], prefix: String) async throws -> [ICECandidate] {
@@ -342,9 +353,11 @@ import Testing
         return nil
     }
 
-    private func selectedDatagram(from events: AsyncStream<ICEEvent>) async -> Data? {
+    private func nextDatagram(from events: AsyncStream<ICEEvent>) async -> (
+        payload: Data, pair: ICECandidatePair
+    )? {
         for await event in events {
-            if case .datagram(let payload, _) = event { return payload }
+            if case .datagram(let payload, let pair) = event { return (payload, pair) }
         }
         return nil
     }

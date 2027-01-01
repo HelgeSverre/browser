@@ -16,7 +16,7 @@ public enum ICEEvent: Sendable {
     case gatheringComplete
     case connectionStateChanged(ICEConnectionState)
     case selectedPair(ICECandidatePair)
-    /// Application data received over the selected ICE tuple. The next WebRTC
+    /// Application data received over a nominated ICE tuple. The next WebRTC
     /// layer owns its DTLS classification and handshake.
     case datagram(Data, from: ICECandidatePair)
     case error(ICEAgentError)
@@ -75,6 +75,7 @@ public actor ICEAgent {
     private var serverTransactions: [STUNTransactionID: ServerReflexiveTransaction] = [:]
     private var serverTasks: [STUNTransactionID: Task<Void, Never>] = [:]
     private var checks: [ICECandidatePair: ICECheck] = [:]
+    private var nominatedRoutes: [ICECandidate: [ICEEndpoint: ICECandidatePair]] = [:]
     /// A controlling agent nominates one succeeded pair at a time. A
     /// controlled agent selects the first valid USE-CANDIDATE request it
     /// receives, so concurrent regular nominations could otherwise make the
@@ -206,7 +207,7 @@ public actor ICEAgent {
         try requireOpen()
         self.localCredentials = localCredentials
         if let role { self.role = role }
-        selectedPair = nil
+        clearSelection()
         remoteCredentials = nil
         remoteCandidates.removeAll()
         remoteGatheringComplete = false
@@ -285,7 +286,7 @@ public actor ICEAgent {
         await turnState.close()
         for binding in bindings { await binding.transport.close() }
         bindings.removeAll()
-        selectedPair = nil
+        clearSelection()
         transitionConnection(to: .closed)
         eventContinuation.finish()
     }
@@ -330,16 +331,7 @@ public actor ICEAgent {
             await handleTURNActions(turnActions)
             return
         }
-        if isSTUN(datagram.payload) {
-            handleSTUN(datagram.payload, source: datagram.source, local: local)
-            return
-        }
-        // Before selection, arbitrary non-STUN UDP payload is never surfaced.
-        guard let selectedPair, selectedPair.local == local, selectedPair.remote.endpoint == datagram.source
-        else {
-            return
-        }
-        emit(.datagram(datagram.payload, from: selectedPair))
+        receivePayload(datagram.payload, from: datagram.source, on: local)
     }
 
     private func handleTURNActions(_ actions: [TURNRoutingAction]) async {
@@ -362,7 +354,7 @@ public actor ICEAgent {
                 beginChecksIfPossible()
             case .received(let key, let payload, let peer):
                 guard let relay = await turnState.relayCandidate(for: key) else { continue }
-                receiveRelayed(payload, from: peer, on: relay)
+                receivePayload(payload, from: peer, on: relay)
             case .failed:
                 continue
             }
@@ -377,15 +369,14 @@ public actor ICEAgent {
         await turnState.requestPermissions(for: candidates)
     }
 
-    private func receiveRelayed(_ payload: Data, from peer: ICEEndpoint, on local: ICECandidate) {
+    private func receivePayload(_ payload: Data, from peer: ICEEndpoint, on local: ICECandidate) {
+        guard !isClosed else { return }
         if isSTUN(payload) {
             handleSTUN(payload, source: peer, local: local)
             return
         }
-        guard let selectedPair, selectedPair.local == local, selectedPair.remote.endpoint == peer else {
-            return
-        }
-        emit(.datagram(payload, from: selectedPair))
+        guard let pair = nominatedRoutes[local]?[peer] else { return }
+        emit(.datagram(payload, from: pair))
     }
 
     private func relayCandidate(for host: ICECandidate, endpoint: ICEEndpoint) -> ICECandidate {
@@ -850,15 +841,18 @@ public actor ICEAgent {
         return candidate
     }
 
+    private func clearSelection() {
+        selectedPair = nil
+        nominatedRoutes.removeAll()
+    }
+
     private func select(_ pair: ICECandidatePair) {
         guard !consentExpired else { return }
-        if let selectedPair {
-            // RFC 8445 requires a regular controlling agent to nominate only
-            // one pair. Legacy peers can still nominate more than one; a
-            // controlled agent that accepts those requests uses the
-            // highest-priority nominated pair at both endpoints.
-            guard pairPriority(pair) > pairPriority(selectedPair) else { return }
-        }
+        // A peer can nominate several paths and send on a different one
+        // from our highest-priority pair (RFC 8445 §12.2). Remember the
+        // authenticated tuples independently of send selection and consent.
+        nominatedRoutes[pair.local, default: [:]][pair.remote.endpoint] = pair
+        if let selectedPair, pairPriority(pair) <= pairPriority(selectedPair) { return }
         selectedPair = pair
         cancelChecks()
         transitionConnection(to: .connected)
@@ -884,7 +878,7 @@ public actor ICEAgent {
     private func expireConsent(for pair: ICECandidatePair) {
         guard !Task.isCancelled, selectedPair == pair, !isClosed else { return }
         consentExpired = true
-        selectedPair = nil
+        clearSelection()
         consentTask?.cancel()
         consentTask = nil
         consentExpiryTask = nil
