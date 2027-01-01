@@ -145,8 +145,6 @@ final class ClientGeometry {
     private var measurement: LayoutEngine?
     private weak var presentedCandidate: LayoutEngine?
     private var beganWithInlineStyle = false
-    // Nil means another attribute can also affect matches outside the edited elements.
-    private(set) var inlineStyleTargets: Set<ObjectIdentifier>?
     var inlineStyleCandidate: LayoutEngine? { beganWithInlineStyle ? presentedCandidate : nil }
     private var measurementCandidate: LayoutEngine?
     private struct BoxIndex {
@@ -332,7 +330,6 @@ final class ClientGeometry {
         let previous = self.viewport?.scrollOffset
         measurement = nil
         presentedCandidate = nil
-        inlineStyleTargets = nil
         measurementCandidate = nil
         clearChildListChanges()
         retainedBoxes = nil
@@ -423,7 +420,6 @@ final class ClientGeometry {
             if let currentPresented {
                 presentedCandidate = currentPresented
                 beganWithInlineStyle = target != nil
-                inlineStyleTargets = []
                 measurementCandidate = nil
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
@@ -437,11 +433,6 @@ final class ClientGeometry {
             }
             measurement = nil
             if classMutation != nil { beganWithInlineStyle = false }
-            if let target {
-                inlineStyleTargets?.insert(ObjectIdentifier(target))
-            } else {
-                inlineStyleTargets = nil
-            }
             // Once a mutation is untracked, a later write cannot replace it.
             if currentPresented != nil || currentMeasurement != nil || styleMutation != nil {
                 styleMutation = ScriptBridge.RetainedStyleMutation(
