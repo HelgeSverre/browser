@@ -36,6 +36,7 @@ final class ScriptRTCEventQueue {
     func deliver(
         before deadline: ContinuousClock.Instant?,
         checkpoint: () -> Void,
+        until limit: ContinuousClock.Instant? = nil,
         dispatch: (Reply) throws -> Void
     ) rethrows -> Bool {
         guard let ready = nextDeadline, deadline.map({ ready <= $0 }) ?? true,
@@ -49,7 +50,7 @@ final class ScriptRTCEventQueue {
         guard first.message.isChannelTraffic else { return true }
         // Give older input, timers and media a turn ahead of the backlog
         // once a frame's worth of script time has elapsed.
-        let limit = start + .seconds(1.0 / 60)
+        let limit = limit ?? start + ScriptAnimationFrames.interval
         while let next = inbox.first, next.ready <= start, next.message.isChannelTraffic, now() < limit {
             checkpoint()
             // A microtask can close a connection and remove pending events.
@@ -150,6 +151,7 @@ final class ScriptRTCConnections {
     }
 
     var nextDeadline: ContinuousClock.Instant? { queue.nextDeadline }
+    var nextIsChannelTraffic: Bool { queue.inbox.first?.message.isChannelTraffic == true }
 
     func observe(_ wake: @escaping @Sendable () -> Void) {
         queue.inbox.observe(wake)
@@ -188,10 +190,13 @@ final class ScriptRTCConnections {
         }
     }
 
-    func deliver(before deadline: ContinuousClock.Instant?, in context: JSContext, checkpoint: () -> Void)
-        throws -> Bool
-    {
-        try queue.deliver(before: deadline, checkpoint: checkpoint) { reply in
+    func deliver(
+        before deadline: ContinuousClock.Instant?,
+        in context: JSContext,
+        checkpoint: () -> Void,
+        until limit: ContinuousClock.Instant? = nil
+    ) throws -> Bool {
+        try queue.deliver(before: deadline, checkpoint: checkpoint, until: limit) { reply in
             try dispatch(reply, in: context)
         }
     }
