@@ -116,10 +116,11 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
                 """
         } else if request.url?.path == "/observers" {
             body = """
-                <!doctype html><div style="width:40px;height:20px"></div>
+                <!doctype html><div style="width:40px;height:20px">x</div>
                 <script>
                   const box = document.querySelector("div"), seen = [], widths = [];
-                  new IntersectionObserver(entries => seen.push(entries[0].isIntersecting)).observe(box);
+                  const io = new IntersectionObserver(entries => seen.push(entries[0].isIntersecting));
+                  io.observe(box);
                   new ResizeObserver(entries => widths.push(entries[0].contentRect.width)).observe(box);
                 </script>
                 """
@@ -1169,7 +1170,27 @@ struct HeadlessBrowserHostTests {
         _ = try await evaluate("box.style.cssText = 'width:60px;height:20px;margin-top:500px'")
         try #require(try await reports("true,false/40,60") == .string("true,false/40,60"))
         _ = try await evaluate("setTimeout(() => { box.style.marginTop = '0'; }, 0)")
-        #expect(try await reports("true,false,true/40,60") == .string("true,false,true/40,60"))
+        try #require(try await reports("true,false,true/40,60") == .string("true,false,true/40,60"))
+
+        for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+            try await host.dispatchMouseEvent(
+                targetId: target.id,
+                event: AutomationMouseEvent(kind: kind, x: 12, y: 12, button: "left")
+            )
+        }
+        _ = try await evaluate("io.disconnect(); box.style.width = '70px'")
+        try #require(try await reports("true,false,true/40,60,70") == .string("true,false,true/40,60,70"))
+        _ = try await evaluate(
+            "setTimeout(() => { box.style.width = '80px'; box.style.marginTop = '500px' }, 0)"
+        )
+        try #require(
+            try await reports("true,false,true/40,60,70,80") == .string("true,false,true/40,60,70,80")
+        )
+        _ = try await evaluate("io.observe(box)")
+        #expect(
+            try await reports("true,false,true,false/40,60,70,80")
+                == .string("true,false,true,false/40,60,70,80")
+        )
     }
 
     @Test func burstOfStyleChangesPreservesMicrotasksAndPresentsFinalGeometry() async throws {

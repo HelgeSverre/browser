@@ -1110,7 +1110,7 @@ extension Page {
                                 scale: vp.scale,
                                 scrollbarStyle: vp.scrollbarStyle
                             )
-                            _ = layout.paint(scroll: location.history.scroll ?? 0)
+                            presentAutomationFrame(layout, scroll: location.history.scroll ?? 0)
                             bridge.checkpoint()
                             if settlement.result != nil { break }
                         }

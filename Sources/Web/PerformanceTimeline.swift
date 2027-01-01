@@ -895,6 +895,10 @@ final class PerformanceTimeline {
         notifyObservers(of: record.value, object: record.object)
     }
 
+    var needsPresentationTiming: Bool {
+        awaitsContentfulPaint || reportsLargestPaint || !measuredEvents.isEmpty
+    }
+
     /// W3C Paint Timing: the first frame that shows anything, and the first
     /// that shows text or an image of this document. Embedded documents
     /// report their own content.

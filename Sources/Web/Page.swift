@@ -1094,9 +1094,7 @@ public final class Page {
             return layers
         }
         layout.didPresent = { [weak self] layout, viewport, result in
-            self?.recordScroll(in: layout, viewport: viewport)
-            self?.clientGeometry?.didPresent(layout, viewport: viewport)
-            self?.scripts?.loadedCanvases?.didPresentFrame()
+            self?.didPresentGeometry(layout, viewport: viewport)
             self?.scripts?.performance.didPresent(result) {
                 layout.contentRegions(in: result, scroll: viewport.scroll)
             }
@@ -1109,6 +1107,25 @@ public final class Page {
             }
         }
         return layout
+    }
+
+    private func didPresentGeometry(_ layout: LayoutEngine, viewport: LayoutViewport) {
+        recordScroll(in: layout, viewport: viewport)
+        clientGeometry?.didPresent(layout, viewport: viewport)
+        scripts?.loadedCanvases?.didPresentFrame()
+    }
+
+    /// A headless resize sample has no display-list consumer once paint timing
+    /// has finished. Publish the same boxes and advance canvas presentation.
+    package func presentAutomationFrame(_ layout: LayoutEngine, scroll: Double) {
+        guard let scripts, scripts.resizeObservers.hasTargets, !scripts.intersectionObservers.hasTargets,
+            scripts.loadedCanvases?.hasCaptures != true, !scripts.performance.needsPresentationTiming,
+            inlineFrames.isEmpty, let viewport = layout.resizeObservationViewport(scroll: scroll)
+        else {
+            _ = layout.paint(scroll: scroll)
+            return
+        }
+        didPresentGeometry(layout, viewport: viewport)
     }
 
     func installClientGeometry(viewport: LayoutViewport?) {

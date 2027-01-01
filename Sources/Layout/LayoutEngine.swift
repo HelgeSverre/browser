@@ -562,6 +562,26 @@ public final class LayoutEngine {
         paintFrame(scroll: scroll, hasStackSpace: hasStackSpace, reportLowStack: reportLowStack)
     }
 
+    private func presentationViewport(scroll: Double) -> LayoutViewport {
+        LayoutViewport(
+            size: engine.viewport,
+            scroll: scroll,
+            scrollLeft: viewportScrollLeft,
+            scale: engine.scale,
+            scrollbarStyle: engine.scrollbarStyle
+        )
+    }
+
+    /// Resize observations read laid-out boxes. Paint must still resolve visibility,
+    /// sticky geometry, and deadlines that depend on the displayed frame.
+    package func resizeObservationViewport(scroll: Double) -> LayoutViewport? {
+        guard !needsRebuildForPaint, !engine.hasAutoContentVisibility, !engine.hasStickyBoxes,
+            engine.scrollOffsets.nextOverlayDeadline == nil, engine.timeline?.nextDeadline == nil,
+            engine.timeline?.hasScrollDrivenAnimations != true
+        else { return nil }
+        return presentationViewport(scroll: scroll)
+    }
+
     private func paintFrame(
         scroll: Double,
         stickyScroll: Double? = nil,
@@ -624,17 +644,7 @@ public final class LayoutEngine {
             engine.timeline?.didPaint(result.displayList)
         }
         if publishesGeometry, let didPresent {
-            didPresent(
-                self,
-                LayoutViewport(
-                    size: engine.viewport,
-                    scroll: scroll,
-                    scrollLeft: viewportScrollLeft,
-                    scale: engine.scale,
-                    scrollbarStyle: engine.scrollbarStyle
-                ),
-                result
-            )
+            didPresent(self, presentationViewport(scroll: scroll), result)
         }
         observer?(engine.viewport, result)
         return result
