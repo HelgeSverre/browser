@@ -114,7 +114,8 @@ extension Engine {
         _ root: Box,
         inlineStyleTarget: ObjectIdentifier?,
         retainingOtherMatches: Bool,
-        classPath: (target: ObjectIdentifier, ancestors: Set<ObjectIdentifier>)?
+        classPath: (target: ObjectIdentifier, ancestors: Set<ObjectIdentifier>)?,
+        inlineStyleTargets: Set<ObjectIdentifier>?
     ) -> GeometryStyleResult {
         discardOtherContainerContents()
 
@@ -321,6 +322,28 @@ extension Engine {
             return true
         }
 
+        // Follow the style tree rather than DOM parents. A target and all of its
+        // descendants need fresh inheritance. Hidden children have no box, and a
+        // canvas elsewhere in the tree may have new pixels in the same frame.
+        var inlinePaths: [ObjectIdentifier: [Box]] = [:]
+        if let inlineStyleTargets {
+            func collect(_ box: Box) -> Bool {
+                if box.canvasSize != nil || inlineStyleTargets.contains(ObjectIdentifier(box.node)) {
+                    return true
+                }
+                let branches = box.styleChildren.filter(collect)
+                guard
+                    !branches.isEmpty
+                        || box.hiddenChildren.contains(where: {
+                            inlineStyleTargets.contains(ObjectIdentifier($0))
+                        })
+                else { return false }
+                inlinePaths[ObjectIdentifier(box)] = branches
+                return true
+            }
+            _ = collect(root)
+        }
+
         let initialViewportRect = CGRect(origin: .zero, size: viewport)
 
         func visit(
@@ -333,10 +356,10 @@ extension Engine {
             fixedIsViewport: Bool,
             ancestors: [AncestorFrame]
         ) -> Bool {
-            // Only a proven isolated class change can skip sibling subtrees.
-            // Walk the complete target subtree for inheritance and generated content.
             let children: [Box]
-            if let classPath, classPath.ancestors.contains(ObjectIdentifier(box.node)) {
+            if let branches = inlinePaths[ObjectIdentifier(box)] {
+                children = branches
+            } else if let classPath, classPath.ancestors.contains(ObjectIdentifier(box.node)) {
                 children = box.styleChildren.filter { child in
                     let id = ObjectIdentifier(child.node)
                     return id == classPath.target || classPath.ancestors.contains(id)

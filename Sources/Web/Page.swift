@@ -1013,11 +1013,15 @@ public final class Page {
         return current
     }
 
+    private func presentedStyleUpdate() -> (id: ObjectIdentifier, targets: Set<ObjectIdentifier>?)? {
+        guard let current = presentedStyleCandidate() else { return nil }
+        return (ObjectIdentifier(current), clientGeometry?.inlineStyleTargets)
+    }
+
     private func reusableMeasurement(for viewport: LayoutViewport) -> LayoutEngine? {
         if let candidate = presentedStyleCandidate(for: viewport) {
-            // The presenter may have coalesced edits from several tasks.
-            // Recheck all styles, including selector matches outside the edited nodes.
-            if case .rebuild = candidate.updateForGeometry() { return nil }
+            let targets = clientGeometry?.inlineStyleTargets
+            if case .rebuild = candidate.updateForGeometry(inlineStyleTargets: targets) { return nil }
             return candidate.requiresPaintRebuild ? nil : candidate
         }
         guard scripts?.mediaPresentation.isEmpty != false,
@@ -2726,7 +2730,7 @@ public final class Page {
         var animatedStylesChanged = false
         package var animationTickImpact: DocumentTimeline.StyleTickImpact = .none
         var retainedStyleMutation: ScriptBridge.RetainedStyleMutation?
-        var presentedStyleLayout: ObjectIdentifier?
+        var presentedStyleLayout: (id: ObjectIdentifier, targets: Set<ObjectIdentifier>?)?
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
@@ -2760,7 +2764,7 @@ public final class Page {
                 !styleAttributesChanged || presentedStyleLayout != nil,
                 userActions.isEmpty, editedTextControls.isEmpty, refreshedLayout == nil, history == nil,
                 let current = layout,
-                retainedStyleMutation != nil || presentedStyleLayout == ObjectIdentifier(current)
+                retainedStyleMutation != nil || presentedStyleLayout?.id == ObjectIdentifier(current)
             {
                 if let mutation = retainedStyleMutation, !mutation.includesDescendants,
                     mutation.inlineStyleTarget == nil,
@@ -2779,7 +2783,9 @@ public final class Page {
                         return true
                     }
                 }
-                switch retainedStyleMutation?.updateGeometry(in: current) ?? current.updateForGeometry() {
+                switch retainedStyleMutation?.updateGeometry(in: current)
+                    ?? current.updateForGeometry(inlineStyleTargets: presentedStyleLayout?.targets)
+                {
                 case .unchanged, .paintOnly, .repositionedOutOfFlow, .reflow:
                     if current.requiresPaintRebuild { layout = nil }
                     return true
@@ -3541,7 +3547,7 @@ public final class Page {
             animationTickImpact: tickImpact,
             retainedStyleMutation: retainedStyleMutation,
             presentedStyleLayout: canRetainStyles && retainedStyleMutation == nil && bridge.needsLayout
-                ? presentedStyleCandidate().map(ObjectIdentifier.init) : nil,
+                ? presentedStyleUpdate() : nil,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
             editedTextControls: document.takeEditedTextControls(),
@@ -3732,7 +3738,7 @@ public final class Page {
             retainedStyleMutation: retainedStyleMutation,
             presentedStyleLayout: canRetainStyles && retainedStyleMutation == nil
                 && scripts?.needsLayout == true
-                ? presentedStyleCandidate().map(ObjectIdentifier.init) : nil,
+                ? presentedStyleUpdate() : nil,
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
