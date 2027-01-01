@@ -1077,8 +1077,8 @@ final class ScriptBridge {
             includingVideo: false
         )
         let next = includingWindowMessages(nonMessage)
-        // A stream of posted messages or expired timers must not hold an
-        // append, updateend or playback notification behind the entire queue.
+        // A stream of posted messages or expired timers must not hold a
+        // media notification or data channel drain behind the entire queue.
         // Alternate task sources while both are ready, preserving the normal
         // microtask checkpoint and rendering opportunity after each task.
         let otherDue =
@@ -1093,6 +1093,10 @@ final class ScriptBridge {
             if let output, output <= now {
                 lastTaskWasMedia = true
                 try video.deliver(in: self, session: session)
+                return
+            }
+            if rtcConnections.nextIsChannelTraffic, try deliverRTC(before: now, since: now) {
+                lastTaskWasMedia = true
                 return
             }
         }
@@ -1212,16 +1216,7 @@ final class ScriptBridge {
         // cannot starve timers or native tasks, and vice versa.
         let replyDue = fetches.nextDeadline.map { $0 <= now } == true
         if !preferDueTask || (!timers.isDue && !replyDue) {
-            if try rtcConnections.deliver(before: next, in: context, checkpoint: checkpoint) {
-                preferDueTask = true
-                if fileReading.isDue {
-                    checkpoint()
-                    if timers.now() < now + ScriptAnimationFrames.interval {
-                        try deliverFileReads(since: now)
-                    }
-                }
-                return
-            }
+            if try deliverRTC(before: next, since: now) { return }
             if windowDocument.inbox.nextDeadline != nil {
                 preferDueTask = true
                 try deliverMessage()
@@ -1270,6 +1265,22 @@ final class ScriptBridge {
                 )
             }
         }
+    }
+
+    private func deliverRTC(before deadline: ContinuousClock.Instant?, since start: ContinuousClock.Instant)
+        throws -> Bool
+    {
+        guard try rtcConnections.deliver(before: deadline, in: context, checkpoint: checkpoint) else {
+            return false
+        }
+        preferDueTask = true
+        if fileReading.isDue {
+            checkpoint()
+            if timers.now() < start + ScriptAnimationFrames.interval, !context.interruptionRequested {
+                try deliverFileReads(since: start)
+            }
+        }
+        return true
     }
 
     // Use the file reading task source independently of timers. A reader
