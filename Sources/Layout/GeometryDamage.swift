@@ -114,11 +114,13 @@ extension Engine {
         _ root: Box,
         inlineStyleTarget: ObjectIdentifier?,
         retainingOtherMatches: Bool,
-        classPath: (target: ObjectIdentifier, ancestors: Set<ObjectIdentifier>)?
+        classPath: (target: ObjectIdentifier, ancestors: Set<ObjectIdentifier>)?,
+        inlineStyleTargets: Set<ObjectIdentifier>?
     ) -> GeometryStyleResult {
         discardOtherContainerContents()
 
         var rollback: [GeometryRollbackEntry] = []
+        var canvasImages: [(Box, CGImage?)] = []
         var changedBoxes: [(box: Box, parent: Box?)] = []
         var reflow = false
         var relayoutInPlace = false
@@ -286,9 +288,15 @@ extension Engine {
         func isOverflowInvariant(
             oldOrigin: CGPoint,
             newOrigin: CGPoint,
-            size: CGSize,
+            box: Box,
             ancestors: [AncestorFrame]
         ) -> Bool {
+            // Descendants can paint past the border box. Include their full trailing
+            // overflow at both positions so no ancestor's scroll range can change.
+            let size = CGSize(
+                width: box.frame.width + box.overflowExtent.width,
+                height: box.frame.height + box.overflowExtent.height
+            )
             var oldRect = CGRect(origin: oldOrigin, size: size)
             var newRect = CGRect(origin: newOrigin, size: size)
             for ancestor in ancestors.reversed() {
@@ -314,6 +322,28 @@ extension Engine {
             return true
         }
 
+        // Follow the style tree rather than DOM parents. A target and all of its
+        // descendants need fresh inheritance. Hidden children have no box, and a
+        // canvas elsewhere in the tree may have new pixels in the same frame.
+        var inlinePaths: [ObjectIdentifier: [Box]] = [:]
+        if let inlineStyleTargets {
+            func collect(_ box: Box) -> Bool {
+                if box.canvasSize != nil || inlineStyleTargets.contains(ObjectIdentifier(box.node)) {
+                    return true
+                }
+                let branches = box.styleChildren.filter(collect)
+                guard
+                    !branches.isEmpty
+                        || box.hiddenChildren.contains(where: {
+                            inlineStyleTargets.contains(ObjectIdentifier($0))
+                        })
+                else { return false }
+                inlinePaths[ObjectIdentifier(box)] = branches
+                return true
+            }
+            _ = collect(root)
+        }
+
         let initialViewportRect = CGRect(origin: .zero, size: viewport)
 
         func visit(
@@ -326,10 +356,10 @@ extension Engine {
             fixedIsViewport: Bool,
             ancestors: [AncestorFrame]
         ) -> Bool {
-            // Only a proven isolated class change can skip sibling subtrees.
-            // Walk the complete target subtree for inheritance and generated content.
             let children: [Box]
-            if let classPath, classPath.ancestors.contains(ObjectIdentifier(box.node)) {
+            if let branches = inlinePaths[ObjectIdentifier(box)] {
+                children = branches
+            } else if let classPath, classPath.ancestors.contains(ObjectIdentifier(box.node)) {
                 children = box.styleChildren.filter { child in
                     let id = ObjectIdentifier(child.node)
                     return id == classPath.target || classPath.ancestors.contains(id)
@@ -355,6 +385,12 @@ extension Engine {
                 return true
             }
 
+            // A whole-tree update can include drawing alongside style changes.
+            // Keep the size established by layout, but take the new pixels.
+            if let size = box.canvasSize {
+                guard let canvas = canvasProvider?(box.node), canvas.size == size else { return false }
+                canvasImages.append((box, canvas.bitmap))
+            }
             let cascaded = cascadedStyle(for: box.node, parent: styleParent, pseudoElement: box.pseudoElement)
             if !box.hasViewportTypography, hasViewportTypography(cascaded) { return false }
             let updated = resolvedFontSize(in: cascaded, parent: styleParent)
@@ -404,6 +440,15 @@ extension Engine {
                 if !onlyCustomProperties {
                     let allowGridTrackRelayout = canRelayoutGridTracksInPlace(box, updated: updated)
                     for property in changed {
+                        // Inset clips are resolved against the painted box on every frame.
+                        // Keep the stacking context and the clipping boundary in place.
+                        if property == "clip-path", !box.isInlineContainer,
+                            case .inset? = box.style[property].flatMap(CSSClipPath.init)?.shape,
+                            case .inset? = updated[property].flatMap(CSSClipPath.init)?.shape
+                        {
+                            hasPaintChange = true
+                            continue
+                        }
                         if isPaintOnlyForGeometry(property, on: box, needsPaintRebuild: &localPaintRebuild) {
                             hasPaintChange = true
                             continue
@@ -438,7 +483,7 @@ extension Engine {
                         sheet.positionTryRules.isEmpty,
                         !hasStickyBoxes, !hasAutoContentVisibility,
                         box.bypassedScrollers.isEmpty,
-                        box.overflowExtent == .zero, box.startOverflow == 0,
+                        box.startOverflow == 0, !box.isViewportFixed || box.overflowExtent == .zero,
                         !Self.hasAnchorDependence(box.cascadedStyle), !Self.hasAnchorDependence(updated),
                         !hasViewportFixedOrAnchorDescendant(box)
                     else {
@@ -509,7 +554,7 @@ extension Engine {
                         !isOverflowInvariant(
                             oldOrigin: oldOrigin,
                             newOrigin: placed.origin,
-                            size: box.frame.size,
+                            box: box,
                             ancestors: ancestors
                         )
                     {
@@ -740,6 +785,9 @@ extension Engine {
             )
         }
 
+        for (box, bitmap) in canvasImages {
+            box.image = bitmap.map(DecodedImage.init)
+        }
         // layoutDocument updates the timeline after rebuilding the subtree.
         if reflow { return blockReflow }
         if relayoutInPlace {

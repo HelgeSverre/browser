@@ -567,6 +567,9 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     }
     /// The loaded faces that scripts added, for layout.
     var sources: [FontSource] { faces.compactMap(\.source) }
+    /// Reading document.fonts can create the set without adding any faces
+    /// beyond the ones already tracked by the style sheet and font loader.
+    var hasScriptFaces: Bool { faces.contains { !$0.isCSSConnected } }
     private var readyPromise: JSHostPromise?
     private var readyIsPending = false
     private var loadingBatch: [ScriptFontFace] = []

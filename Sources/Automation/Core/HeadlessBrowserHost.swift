@@ -1488,7 +1488,7 @@ private actor HeadlessTarget {
                     let layout = current.makeLayout(viewport: viewport, scale: scale)
                     scrollOffset =
                         current.takeRequestedScroll(in: layout, preserving: scrollOffset) ?? scrollOffset
-                    _ = layout.paint(scroll: scrollOffset)
+                    current.presentAutomationFrame(layout, scroll: scrollOffset)
                     pumpLayout = layout
                     // If a frame overruns, give queued tasks at least as much
                     // time as the frame took before starting the next one.

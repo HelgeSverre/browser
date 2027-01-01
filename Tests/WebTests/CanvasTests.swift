@@ -154,6 +154,92 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func canvasAndPositionedStylesShareThePresentedLayout(applyTask: Bool, selector: Bool) async throws {
+        let session = BrowserSession()
+        let rule = selector ? #"main[aria-valuenow="90"] i { width:16px }"# : ""
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0 }
+                canvas { display:block }
+                main { position:relative; width:100px; height:20px }
+                b, i { position:absolute; top:0; height:20px }
+                b { left:0; width:100%; background:green; clip-path:inset(0 100% 0 0) }
+                i { left:0; width:8px; background:blue }
+                i::before { content:''; position:absolute; left:-3px; top:12px; width:14px; height:4px; background:red }
+                \(rule)
+                </style>
+                <canvas width=2 height=1></canvas><main role=slider><b></b><i></i></main>
+                <script>
+                void document.fonts.ready;
+                const surface = document.querySelector('canvas').getContext('2d');
+                const track = document.querySelector('main');
+                const fill = document.querySelector('b'), handle = document.querySelector('i');
+                function change(n, color) {
+                  surface.fillStyle = color;
+                  surface.fillRect(0, 0, 2, 1);
+                  handle.style.left = n + 'px';
+                  fill.style.clipPath = 'inset(0 ' + (100 - n) + '% 0 0)';
+                  track.setAttribute('aria-valuenow', n);
+                  if (n === 90 && !\(selector)) handle.style.width = '16px';
+                }
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let size = CGSize(width: 140, height: 64)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let track = try #require(page.document.descendants.first { $0.tag == "main" })
+        let handle = try #require(page.document.descendants.first { $0.tag == "i" })
+        let fill = try #require(page.document.descendants.first { $0.tag == "b" })
+        let initial = page.makeLayout(viewport: size)
+        _ = initial.paint(scroll: 0)
+        var layout = Optional(initial)
+        for (value, color) in [(20, "red"), (60, "blue"), (90, "red")] {
+            let update = try #require(
+                try await page.evaluateConsole(
+                    "change(\(value), '\(color)')",
+                    in: page.console,
+                    session: session
+                )
+            )
+            if applyTask {
+                let changed = update.applyLayout(to: &layout)
+                #expect(changed)
+                if value != 90 {
+                    let retained = layout === initial
+                    #expect(retained)
+                }
+            }
+            if !applyTask || layout == nil {
+                layout = page.makeLayout(viewport: size)
+            }
+            let current = try #require(layout)
+            if !applyTask, value != 90 {
+                let retained = current === initial
+                #expect(retained)
+            }
+            let frame = current.paint(scroll: 0)
+            let images = frame.displayList.commands.compactMap { command -> Data? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap.dataProvider?.data as Data?
+            }
+            let pixels = try #require(images.first)
+            #expect(Array(pixels.prefix(4)) == (color == "red" ? [255, 0, 0, 255] : [0, 0, 255, 255]))
+            #expect(track["aria-valuenow"] == String(value))
+            #expect(frame.frames[ObjectIdentifier(handle)]?.width == (value == 90 ? 16 : 8))
+            let regions = page.inputRegions(in: frame)
+            func target(_ x: Int) -> ObjectIdentifier? {
+                regions.last { $0.contains(CGPoint(x: x, y: 9)) }?.nodeID
+            }
+            #expect(target(value - 2) == ObjectIdentifier(fill))
+            #expect(target(value + 2) == ObjectIdentifier(handle))
+            if value != 90 { #expect(target(value + 12) == ObjectIdentifier(track)) }
+        }
+    }
+
     @Test func imageDataClipsDirtyWritesAndReadsIndependentStraightAlphaRows() async throws {
         let page = Page(
             html: """
