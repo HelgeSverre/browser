@@ -1,6 +1,7 @@
 import Foundation
 import JavaScript
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -39,7 +40,8 @@ struct ScriptFileReaderTests {
         )
     }
 
-    @Test func abortAndReadChainingDiscardStaleNotifications() async throws {
+    @Test(arguments: [false, true])
+    func abortAndReadChainingDiscardStaleNotifications(overrun: Bool) async throws {
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -49,24 +51,45 @@ struct ScriptFileReaderTests {
                     log.push(reader.readyState, reader.result, reader.error.name);
                     reader.readAsText(new Blob(["next"]));
                   };
-                  reader.onloadstart = () => log.push("start");
+                  reader.onloadstart = () => queueMicrotask(() => log.push("start"));
                   reader.onload = () => {
                     log.push(reader.result);
-                    if (reader.result === "next") reader.readAsDataURL(new Blob([]));
+                    if (reader.result === "next") {
+                      document.title = reader.result;
+                      work();
+                      reader.readAsDataURL(new Blob([]));
+                    }
                   };
                   reader.onloadend = () => { log.push("end"); document.title = log.join("|"); };
                   reader.readAsText(new Blob(["old"]));
                   reader.abort();
                   log.push(reader.readyState, reader.error);
+                  setTimeout(() => { document.title += "|timer"; }, 0);
                 </script>
                 """,
             url: URL(string: "https://example.test/")!
         )
         defer { page.close() }
-        try await page.prepare(session: session)
-        try await drainImports(on: page, session: session)
+        // Ready reads can share a frame. If a handler consumes it, an
+        // older timer gets a turn before the next read.
+        let clock = Mutex(ContinuousClock.now)
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let context = try #require(page.scripts?.context)
+        context.setHostFunction("work") { _ in
+            if overrun { clock.withLock { $0 += .milliseconds(30) } }
+            return .undefined
+        }
+        let completed = "2||AbortError|1||start|next|start|data:application/octet-stream;base64,|end"
+        _ = try await page.runDueTask(session: session)
+        let first = overrun ? "next" : completed
+        #expect(page.title == first)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == first + "|timer")
+        if overrun {
+            _ = try await page.runDueTask(session: session)
+            #expect(page.title == completed)
+        }
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "2||AbortError|1||start|next|start|data:application/octet-stream;base64,|end")
     }
 
     @Test func aQueuedReadKeepsTheReaderAliveUntilItsEventsFinish() throws {

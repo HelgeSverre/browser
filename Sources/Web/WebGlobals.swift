@@ -46,6 +46,7 @@ enum WebGlobals {
         clock: PerformanceClock,
         fetches: ScriptFetches,
         timers: ScriptTimers,
+        fileReading: ScriptTimers? = nil,
         isWindow: Bool,
         mediaSources: ScriptMediaSource? = nil,
         activation: WindowActivation? = nil,
@@ -124,7 +125,7 @@ enum WebGlobals {
         var fileReaderInstalled = false
         context.defineLazyGlobals(
             schema: isWindow ? LazyWebAPIs.fileReader : LazyWebAPIs.fileReaderWorker
-        ) { [weak context, weak events, weak timers] _ in
+        ) { [weak context, weak events, weak timers = fileReading ?? timers] _ in
             guard !fileReaderInstalled, let context, let events, let timers else { return }
             fileReaderInstalled = true
             ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)

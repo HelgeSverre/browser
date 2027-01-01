@@ -96,6 +96,7 @@ final class ScriptBridge {
     let implementation = JSHostSlot("implementation")
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
+    private let fileReading: ScriptTimers
     let audio: DocumentAudio
     let mediaPresentation: ScriptMediaPresentation
     let mediaCapturePermissions = ScriptMediaRequests<Bool>()
@@ -514,6 +515,7 @@ final class ScriptBridge {
         self.windowTarget = windowTarget
         self.navigatorOverrides = navigatorOverrides
         timers = ScriptTimers(now: now)
+        fileReading = ScriptTimers(now: now)
         mediaPresentation = ScriptMediaPresentation(now: now, audio: audio)
         let origin = timeOrigin ?? now()
         let clock = PerformanceClock(now: now, origin: origin)
@@ -580,6 +582,7 @@ final class ScriptBridge {
             clock: clock,
             fetches: fetches,
             timers: timers,
+            fileReading: fileReading,
             isWindow: true,
             mediaSources: mediaSources,
             activation: self.windowDocument.activation,
@@ -1000,6 +1003,7 @@ final class ScriptBridge {
             pendingScrollEnds.removeAll()
         }
         var deadline = timers.nextDeadline
+        if let file = fileReading.nextDeadline { deadline = min(deadline ?? file, file) }
         // A task of another frame can settle a promise of this one.
         if !context.isExecuting, context.hasQueuedJobs || pendingDetachedContext != nil { return now }
         if readyLoad != nil || screen.hasChanges { return now }
@@ -1073,8 +1077,8 @@ final class ScriptBridge {
             includingVideo: false
         )
         let next = includingWindowMessages(nonMessage)
-        // A stream of posted messages or expired timers must not hold an
-        // append, updateend or playback notification behind the entire queue.
+        // A stream of posted messages or expired timers must not hold a
+        // media notification or data channel drain behind the entire queue.
         // Alternate task sources while both are ready, preserving the normal
         // microtask checkpoint and rendering opportunity after each task.
         let otherDue =
@@ -1089,6 +1093,10 @@ final class ScriptBridge {
             if let output, output <= now {
                 lastTaskWasMedia = true
                 try video.deliver(in: self, session: session)
+                return
+            }
+            if rtcConnections.nextIsChannelTraffic, try deliverRTC(before: now, since: now) {
+                lastTaskWasMedia = true
                 return
             }
         }
@@ -1121,6 +1129,10 @@ final class ScriptBridge {
                 }
             }
             animationFrames.run(in: context, events: events, sample: timeline?.currentInstant)
+            return
+        }
+        if let file = fileReading.nextDeadline, file <= now, file == next {
+            try deliverFileReads(since: now)
             return
         }
         if let ready = scrollEndDeadline, ready == next {
@@ -1204,10 +1216,7 @@ final class ScriptBridge {
         // cannot starve timers or native tasks, and vice versa.
         let replyDue = fetches.nextDeadline.map { $0 <= now } == true
         if !preferDueTask || (!timers.isDue && !replyDue) {
-            if try rtcConnections.deliver(before: next, in: context, checkpoint: checkpoint) {
-                preferDueTask = true
-                return
-            }
+            if try deliverRTC(before: next, since: now) { return }
             if windowDocument.inbox.nextDeadline != nil {
                 preferDueTask = true
                 try deliverMessage()
@@ -1254,6 +1263,44 @@ final class ScriptBridge {
                     events: events,
                     nextTimerDeadline: timers.nextDeadline
                 )
+            }
+        }
+    }
+
+    private func deliverRTC(before deadline: ContinuousClock.Instant?, since start: ContinuousClock.Instant)
+        throws -> Bool
+    {
+        guard try rtcConnections.deliver(before: deadline, in: context, checkpoint: checkpoint) else {
+            return false
+        }
+        preferDueTask = true
+        if fileReading.isDue {
+            checkpoint()
+            if timers.now() < start + ScriptAnimationFrames.interval, !context.interruptionRequested {
+                try deliverFileReads(since: start)
+            }
+        }
+        return true
+    }
+
+    // Use the file reading task source independently of timers. A reader
+    // can queue its next slice immediately, or on a channel drain. Share
+    // one frame budget, checking for aborts after each task's microtasks.
+    private func deliverFileReads(since start: ContinuousClock.Instant) throws {
+        let limit = start + ScriptAnimationFrames.interval
+        while fileReading.isDue {
+            _ = try context.reportingExceptions(to: events.reportThrownValue) {
+                try fileReading.runNext(in: context)
+                return .undefined
+            }
+            checkpoint()
+            let now = timers.now()
+            guard now < limit, !context.interruptionRequested else { return }
+            if !fileReading.isDue, rtcConnections.nextIsChannelTraffic,
+                try rtcConnections.deliver(before: now, in: context, checkpoint: checkpoint, until: limit)
+            {
+                checkpoint()
+                guard timers.now() < limit, !context.interruptionRequested else { return }
             }
         }
     }
@@ -1359,6 +1406,7 @@ final class ScriptBridge {
         focus.textEditing.spelling.reset()
         promiseRejections.close()
         timers.cancelAll()
+        fileReading.cancelAll()
         animationFrames.cancelAll()
         idleCallbacks.cancelAll()
         animations.close()
