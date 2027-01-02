@@ -1,0 +1,52 @@
+#!/bin/bash
+# Feed demangled ARM64 disassembly through the checker without a Swift toolchain.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+xcrun() { cat; }
+export -f xcrun
+check() {
+    local status=0 output
+    output=$(agent/js-tail-calls /bin/bash) || status=$?
+    if [[ $status != "$1" || $output != "$2" ]]; then
+        printf 'Expected exit %s and output:\n%s\nGot exit %s and output:\n%s\n' "$1" "$2" "$status" "$output" >&2
+        exit 1
+    fi
+}
+
+read_element='runGetNumericElement(_:_:_:_:_:_:_:_:)'
+store='specialized runStoreUndefined5(_:_:_:_:_:_:_:_:)'
+check 0 '2 functions, 0 calls that are no jumps' <<EOF_DISASM
+1000 <$read_element>:
+1000:	bl	0x1100 <closure #2 in $read_element>
+1004:	br	x8
+1100 <closure #2 in $read_element>:
+1100:	blr	x8
+1104:	ret
+1200 <$store>:
+1200:	b	0x1000 <$read_element>
+EOF_DISASM
+
+check 1 "$read_element: 1000:	bl	0x1200 <$store>
+$store: 1200:	bl	0x1000 <$read_element>
+$store: 1204:	blr	x8
+2 functions, 3 calls that are no jumps" <<EOF_DISASM
+1000 <$read_element>:
+1000:	bl	0x1200 <$store>
+1200 <$store>:
+1200:	bl	0x1000 <$read_element>
+1204:	blr	x8
+EOF_DISASM
+
+# The entry points for Swift handlers called through a C function pointer
+# can demangle with an @objc prefix even without an Objective-C method.
+entry='@objc runAdd(_:_:_:_:_:_:_:_:)'
+check 1 "$entry: 2000:	bl	0x1200 <$store>
+$store: 1200:	bl	0x2000 <$entry>
+2 functions, 2 calls that are no jumps" <<EOF_DISASM
+2000 <$entry>:
+2000:	bl	0x1200 <$store>
+2004:	br	x8
+1200 <$store>:
+1200:	bl	0x2000 <$entry>
+EOF_DISASM
