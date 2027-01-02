@@ -134,7 +134,10 @@ try {
   console.log('Input intervals in ms',inputDelta,nativeDelta,'dispatch delays',exclusive.map(x=>x[2]-x[1]));
   assert.ok(Math.abs(inputDelta-nativeDelta)<30);
   const received=()=>events.filter(x=>x.event==='receive');
-  const output=received().slice(0,4).map(x=>(x.ns-received()[0].ns)/1e6);
+  // The first four sends are single-word program changes. CoreMIDI can
+  // deliver several of them together, sharing one callback timestamp.
+  const arrivals=received().flatMap(({words,ns})=>words.map(()=>ns));
+  const output=arrivals.slice(0,4).map(ns=>(ns-arrivals[0])/1e6);
   console.log('Output offsets in ms',output);
   for (const [i,ms] of [0,150,300,300].entries()) assert.ok(Math.abs(output[i]-ms)<80);
   await step('unplug');
