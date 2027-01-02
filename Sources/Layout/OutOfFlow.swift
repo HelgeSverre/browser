@@ -26,7 +26,10 @@ extension Engine {
 
     // CSS Position 3 §2.1. Walk after normal flow so all intervening boxes have
     // final origins. Carry the nearest containing blocks in unscrolled coordinates.
-    func positionOutOfFlowBoxes(in root: Box) {
+    func positionOutOfFlowBoxes(
+        in root: Box,
+        retaining retained: Set<ObjectIdentifier> = []
+    ) {
         let initial = CGRect(origin: .zero, size: viewport)
         let page = ContainingBlock(area: initial)
         let screen = ContainingBlock(area: initial, isViewport: true)
@@ -48,9 +51,10 @@ extension Engine {
             }
             if establishesFixed { fixed = absolute }
             for child in box.children {
+                let retainsPosition = retained.contains(ObjectIdentifier(child))
                 let topLayer = child.isTopLayer
                 let block = topLayer ? screen : child.positioning == .fixed ? fixed : absolute
-                if child.outOfFlow, !child.isOutsideMarker {
+                if child.outOfFlow, !child.isOutsideMarker, !retainsPosition {
                     child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
                     child.bypassedScrollers = block.scrollers
                     let pageArea = block.isViewport ? initial : block.area
@@ -132,6 +136,7 @@ extension Engine {
                 if topLayer, let backdrop = child.backdrop {
                     position(backdrop, in: initial, parent: root, content: initial)
                 }
+                if retainsPosition { continue }
                 guard !child.children.isEmpty else { continue }
                 let local =
                     topLayer || child.isViewportFixed
