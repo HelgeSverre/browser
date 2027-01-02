@@ -126,6 +126,43 @@ import Testing
         #expect(page.nextTaskDeadline == nil)
     }
 
+    @Test func animationFramesAdoptVisibleCadenceAndRetainFallbackAndCancellation() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let page = Page(html: "<title>ready</title>", url: origin)
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+
+        page.setAnimationFrameInterval(.milliseconds(8))
+        _ = try await page.evaluateConsole(
+            """
+            const cancelled = requestAnimationFrame(() => document.title += "cancelled");
+            cancelAnimationFrame(cancelled);
+            requestAnimationFrame(() => document.title += "visible");
+            """,
+            in: page.console,
+            session: session
+        )
+        let visible = try #require(page.nextTaskDeadline)
+        #expect(visible == start + .milliseconds(8))
+
+        // A display can increase its cadence while a callback is already queued.
+        page.setAnimationFrameInterval(.milliseconds(4))
+        let faster = try #require(page.nextTaskDeadline)
+        #expect(faster == start + .milliseconds(4))
+        clock.withLock { $0 = faster }
+        #expect(try await page.runDueTask(session: session)?.title == "readyvisible")
+        #expect(page.nextTaskDeadline == nil)
+
+        page.setAnimationFrameInterval(nil)
+        _ = try await page.evaluateConsole(
+            "requestAnimationFrame(() => document.title = 'fallback')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.nextTaskDeadline == faster + .seconds(1.0 / 60))
+    }
+
     @Test func legacyWindowTimingHasStableEpochValues() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [TimingProtocol.self]

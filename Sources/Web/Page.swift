@@ -243,6 +243,9 @@ public final class Page {
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now } {
         didSet { scrollOffsets.now = frameClock }
     }
+    /// The host updates this when a visible window joins a display. Keeping it
+    /// with the document also applies it if script setup is deferred.
+    private var animationFrameInterval: Duration?
     private var timeline = DocumentTimeline()
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
@@ -2626,6 +2629,7 @@ public final class Page {
         let resolvedOrigin = frameClock()
         timeOrigin = resolvedOrigin
         timeline = DocumentTimeline(now: frameClock, origin: resolvedOrigin)
+        animationFrameInterval = parent.animationFrameInterval
         windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: policy)
     }
 
@@ -2658,6 +2662,7 @@ public final class Page {
             workerScriptLoader: workerScriptLoader,
             navigatorOverrides: navigatorOverrides
         )
+        bridge.setAnimationFrameInterval(animationFrameInterval)
         bridge.mediaCapture = mediaCapture
         bridge.permissions = permissions
         bridge.midi.devices = midiDevices
@@ -2955,6 +2960,15 @@ public final class Page {
         scripts?.screen.update(to: screen)
         if sizeChanged { invalidateMediaPreferences() }
         for child in inlineFrames.values { child.page.updateScreen(screen) }
+    }
+
+    /// A visible native window can use its display's cadence. Passing nil
+    /// restores the standard 60 Hz scheduling used by headless documents.
+    package func setAnimationFrameInterval(_ interval: Duration?) {
+        guard animationFrameInterval != interval else { return }
+        animationFrameInterval = interval
+        scripts?.setAnimationFrameInterval(interval)
+        for child in inlineFrames.values { child.page.setAnimationFrameInterval(interval) }
     }
 
     /// CSSOM View window geometry is distinct from the screen. Moving a native
