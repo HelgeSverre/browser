@@ -24,17 +24,21 @@ struct VP8BooleanEncoder {
             range = split
         }
 
-        while range < 128 {
-            range &<<= 1
-            if bottom & 0x8000_0000 != 0 { addOneToOutput() }
-            bottom &<<= 1
-            bitCount -= 1
-            if bitCount == 0 {
-                output.append(UInt8(truncatingIfNeeded: bottom >> 24))
-                bottom &= 0x00FF_FFFF
-                bitCount = 8
-            }
+        // RFC 6386 §7. Normalize the interval in one shift. A nonzero
+        // 8-bit range needs at most seven bits, crossing at most one byte.
+        var shift = range.leadingZeroBitCount - 24
+        range &<<= shift
+        if shift >= bitCount {
+            // Propagate overflow before shifting it out of the accumulator.
+            if bottom &>> (32 - bitCount) != 0 { addOneToOutput() }
+            bottom &<<= bitCount
+            output.append(UInt8(truncatingIfNeeded: bottom >> 24))
+            bottom &= 0x00FF_FFFF
+            shift -= bitCount
+            bitCount = 8
         }
+        bottom &<<= shift
+        bitCount -= shift
     }
 
     /// Writes an unsigned literal from its most significant bit to its least.

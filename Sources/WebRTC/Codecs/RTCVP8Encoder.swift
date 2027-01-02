@@ -50,9 +50,11 @@ private struct VP8SendScaler {
     private var scale = 1.0
     private var load = targetLoad
 
-    // Leave room for capture and packetization. The gap between downshift
-    // and recovery avoids repeated resizes and their extra keyframes.
-    private static let targetLoad = 0.7
+    // A synchronous encoder using 95% of a 60 Hz period leaves less than
+    // 1 ms to capture and submit the frame. Start backing off at 85% and
+    // aim between that threshold and the recovery threshold so a resize
+    // and its keyframe don't immediately trigger another resize.
+    private static let targetLoad = 0.60
 
     mutating func record(_ frame: RTCVideoFrame, encodingTime: TimeInterval) {
         defer { previousTimestamp = frame.timestamp }
@@ -71,7 +73,7 @@ private struct VP8SendScaler {
         // Smooth over several frames so a single expensive picture does
         // not repeatedly change dimensions. Cost tracks pixel area.
         load += (encodingTime / period - load) * 0.2
-        guard load > 0.95 || (scale < 1 && load < 0.35) else { return }
+        guard load > 0.85 || (scale < 1 && load < Self.targetLoad / 2) else { return }
         scale = min(1, scale * (Self.targetLoad / load).squareRoot())
         load = Self.targetLoad
     }

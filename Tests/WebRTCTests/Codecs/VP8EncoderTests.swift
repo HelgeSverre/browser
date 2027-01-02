@@ -18,8 +18,8 @@ struct VP8EncoderTests {
         }
         let encoder = RTCVP8Encoder()
         var elapsed = 0.0
-        // At 60 Hz even a 20 ms encode misses the deadline.
-        var cost = fps == 60 ? 0.020 : 0.12
+        // At 60 Hz a 15 ms encode leaves under 2 ms for the rest of the capture path.
+        var cost = fps == 60 ? 0.015 : 0.12
         encoder.now = {
             defer { elapsed += cost }
             return elapsed
