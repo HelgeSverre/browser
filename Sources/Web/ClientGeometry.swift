@@ -128,6 +128,17 @@ final class ClientGeometry {
     private weak var layout: LayoutEngine?
     var hasPresentedLayout: Bool { layout != nil }
     var hasCurrentLayout: Bool { layout != nil || measurement != nil }
+    /// A retained tree can still describe the previous document while a
+    /// batched mutation awaits its next geometry read or presentation.
+    var hasRetainedLayout: Bool {
+        layout != nil || measurement != nil || presentedCandidate != nil || measurementCandidate != nil
+            || textPresentedCandidate != nil
+    }
+    /// The last displayed tree can be reused for a pending text update after
+    /// Page validates that the presentation environment still matches it.
+    var presentedTextCandidate: LayoutEngine? {
+        textChange == nil ? nil : textPresentedCandidate
+    }
     /// The document changed since the last frame it presented.
     private(set) var awaitsPresentation = true
     /// New observer targets and scrolling can need sampling without a layout invalidation.
@@ -139,7 +150,8 @@ final class ClientGeometry {
         _ = currentLayout(reader: "ensureLayout")
     }
     func usesStyleAttribute(_ name: String) -> Bool {
-        (layout ?? measurement ?? presentedCandidate ?? measurementCandidate)?.usesStyleAttribute(name)
+        (layout ?? measurement ?? presentedCandidate ?? measurementCandidate ?? textPresentedCandidate)?
+            .usesStyleAttribute(name)
             ?? true
     }
     private var measurement: LayoutEngine?
@@ -147,8 +159,13 @@ final class ClientGeometry {
     private var beganWithInlineStyle = false
     // Nil means another attribute can also affect matches outside the edited elements.
     private(set) var inlineStyleTargets: Set<ObjectIdentifier>?
-    var inlineStyleCandidate: LayoutEngine? { beganWithInlineStyle ? presentedCandidate : nil }
+    var inlineStyleCandidate: LayoutEngine? {
+        textChange == nil && beganWithInlineStyle ? presentedCandidate : nil
+    }
     private var measurementCandidate: LayoutEngine?
+    /// Keep a pending presented tree alive until Page validates and consumes
+    /// its text update. Presentation normally holds this tree weakly.
+    private var textPresentedCandidate: LayoutEngine?
     private struct BoxIndex {
         var values: [ObjectIdentifier: ClientBox]
         /// A missing entry only means hidden for this target. Other reads require a full index.
@@ -332,6 +349,7 @@ final class ClientGeometry {
         let previous = self.viewport?.scrollOffset
         measurement = nil
         presentedCandidate = nil
+        textPresentedCandidate = nil
         inlineStyleTargets = nil
         measurementCandidate = nil
         clearChildListChanges()
@@ -409,6 +427,18 @@ final class ClientGeometry {
         if trace != nil, !pendingTriggers.contains(reason) {
             pendingTriggers.append(reason)
         }
+        // A text update and independent inline styles can arrive in either order.
+        // Keep the original tree through the batch, including provisional reads.
+        if reason == "style-attribute", parent == nil, textChange != nil,
+            let target, selectorMutation == nil
+        {
+            styleMutation = ScriptBridge.RetainedStyleMutation(
+                after: styleMutation,
+                inline: target,
+                selectorMutation: nil
+            )
+            return
+        }
         // The splice will resolve styles on new children from their final DOM state.
         if reason == "style-attribute", parent == nil, target == nil || selectorMutation == nil,
             let styled = target ?? selectorMutation?.target, recordChildStyleChange(on: styled)
@@ -453,31 +483,40 @@ final class ClientGeometry {
             isFullyInvalidated = false
             return
         }
-        presentedCandidate = nil
-        measurementCandidate = nil
-        styleMutation = nil
-        // Only a provisional layout can be reflowed in place. Remember the
-        // original children across textContent writes and detached insertions.
-        if let parent, measurement != nil {
+        // Only retain an earlier style batch when every write is accounted for.
+        if let parent {
             if textChange?.parent === parent { return }
-            if textChange == nil, let previous, parent.isElement,
+            let hasUntrackedPendingCandidate =
+                (presentedCandidate != nil || measurementCandidate != nil) && styleMutation == nil
+            if textChange == nil, !hasUntrackedPendingCandidate, let previous, parent.isElement,
                 parent.root(composed: false).tag == "#document",
                 parent.elementAncestors.allSatisfy(Self.isOrdinaryContent),
                 previous.allSatisfy({ child in
                     child.tag == "#text"
                         || (Self.isOrdinaryContent(child)
                             && child.children.allSatisfy { $0.tag == "#text" })
-                })
+                }),
+                let candidate = currentPresented ?? currentMeasurement ?? presentedCandidate
+                    ?? measurementCandidate
             {
                 clearChildListChanges()
+                let wasPresented = currentPresented != nil || presentedCandidate != nil
+                presentedCandidate = nil
+                measurementCandidate = nil
                 retainedBoxes = nil
                 retainedHitRegions = nil
                 retainedHitNodes = nil
+                measurement = wasPresented ? nil : candidate
+                textPresentedCandidate = wasPresented ? candidate : nil
                 textChange = (parent, previous)
                 isFullyInvalidated = false
                 return
             }
         }
+        presentedCandidate = nil
+        measurementCandidate = nil
+        textPresentedCandidate = nil
+        styleMutation = nil
         // Retain the existing box tree across child-list mutations so hidden
         // insertions/removals avoid layout and visible splices reuse unaffected
         // sibling subtrees and styles.
@@ -598,8 +637,14 @@ final class ClientGeometry {
         if let layout {
             return awaitsPresentation && !layout.requiresPaintRebuild ? layout : nil
         }
-        if let measurement, textChange == nil, !measurement.requiresPaintRebuild {
-            return measurement
+        if let measurement {
+            if textChange != nil,
+                !reflowPendingText(in: measurement, reader: nil)
+            {
+                self.measurement = nil
+                return nil
+            }
+            return measurement.requiresPaintRebuild ? nil : measurement
         }
         guard textChange == nil, presentedCandidate == nil, let candidate = measurementCandidate else {
             return nil
@@ -726,75 +771,12 @@ final class ClientGeometry {
 
     private func currentLayout(reader: String) -> LayoutEngine? {
         if let layout { return layout }
+        if let candidate = presentedTextCandidate, applyPresentedTextCandidate(reader: reader) {
+            return candidate
+        }
         if let measurement {
-            guard let change = textChange else { return measurement }
-            textChange = nil
-            let styled = connectedStyleTargets
-            styledChildren.removeAll(keepingCapacity: true)
-            // A different text slot, element order or identity could change
-            // :empty, sibling and ancestor selector matches anywhere in the tree.
-            let children = change.parent.children
-            if styled.isEmpty, children.count == change.previous.count,
-                zip(children, change.previous).allSatisfy({ current, old in
-                    current === old || (current.tag == "#text" && old.tag == "#text")
-                })
-            {
-                if let trace {
-                    let start = ContinuousClock.now
-                    measurement.reflowText(in: change.parent)
-                    let duration = start.duration(to: .now)
-                    let triggers = pendingTriggers
-                    pendingTriggers.removeAll(keepingCapacity: true)
-                    trace.record(
-                        ForcedLayoutTrace.Entry(
-                            duration: duration,
-                            triggers: triggers,
-                            reader: reader,
-                            kind: .text
-                        )
-                    )
-                } else {
-                    measurement.reflowText(in: change.parent)
-                }
-                refreshScrollTimelines(in: measurement)
-                return measurement
-            }
-            if change.parent.isElement, !change.parent.isInsideStyleElement,
-                change.parent.root(composed: false).tag == "#document",
-                styleOwnersUnchanged(for: change.parent)
-            {
-                let start = trace.map { _ in ContinuousClock.now }
-                switch measurement.updateForChildListChanges(
-                    parents: [change.parent],
-                    styledChildren: styled,
-                    isStylesheetAffecting: { $0.containsStyleSheetAffectingNode }
-                ) {
-                case .unchanged:
-                    isFullyInvalidated = false
-                    if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
-                    return measurement
-                case .reflow:
-                    isFullyInvalidated = false
-                    boxes = nil
-                    cachedHitRegions = nil
-                    cachedHitNodes = nil
-                    if let start, let trace {
-                        trace.record(
-                            .init(
-                                duration: start.duration(to: .now),
-                                triggers: pendingTriggers,
-                                reader: reader,
-                                kind: .flow
-                            )
-                        )
-                    }
-                    pendingTriggers.removeAll(keepingCapacity: true)
-                    refreshScrollTimelines(in: measurement)
-                    return measurement
-                case .paintOnly, .repositionedOutOfFlow, .rebuild:
-                    break
-                }
-            }
+            guard textChange != nil else { return measurement }
+            if reflowPendingText(in: measurement, reader: reader) { return measurement }
             self.measurement = nil
         }
         if let candidate = presentedCandidate ?? measurementCandidate {
@@ -957,6 +939,107 @@ final class ClientGeometry {
         boxes = nil
         cachedHitRegions = nil
         return measurement
+    }
+
+    /// Apply the pending text replacement to a tree which Page has verified
+    /// is still the latest presentation for its viewport and resources.
+    func applyPresentedTextCandidate(reader: String? = nil) -> Bool {
+        guard let candidate = presentedTextCandidate else { return false }
+        textPresentedCandidate = nil
+        guard reflowPendingText(in: candidate, reader: reader) else { return false }
+        layout = candidate
+        return true
+    }
+
+    /// Rebuild inline style targets and changed text together so wrapping,
+    /// intrinsic sizes, hit testing and following content share one reflow.
+    private func reflowPendingText(in measurement: LayoutEngine, reader: String?) -> Bool {
+        guard let change = textChange else { return true }
+        defer {
+            styleMutation = nil
+            inlineStyleTargets = nil
+        }
+        textChange = nil
+        let styled = connectedStyleTargets
+        styledChildren.removeAll(keepingCapacity: true)
+        // A different text slot, element order or identity could change
+        // :empty, sibling and ancestor selector matches anywhere in the tree.
+        let children = change.parent.children
+        if styled.isEmpty, children.count == change.previous.count,
+            zip(children, change.previous).allSatisfy({ current, old in
+                current === old || (current.tag == "#text" && old.tag == "#text")
+            })
+        {
+            let start = trace.map { _ in ContinuousClock.now }
+            if let mutation = styleMutation {
+                guard mutation.selectorMutations.isEmpty,
+                    case .reflow = measurement.reflowStyleSubtrees(
+                        inlineStyleTargets: mutation.inlineStyleTargets.union([
+                            ObjectIdentifier(change.parent)
+                        ]),
+                        selectorTargets: [],
+                        hasClassMutation: false,
+                        classNames: [],
+                        attributeNames: []
+                    )
+                else { return false }
+            } else {
+                measurement.reflowText(in: change.parent)
+            }
+            if let trace, let reader, let start {
+                let duration = start.duration(to: .now)
+                let triggers = pendingTriggers
+                pendingTriggers.removeAll(keepingCapacity: true)
+                trace.record(
+                    ForcedLayoutTrace.Entry(
+                        duration: duration,
+                        triggers: triggers,
+                        reader: reader,
+                        kind: .text
+                    )
+                )
+            }
+            refreshScrollTimelines(in: measurement)
+            return true
+        }
+        // Style writes after a child-list mutation use the existing broader
+        // damage classifier. They cannot safely combine with this fast path.
+        guard styleMutation == nil, inlineStyleTargets == nil,
+            change.parent.isElement, !change.parent.isInsideStyleElement,
+            change.parent.root(composed: false).tag == "#document",
+            styleOwnersUnchanged(for: change.parent)
+        else { return false }
+        let start = trace.map { _ in ContinuousClock.now }
+        switch measurement.updateForChildListChanges(
+            parents: [change.parent],
+            styledChildren: styled,
+            isStylesheetAffecting: { $0.containsStyleSheetAffectingNode }
+        ) {
+        case .unchanged:
+            isFullyInvalidated = false
+            if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+            return true
+        case .reflow:
+            isFullyInvalidated = false
+            boxes = nil
+            cachedHitRegions = nil
+            cachedHitNodes = nil
+            if let start, let trace, let reader {
+                trace.record(
+                    .init(
+                        duration: start.duration(to: .now),
+                        triggers: pendingTriggers,
+                        reader: reader,
+                        kind: .flow
+                    )
+                )
+            }
+            pendingTriggers.removeAll(keepingCapacity: true)
+            refreshScrollTimelines(in: measurement)
+            return true
+        case .paintOnly, .repositionedOutOfFlow, .rebuild:
+            return false
+        }
     }
 
     func measureText<Result>(_ measure: (LayoutEngine, Double) -> Result?) -> Result? {

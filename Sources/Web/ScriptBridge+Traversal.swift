@@ -192,11 +192,18 @@ extension ScriptBridge {
             isRendered
             && (node.isInsideStyleElement || previous.contains(where: \.containsStyleSheetAffectingNode))
         let targetParent = isRendered && node.isText ? (node.parent ?? node) : node
+        // Both nodeValue and replacing a sole text child can toggle :empty
+        // or automatic direction. A sibling or ancestor may then match.
+        let editedText = node.isText ? node : (previous.count == 1 ? previous.first : nil)
+        let textAffectsSelectors =
+            isRendered
+            && editedText.map { $0.isText && !canRetainCharacterDataChange(on: $0, replacingWith: text) }
+                == true
         let previousChildren: [Node]?
         if isRendered && !affectsSheets {
             if node.isText {
                 previousChildren =
-                    clientGeometry?.hasCurrentLayout == true ? targetParent.children : nil
+                    clientGeometry?.hasRetainedLayout == true ? targetParent.children : nil
             } else {
                 previousChildren = previous
             }
@@ -206,7 +213,9 @@ extension ScriptBridge {
         node.domTextContent = text
         if affectsSheets { authorSheets(for: node).invalidate() }
         if isRendered {
-            if !targetParent.isOwnedBy(document), let page = frames?.owner(of: targetParent) {
+            if textAffectsSelectors {
+                invalidateLayout(rendering: node)
+            } else if !targetParent.isOwnedBy(document), let page = frames?.owner(of: targetParent) {
                 if let realm = page.scripts, realm !== self {
                     realm.invalidateLayout(changingChildrenOf: targetParent, previous: previousChildren)
                 } else {

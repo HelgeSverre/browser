@@ -22,9 +22,31 @@ extension ScriptBridge {
         return offset..<(offset + min(count, length - offset))
     }
 
-    private func characterDataDidChange(on node: Node) {
+    func canRetainCharacterDataChange(on node: Node, replacingWith text: DOMString) -> Bool {
+        // :empty changes only when a text node crosses the empty boundary.
+        // An element with dir=auto can observe its first strong character, so preserve the
+        // ordinary rebuild when an ancestor computes its direction from text.
+        guard node.isText, node.domData.text.isEmpty == text.text.isEmpty,
+            let parent = node.parent,
+            !parent.elementAncestors.contains(where: { element in
+                element.tag == "bdi" || element["dir"]?.asciiLowercased == "auto"
+            })
+        else { return false }
+        return true
+    }
+
+    private func characterDataDidChange(on node: Node, retainedText: Bool) {
         if let style = node.enclosingStyleElement {
             resetStyleElementRules(for: style)
+        }
+        if retainedText, let parent = node.parent, parent.isElement, node.isOwnedBy(document),
+            isInRenderedDocument(node), !parent.isInsideStyleElement
+        {
+            invalidateLayout(
+                changingChildrenOf: parent,
+                previous: clientGeometry?.hasRetainedLayout == true ? parent.children : nil
+            )
+            return
         }
         invalidateLayout(rendering: node)
     }
@@ -41,12 +63,15 @@ extension ScriptBridge {
             set: { receiver, value in
                 try bridgeRef.withBridge { bridge in
                     let node = try bridge.characterData(receiver)
+                    let text: DOMString
                     if case .null = value {
-                        node.domData = ""
+                        text = ""
                     } else {
-                        node.domData = try bridge.context.domString(value)
+                        text = try bridge.context.domString(value)
                     }
-                    bridge.characterDataDidChange(on: node)
+                    let retainedText = bridge.canRetainCharacterDataChange(on: node, replacingWith: text)
+                    node.domData = text
+                    bridge.characterDataDidChange(on: node, retainedText: retainedText)
                 }
             }
         )
@@ -77,7 +102,7 @@ extension ScriptBridge {
                     if method == "substringData" { return .domString(node.domData.substring(range)) }
                     node.replaceData(offset: range.lowerBound, count: range.count, with: data)
                 }
-                characterDataDidChange(on: node)
+                characterDataDidChange(on: node, retainedText: false)
                 return .undefined
             }
         }
@@ -97,7 +122,7 @@ extension ScriptBridge {
             let tail = try node.splitText(offset: range.lowerBound) { tail, parent, next in
                 try self.insertChildren([tail], into: parent, at: .before(next))
             }
-            characterDataDidChange(on: node)
+            characterDataDidChange(on: node, retainedText: false)
             return wrap(tail)
         }
     }

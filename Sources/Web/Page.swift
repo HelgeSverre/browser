@@ -999,11 +999,10 @@ public final class Page {
         )
     }
 
-    /// Inline style changes can leave the last displayed box tree intact.
+    /// A style or text change can reuse the last displayed box tree.
     /// A different viewport, resource set or interaction must start fresh.
-    private func presentedStyleCandidate(for viewport: LayoutViewport? = nil) -> LayoutEngine? {
-        guard let geometry = clientGeometry, let current = geometry.inlineStyleCandidate,
-            let target = viewport ?? geometry.viewport, let snapshot = presentationSnapshot,
+    private func presentedCandidate(_ current: LayoutEngine?, for target: LayoutViewport?) -> LayoutEngine? {
+        guard let current, let target, let snapshot = presentationSnapshot,
             snapshot.layout === current, snapshot.key == currentMeasurementSnapshotKey(for: target),
             !current.requiresPaintRebuild, !interaction.hasPendingChanges, inlineFrames.isEmpty,
             let scripts, scripts.video.isEmpty, scripts.mediaPresentation.isEmpty,
@@ -1014,12 +1013,22 @@ public final class Page {
     }
 
     private func presentedStyleUpdate() -> (id: ObjectIdentifier, targets: Set<ObjectIdentifier>?)? {
-        guard let current = presentedStyleCandidate() else { return nil }
+        guard
+            let current = presentedCandidate(
+                clientGeometry?.inlineStyleCandidate,
+                for: clientGeometry?.viewport
+            )
+        else { return nil }
         return (ObjectIdentifier(current), clientGeometry?.inlineStyleTargets)
     }
 
     private func reusableMeasurement(for viewport: LayoutViewport) -> LayoutEngine? {
-        if let candidate = presentedStyleCandidate(for: viewport) {
+        if let geometry = clientGeometry,
+            let candidate = presentedCandidate(geometry.presentedTextCandidate, for: viewport)
+        {
+            return geometry.applyPresentedTextCandidate() && !candidate.requiresPaintRebuild ? candidate : nil
+        }
+        if let candidate = presentedCandidate(clientGeometry?.inlineStyleCandidate, for: viewport) {
             let targets = clientGeometry?.inlineStyleTargets
             if case .rebuild = candidate.updateForGeometry(inlineStyleTargets: targets) { return nil }
             return candidate.requiresPaintRebuild ? nil : candidate
