@@ -433,37 +433,56 @@ final class ClientGeometry {
         {
             return
         }
+        // Text can be written before the independent marker and canvas styles.
+        // Keep those later writes with the retained presented tree; a style
+        // change without a target remains conservatively invalidated below.
+        if reason == "style-attribute", parent == nil, textChange != nil,
+            let candidate = textPresentedCandidate,
+            target != nil || selectorMutation != nil
+        {
+            clearChildListChanges()
+            if presentedCandidate == nil {
+                presentedCandidate = candidate
+                beganWithInlineStyle = target != nil
+                inlineStyleTargets = []
+                measurementCandidate = nil
+                retainedBoxes = currentBoxes
+                retainedHitRegions = currentHitRegions
+                retainedHitNodes = currentHitNodes
+            }
+            if selectorMutation != nil { beganWithInlineStyle = false }
+            if let target {
+                inlineStyleTargets?.insert(ObjectIdentifier(target))
+            }
+            styleMutation = ScriptBridge.RetainedStyleMutation(
+                after: styleMutation,
+                inline: target,
+                selectorMutation: selectorMutation
+            )
+            isFullyInvalidated = false
+            return
+        }
         // Isolated style/attribute mutations can reuse the prior box tree when
         // damage classification proves the change is paint-only or out-of-flow
         // repositioning.
-        if reason == "style-attribute", parent == nil,
-            target != nil || selectorMutation != nil,
-            textChange == nil || textPresentedCandidate != nil
-        {
+        if reason == "style-attribute", parent == nil, textChange == nil {
             clearChildListChanges()
-            let candidate =
-                currentPresented ?? textPresentedCandidate ?? presentedCandidate
-                ?? currentMeasurement ?? measurementCandidate
-            if let candidate,
-                currentMeasurement == nil || textPresentedCandidate != nil || currentPresented != nil
-            {
-                if presentedCandidate == nil {
-                    presentedCandidate = candidate
-                    beganWithInlineStyle = target != nil
-                    inlineStyleTargets = []
-                    measurementCandidate = nil
-                    retainedBoxes = currentBoxes
-                    retainedHitRegions = currentHitRegions
-                    retainedHitNodes = currentHitNodes
-                }
-            } else if let currentMeasurement, textChange == nil {
+            if let currentPresented {
+                presentedCandidate = currentPresented
+                beganWithInlineStyle = target != nil
+                inlineStyleTargets = []
+                measurementCandidate = nil
+                retainedBoxes = currentBoxes
+                retainedHitRegions = currentHitRegions
+                retainedHitNodes = currentHitNodes
+            } else if let currentMeasurement {
                 presentedCandidate = nil
                 measurementCandidate = currentMeasurement
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
                 retainedHitNodes = currentHitNodes
             }
-            if textChange == nil { measurement = nil }
+            measurement = nil
             if selectorMutation != nil { beganWithInlineStyle = false }
             if let target {
                 inlineStyleTargets?.insert(ObjectIdentifier(target))
@@ -471,7 +490,7 @@ final class ClientGeometry {
                 inlineStyleTargets = nil
             }
             // Once a mutation is untracked, a later write cannot replace it.
-            if candidate != nil || styleMutation != nil {
+            if currentPresented != nil || currentMeasurement != nil || styleMutation != nil {
                 styleMutation = ScriptBridge.RetainedStyleMutation(
                     after: styleMutation,
                     inline: target,

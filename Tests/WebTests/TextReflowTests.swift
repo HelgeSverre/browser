@@ -40,10 +40,8 @@ struct TextReflowTests {
         let retainedEmpty = try #require(page.clientGeometry?.interactionLayout())
         let freshEmpty = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
         assertMatchesFreshLayout(retainedEmpty, freshEmpty, document: page.document)
-        #expect(
-            retainedEmpty.frames[ObjectIdentifier(try #require(page.document.querySelector("#empty")))]?.width
-                == 80
-        )
+        let empty = try #require(page.document.descendants.first { $0["id"] == "empty" })
+        #expect(retainedEmpty.frames[ObjectIdentifier(empty)]?.width == 80)
 
         _ = try context.evaluate(
             """
