@@ -97,7 +97,7 @@ enum LazyWebAPIs {
     ])
     static let midi = schema([
         "MIDIAccess", "MIDIInputMap", "MIDIOutputMap", "MIDIPort", "MIDIInput", "MIDIOutput",
-        "MIDIConnectionEvent",
+        "MIDIConnectionEvent", "MIDIMessageEvent",
     ])
     static let mediaSession = schema([
         "MediaMetadata",

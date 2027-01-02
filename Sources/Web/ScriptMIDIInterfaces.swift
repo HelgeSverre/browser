@@ -8,8 +8,10 @@ extension ScriptMIDI {
         let outputs: JSObject
         let input: JSObject
         let output: JSObject
-        let event: JSObject
+        let connectionEvent: JSObject
+        let messageEvent: JSObject
         static let eventPort = JSHostSlot("port")
+        static let eventData = JSHostSlot("data")
 
         init(in bridge: ScriptBridge) {
             let context = bridge.context
@@ -69,28 +71,59 @@ extension ScriptMIDI {
                     return .undefined
                 }
             }
-            let connection = context.installHostInterface(
+            connectionEvent = Self.installEvent(
                 "MIDIConnectionEvent",
+                member: "port",
+                slot: Self.eventPort,
+                in: bridge
+            ) { _, value in
+                _ = try Port.require(value)
+            }
+            messageEvent = Self.installEvent(
+                "MIDIMessageEvent",
+                member: "data",
+                slot: Self.eventData,
+                in: bridge
+            ) { context, value in
+                _ = try context.uint8ArrayByteLength(
+                    value,
+                    operation: "MIDIMessageEvent",
+                    detachedAsEmpty: true
+                )
+            }
+        }
+
+        private static func installEvent(
+            _ name: String,
+            member: String,
+            slot: JSHostSlot,
+            in bridge: ScriptBridge,
+            validate: @escaping (JSContext, JSValue) throws -> Void
+        ) -> JSObject {
+            let context = bridge.context
+            let events = bridge.events
+            let interface = context.installHostInterface(
+                name,
                 length: 1,
                 inheriting: events.eventPrototype
             ) { [weak context, weak events] object, arguments in
                 guard let context, let events else { throw JSError.host("Context closed") }
                 let options = try events.initializeConstructedEvent(object, arguments: arguments)
-                Self.eventPort[object] = .null
+                slot[object] = .null
                 if case .object = options {
-                    let value = try context.property("port", of: options)
+                    let value = try context.property(member, of: options)
                     if case .undefined = value { return }
-                    _ = try Port.require(value)
-                    Self.eventPort[object] = value
+                    try validate(context, value)
+                    slot[object] = value
                 }
             }
-            connection.getter("port") { receiver in
-                guard case .object(let object) = receiver, let port = Self.eventPort[object] else {
-                    throw JSError.type("Expected a MIDIConnectionEvent receiver")
+            interface.getter(member) { receiver in
+                guard case .object(let object) = receiver, let value = slot[object] else {
+                    throw JSError.type("Expected a \(name) receiver")
                 }
-                return port
+                return value
             }
-            event = connection.prototype
+            return interface.prototype
         }
 
         private static func installMap(_ direction: MIDIEndpoint.Direction, in context: JSContext) -> JSObject

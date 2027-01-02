@@ -203,7 +203,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             const hasPermissionStatus = typeof PermissionStatus === "function";
             assertEq(typeof Navigator.prototype.requestMIDIAccess, \(secure) ? "function" : "undefined", "request method");
             for (const name of ["MIDIAccess", "MIDIInputMap", "MIDIOutputMap", "MIDIPort", "MIDIInput",
-                                "MIDIOutput", "MIDIConnectionEvent"]) {
+                                "MIDIOutput", "MIDIConnectionEvent", "MIDIMessageEvent"]) {
               assertEq(typeof window[name], \(secure) ? "function" : "undefined", name);
             }
 
@@ -1124,6 +1124,29 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(devices.discoveries == (allowed ? 1 : 0))
         #expect(allowed ? host.queries.contains(key) : host.queries.isEmpty)
         #expect(host.prompts.isEmpty)
+    }
+
+    @Test func midiMessageEventPreservesTheSuppliedViewAndDefaultsToNull() async throws {
+        let result = try await runPage(
+            """
+            const data = new Uint8Array([1, 2, 3]).subarray(1);
+            const e = new MIDIMessageEvent("input", {bubbles:true, cancelable:true, composed:true, data});
+            assert(e instanceof Event && e instanceof MIDIMessageEvent && !e.isTrusted, "event");
+            assert(e.type === "input" && e.bubbles && e.cancelable && e.composed, "event init");
+            assertEq(e.data, data, "same view");
+            assertEq(new MIDIMessageEvent("input").data, null, "missing data");
+            assertEq(new MIDIMessageEvent("input", {data:undefined}).data, null, "undefined data");
+            const desc = Object.getOwnPropertyDescriptor(MIDIMessageEvent.prototype, "data");
+            assertEq(desc.set, undefined, "read only");
+            assertThrowsTypeError(() => desc.get.call(new Event("input")), "receiver");
+            assertThrowsTypeError(() => new MIDIMessageEvent(), "required type");
+            for (const invalid of [null, [], new Int8Array(1), new Uint8ClampedArray(1), data.buffer]) {
+              assertThrowsTypeError(() => new MIDIMessageEvent("input", {data:invalid}), "Uint8Array required");
+            }
+            """,
+            url: URL(string: "https://page.test/")!
+        )
+        #expect(result == "ok", Comment(rawValue: result))
     }
 
     @Test func midiAccessRequestsReturnIndependentObjectsAndReadOptionsInDictionaryOrder() async throws {
