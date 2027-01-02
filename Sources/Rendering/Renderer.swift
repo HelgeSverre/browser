@@ -4,6 +4,7 @@ import Foundation
 import Graphics
 import Metal
 import QuartzCore
+import Synchronization
 import os
 import simd
 
@@ -762,7 +763,66 @@ final class SoftwarePass {
 /// Metal textures are thread-safe, but this SDK does not import them as Sendable.
 public struct WindowTarget: @unchecked Sendable {
     fileprivate let texture: any MTLTexture
-    @MainActor public init(_ drawable: any CAMetalDrawable) { texture = drawable.texture }
+    private let presentation: PresentationTrace?
+
+    @MainActor public init(_ drawable: any CAMetalDrawable) {
+        texture = drawable.texture
+        presentation = PresentationTrace(drawable: drawable)
+    }
+
+    fileprivate func renderingStarted() {
+        presentation?.renderingStarted()
+    }
+
+    fileprivate func scheduled() {
+        presentation?.scheduled()
+    }
+}
+
+/// Opt-in records retain the three boundaries needed to tell rendering back
+/// pressure from delivery or display-presentation delay. They stay off in
+/// ordinary browsing so a window target remains a texture-only handoff.
+private final class PresentationTrace: Sendable {
+    private struct State: Sendable {
+        var renderingStarted: CFTimeInterval?
+        var scheduled: CFTimeInterval?
+    }
+
+    private static let enabled = ProcessInfo.processInfo.environment["BROWSER_PRESENTATION_TRACE"] == "1"
+    private static let writer = DispatchQueue(label: "com.helgesverre.browser.presentation-trace")
+
+    private let drawableID: UInt64
+    private let acquired: CFTimeInterval
+    private let state = Mutex(State())
+
+    init?(drawable: any CAMetalDrawable) {
+        guard Self.enabled else { return nil }
+        drawableID = UInt64(drawable.drawableID)
+        acquired = CACurrentMediaTime()
+        drawable.addPresentedHandler { [self] drawable in
+            let state = state.withLock { $0 }
+            let row = String(
+                format:
+                    "presentation drawable=%llu acquired=%.6f render=%.6f scheduled=%.6f presented=%.6f\\n",
+                drawableID,
+                acquired,
+                state.renderingStarted ?? .nan,
+                state.scheduled ?? .nan,
+                drawable.presentedTime
+            )
+            Self.writer.async {
+                FileHandle.standardError.write(Data(row.utf8))
+            }
+        }
+    }
+
+    func renderingStarted() {
+        state.withLock { $0.renderingStarted = CACurrentMediaTime() }
+    }
+
+    func scheduled() {
+        state.withLock { $0.scheduled = CACurrentMediaTime() }
+    }
 }
 
 private struct ShaderLibraryKey: Hashable, Sendable {
@@ -915,7 +975,9 @@ public final class MetalRenderer {
 
     package func renderSampled(_ list: DisplayList, scale: Double, into target: WindowTarget) throws {
         guard format == target.texture.pixelFormat else { throw RenderingError.textureCreationFailed }
+        target.renderingStarted()
         try compositor.render(list, scale: scale, into: target.texture)
+        target.scheduled()
     }
 
     private static let shaderSource = """
