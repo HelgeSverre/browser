@@ -1013,9 +1013,10 @@ final class ClientGeometry {
             let targets = inlineStyleTargets
             inlineStyleTargets = nil
             if mutation != nil || targets != nil {
-                switch mutation?.updateGeometry(in: measurement)
+                let styleUpdate =
+                    mutation?.updateGeometry(in: measurement)
                     ?? measurement.updateForGeometry(inlineStyleTargets: targets)
-                {
+                switch styleUpdate {
                 case .unchanged, .paintOnly, .repositionedOutOfFlow, .reflow:
                     guard !measurement.requiresPaintRebuild else { return false }
                 case .rebuild:

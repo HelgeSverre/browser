@@ -68,11 +68,12 @@ struct TextReflowTests {
                   #outer { display: flex; width: 220px; }
                   #grid { display: grid; position: relative; width: 130px; }
                   #label { display: block; overflow-wrap: anywhere; }
+                  #marker-host { position:absolute; left:0; top:0; width:40px; height:8px; }
                   #marker { position: absolute; left: 0; top: 0; width: 8px; height: 8px; }
                   #surface { position: absolute; left: 0; top: 12px; width: 8px; background: black; }
                   #following { margin: 0; }
                 </style>
-                <div id=outer><main id=grid><span id=label>one</span><button id=marker></button><canvas id=surface></canvas></main><p id=following>following</p></div>
+                <div id=outer><main id=grid><span id=label>one</span><div id=marker-host><i id=marker></i></div><canvas id=surface></canvas></main><p id=following>following</p></div>
                 """,
             url: URL(string: "https://example.test/")!
         )
@@ -90,7 +91,7 @@ struct TextReflowTests {
             const surface = document.querySelector('#surface');
             const label = document.querySelector('#label');
             marker.style.left = '36px';
-            surface.style.left = '24px';
+            surface.style.clipPath = 'none';
             label.setAttribute('aria-valuenow', '1');
             label.setAttribute('aria-valuetext', 'one');
             label.firstChild.data = 'a label long enough to wrap onto a second line';
@@ -110,7 +111,7 @@ struct TextReflowTests {
         _ = try context.evaluate(
             """
             marker.style.left = '72px';
-            surface.style.left = '42px';
+            surface.style.clipPath = 'none';
             label.setAttribute('aria-valuenow', '2');
             label.setAttribute('aria-valuetext', 'two');
             label.firstChild.nodeValue = 'short';
@@ -131,9 +132,10 @@ struct TextReflowTests {
                 <!doctype html><style>
                 main { display:grid; position:relative; width:120px }
                 span { display:block }
+                #marker-host { position:absolute; top:0; left:0; width:44px; height:4px }
                 i { position:absolute; top:0; left:0; width:4px; height:4px }
                 canvas { position:absolute; top:8px; left:0; width:4px; height:4px }
-                </style><main><i id=marker></i><span id=label>one</span><canvas id=surface></canvas></main>
+                </style><main><div id=marker-host><i id=marker></i></div><span id=label>one</span><canvas id=surface></canvas></main>
                 """,
             url: URL(string: "https://example.test/")!
         )
@@ -150,7 +152,7 @@ struct TextReflowTests {
             document.querySelector('#label').firstChild.data = 'two';
             document.querySelector('#label').setAttribute('aria-valuenow', '2');
             document.querySelector('#label').setAttribute('aria-valuetext', 'two');
-            document.querySelector('#surface').style.left = '20px';
+            document.querySelector('#surface').style.clipPath = 'none';
             document.querySelector('#marker').style.left = '40px';
             """
         )
