@@ -114,6 +114,37 @@ enum UsedUserSelect {
     case none, text, all
 }
 
+final class BoxShadowCache {
+    let generation: UInt64
+    let value: String
+    let color: Color
+    let rect: CGRect
+    let radii: CornerRadii
+    let border: Edges
+    let lengths: CSSLength
+    let shadows: [BoxShadow]
+
+    init(
+        generation: UInt64,
+        value: String,
+        color: Color,
+        rect: CGRect,
+        radii: CornerRadii,
+        border: Edges,
+        lengths: CSSLength,
+        shadows: [BoxShadow]
+    ) {
+        self.generation = generation
+        self.value = value
+        self.color = color
+        self.rect = rect
+        self.radii = radii
+        self.border = border
+        self.lengths = lengths
+        self.shadows = shadows
+    }
+}
+
 final class Box {
     let node: Node
     let isGenerated: Bool
@@ -218,6 +249,7 @@ final class Box {
     var styleGeneration: UInt64 = 0
     var inlineTextCache: InlineTextCache?
     var inlineLayoutCache: InlineLayoutCache?
+    var cachedBoxShadows: BoxShadowCache?
     var cachedFixedContainingBlock:
         (
             generation: UInt64, inline: Bool, hasTransformEffect: Bool, value: Bool

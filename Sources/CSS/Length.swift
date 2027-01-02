@@ -5,11 +5,11 @@ import Foundation
 ///
 /// The parser deliberately produces `nil` for a value whose type cannot be
 /// used as a length. This keeps invalid declarations out of the layout code.
-package struct CSSLength {
+package struct CSSLength: Equatable {
     /// CSS Environment Variables resolved by this layout context. A rectangular
     /// viewport has no unsafe area, so the standard safe-area variables start
     /// at zero and can be supplied by an embedding surface later.
-    package struct Environment: Sendable {
+    package struct Environment: Sendable, Equatable {
         package var safeAreaTop: Double
         package var safeAreaRight: Double
         package var safeAreaBottom: Double

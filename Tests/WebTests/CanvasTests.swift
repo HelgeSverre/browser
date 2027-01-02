@@ -230,6 +230,14 @@ import Testing
             }
             let pixels = try #require(images.first)
             #expect(Array(pixels.prefix(4)) == (color == "red" ? [255, 0, 0, 255] : [0, 0, 255, 255]))
+            let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+            let freshPixels = fresh.displayList.commands.compactMap { command -> Data? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap.dataProvider?.data as Data?
+            }
+            #expect(freshPixels.first == pixels)
+            #expect(frame.frames == fresh.frames)
+            #expect(frame.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
             #expect(track["aria-valuenow"] == String(value))
             #expect(frame.frames[ObjectIdentifier(handle)]?.width == (value == 90 ? 16 : 8))
             let regions = page.inputRegions(in: frame)
