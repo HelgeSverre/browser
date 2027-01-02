@@ -52,13 +52,32 @@ enum VP8PixelBufferConverter {
         guard status == kCVReturnSuccess else { throw WebRTCCodecError.native(status: status) }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
-        switch CVPixelBufferGetPixelFormatType(pixelBuffer) {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        switch format {
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
             return try copyNV12(pixelBuffer, width: width, height: height, fullRange: false)
         case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
             return try copyNV12(pixelBuffer, width: width, height: height, fullRange: true)
-        case kCVPixelFormatType_32BGRA:
-            return try convertBGRA(pixelBuffer, width: width, height: height)
+        case kCVPixelFormatType_32BGRA, kCVPixelFormatType_422YpCbCr8, kCVPixelFormatType_422YpCbCr8_yuvs:
+            guard CVPixelBufferGetPlaneCount(pixelBuffer) == 0,
+                let base = CVPixelBufferGetBaseAddress(pixelBuffer)
+            else { throw WebRTCCodecError.malformedAccessUnit }
+            let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            let bgra = format == kCVPixelFormatType_32BGRA
+            let groups = bgra ? width : (width + 1) / 2
+            guard stride >= groups * 4 else { throw WebRTCCodecError.malformedAccessUnit }
+            let pixels = UnsafeBufferPointer(
+                start: base.assumingMemoryBound(to: UInt8.self),
+                count: height * stride
+            )
+            if bgra { return .bgra(width: width, height: height, pixels: pixels, stride: stride) }
+            return .packed422(
+                width: width,
+                height: height,
+                lumaFirst: format == kCVPixelFormatType_422YpCbCr8_yuvs,
+                pixels: pixels,
+                stride: stride
+            )
         default:
             throw WebRTCCodecError.incompatibleFrame(.vp8)
         }
@@ -97,19 +116,4 @@ enum VP8PixelBufferConverter {
         )
     }
 
-    private static func convertBGRA(_ pixelBuffer: CVPixelBuffer, width: Int, height: Int) throws
-        -> VP8VideoPlanes
-    {
-        guard CVPixelBufferGetPlaneCount(pixelBuffer) == 0,
-            let base = CVPixelBufferGetBaseAddress(pixelBuffer)
-        else { throw WebRTCCodecError.malformedAccessUnit }
-        let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        guard stride >= width * 4 else { throw WebRTCCodecError.malformedAccessUnit }
-        return .bgra(
-            width: width,
-            height: height,
-            pixels: .init(start: base.assumingMemoryBound(to: UInt8.self), count: height * stride),
-            stride: stride
-        )
-    }
 }
