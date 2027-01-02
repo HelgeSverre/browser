@@ -89,38 +89,7 @@ package struct VP8Encoder {
                 )
             }
         } else {
-            // Inter prediction reads only the previous frame. Each worker owns
-            // its reconstruction. Commit rows in raster order for the single
-            // coefficient partition and its above/left contexts.
-            let batch = max(1, ProcessInfo.processInfo.activeProcessorCount)
-            for start in stride(from: 0, to: rows, by: batch) {
-                let count = min(batch, rows - start)
-                let results = Mutex([Result<Row, Error>?](repeating: nil, count: count))
-                DispatchQueue.concurrentPerform(iterations: count) { index in
-                    let result = Result {
-                        let output = VP8Picture(columns: columns, rows: 1)
-                        let blocks = try Self.encodeRow(
-                            start + index,
-                            planes: planes,
-                            transform: transform,
-                            into: output,
-                            outputRow: 0
-                        )
-                        return Row(blocks: blocks, y: output.y.pixels, u: output.u.pixels, v: output.v.pixels)
-                    }
-                    results.withLock { $0[index] = result }
-                }
-                for (index, result) in results.withLock({ $0 }).enumerated() {
-                    guard let result else { throw VP8Error.malformed }
-                    let row = try result.get()
-                    let yStart = (start + index) * row.y.count
-                    let uvStart = (start + index) * row.u.count
-                    picture.y.pixels.replaceSubrange(yStart..<(yStart + row.y.count), with: row.y)
-                    picture.u.pixels.replaceSubrange(uvStart..<(uvStart + row.u.count), with: row.u)
-                    picture.v.pixels.replaceSubrange(uvStart..<(uvStart + row.v.count), with: row.v)
-                    write(row.blocks)
-                }
-            }
+            try Self.encodeInterRows(planes: planes, transform: transform, into: picture, write: write)
         }
         let bytes = try VP8FrameWriter.frame(
             width: width,
@@ -141,6 +110,52 @@ package struct VP8Encoder {
         let y: [UInt8]
         let u: [UInt8]
         let v: [UInt8]
+
+        func copyPixels(to picture: VP8Picture, at index: Int) {
+            let yStart = index * y.count
+            let uvStart = index * u.count
+            picture.y.pixels.replaceSubrange(yStart..<(yStart + y.count), with: y)
+            picture.u.pixels.replaceSubrange(uvStart..<(uvStart + u.count), with: u)
+            picture.v.pixels.replaceSubrange(uvStart..<(uvStart + v.count), with: v)
+        }
+    }
+
+    private static func encodeInterRows(
+        planes: [Plane],
+        transform: VP8ForwardTransform,
+        into picture: VP8Picture,
+        write: ([[Int]]) -> Void
+    ) throws {
+        let rows = picture.y.height / 16
+        let columns = picture.y.width / 16
+        // Inter prediction reads only the previous frame. Each worker owns
+        // its reconstruction. Commit rows in raster order for the single
+        // coefficient partition and its above/left contexts.
+        let batch = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        for start in stride(from: 0, to: rows, by: batch) {
+            let count = min(batch, rows - start)
+            let results = Mutex([Result<Row, Error>?](repeating: nil, count: count))
+            DispatchQueue.concurrentPerform(iterations: count) { index in
+                let result = Result {
+                    let output = VP8Picture(columns: columns, rows: 1)
+                    let blocks = try encodeRow(
+                        start + index,
+                        planes: planes,
+                        transform: transform,
+                        into: output,
+                        outputRow: 0
+                    )
+                    return Row(blocks: blocks, y: output.y.pixels, u: output.u.pixels, v: output.v.pixels)
+                }
+                results.withLock { $0[index] = result }
+            }
+            for (index, result) in results.withLock({ $0 }).enumerated() {
+                guard let result else { throw VP8Error.malformed }
+                let row = try result.get()
+                row.copyPixels(to: picture, at: start + index)
+                write(row.blocks)
+            }
+        }
     }
 
     private static func encodeRow(

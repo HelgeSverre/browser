@@ -11,7 +11,8 @@ import VideoToolbox
 /// video-range BT.601 planes.
 public final class RTCVP8Encoder {
     private var encoder = VP8Encoder()
-    private var scaler = VP8SendScaler()
+    private var resolution = VP8SendResolution()
+    var scaler = VP8PixelBufferScaler()
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     public init() {}
@@ -20,7 +21,15 @@ public final class RTCVP8Encoder {
     /// in the transport layer, so the returned payload has no RFC 7741 header.
     public func encode(_ frame: RTCVideoFrame, forceKeyFrame: Bool = false) throws -> RTPFrame {
         let start = now()
-        let buffer = try scaler.input(for: frame.pixelBuffer)
+        let source = frame.pixelBuffer
+        let size = resolution.target(
+            width: CVPixelBufferGetWidth(source),
+            height: CVPixelBufferGetHeight(source)
+        )
+        // Scaling is optional. A failed transfer must never send the contents
+        // of an old destination or prevent the original frame from being sent.
+        let input = scaler.input(for: source, target: size)
+        let buffer = input ?? source
         let planes = try VP8PixelBufferConverter.planes(from: buffer)
         let payload = try encoder.encode(
             width: planes.width,
@@ -30,7 +39,12 @@ public final class RTCVP8Encoder {
             v: planes.v,
             forceKeyFrame: forceKeyFrame
         )
-        scaler.record(frame, encodingTime: now() - start)
+        resolution.record(
+            timestamp: frame.timestamp,
+            duration: frame.duration,
+            keyFrame: payload[0] & 1 == 0,
+            encodingTime: input == nil ? nil : now() - start
+        )
         return RTPFrame(
             timestamp: frame.timestamp.rtpVideoTimestamp,
             duration: frame.duration?.rtpVideoTimestamp,
@@ -39,36 +53,56 @@ public final class RTCVP8Encoder {
     }
 }
 
-/// Keep synchronous software encoding within the capture period. Scaling
-/// applies to this sender only. The encoder starts a new keyframe whenever
-/// its input dimensions change.
-private struct VP8SendScaler {
-    private var sourceSize: (width: Int, height: Int)?
+private typealias VP8Size = (width: Int, height: Int)
+
+/// Per-sender feedback independent of the pixel buffer format and transfer session.
+private struct VP8SendResolution {
+    private var sourceSize: VP8Size?
     private var previousTimestamp: RTCMediaTime?
-    private var transfer: VTPixelTransferSession?
-    private var destination: CVPixelBuffer?
+    private var previousWasKeyFrame = false
     private var scale = 1.0
     private var load = targetLoad
 
-    // A synchronous encoder using 95% of a 60 Hz period leaves less than
-    // 1 ms to capture and submit the frame. Start backing off at 85% and
-    // aim between that threshold and the recovery threshold so a resize
-    // and its keyframe don't immediately trigger another resize.
+    mutating func target(width: Int, height: Int) -> VP8Size? {
+        if let sourceSize, sourceSize != (width, height) { self = Self() }
+        sourceSize = (width, height)
+        guard scale < 1, width > 1, height > 1 else { return nil }
+        // NV12 uses whole chroma pairs. Stop reducing scale once both
+        // dimensions reach one pair so the sender can recover from overload.
+        scale = max(scale, 2 / Double(max(width, height)))
+        func even(_ length: Int) -> Int { max(1, Int((Double(length) * scale / 2).rounded())) * 2 }
+        return (even(width), even(height))
+    }
+
+    // Back off at 85% to leave room for capture and packetization.
+    // Aim between that threshold and the 30% recovery threshold.
     private static let targetLoad = 0.60
 
-    mutating func record(_ frame: RTCVideoFrame, encodingTime: TimeInterval) {
-        defer { previousTimestamp = frame.timestamp }
+    mutating func record(
+        timestamp: RTCMediaTime,
+        duration: RTCMediaTime?,
+        keyFrame: Bool,
+        encodingTime: TimeInterval?
+    ) {
+        defer {
+            previousTimestamp = timestamp
+            previousWasKeyFrame = keyFrame
+        }
+        // A resize forces an expensive intra frame. Let interframes establish
+        // the new cost unless the stream is sending keyframes continuously.
+        // A failed resize has no timing sample at the requested resolution.
+        guard let encodingTime, encodingTime > 0, !keyFrame || previousWasKeyFrame else { return }
         let period: Double
-        if let duration = frame.duration, duration.value > 0 {
+        if let duration, duration.value > 0 {
             period = Double(duration.value) / Double(duration.timescale)
         } else if let previousTimestamp {
             period =
-                Double(frame.timestamp.value) / Double(frame.timestamp.timescale)
+                Double(timestamp.value) / Double(timestamp.timescale)
                 - Double(previousTimestamp.value) / Double(previousTimestamp.timescale)
         } else {
             return
         }
-        guard period > 0, encodingTime > 0 else { return }
+        guard period > 0 else { return }
 
         // Smooth over several frames so a single expensive picture does
         // not repeatedly change dimensions. Cost tracks pixel area.
@@ -77,31 +111,39 @@ private struct VP8SendScaler {
         scale = min(1, scale * (Self.targetLoad / load).squareRoot())
         load = Self.targetLoad
     }
+}
 
-    mutating func input(for source: CVPixelBuffer) throws -> CVPixelBuffer {
-        let width = CVPixelBufferGetWidth(source)
-        let height = CVPixelBufferGetHeight(source)
-        if let sourceSize, sourceSize != (width, height) { self = Self() }
-        sourceSize = (width, height)
-        guard scale < 1, width > 1, height > 1 else {
+struct VP8PixelBufferScaler {
+    var transferImage = VTPixelTransferSessionTransferImage
+    private var transfer: VTPixelTransferSession?
+    private var destination: CVPixelBuffer?
+
+    fileprivate mutating func input(for source: CVPixelBuffer, target: VP8Size?) -> CVPixelBuffer? {
+        guard let target else {
             destination = nil
             return source
         }
+        do {
+            return try resize(source, to: target)
+        } catch {
+            transfer = nil
+            destination = nil
+            return nil
+        }
+    }
 
-        // The destination uses video-range NV12 with whole chroma pairs.
-        let targetWidth = max(1, Int((Double(width) * scale / 2).rounded())) * 2
-        let targetHeight = max(1, Int((Double(height) * scale / 2).rounded())) * 2
+    private mutating func resize(_ source: CVPixelBuffer, to target: VP8Size) throws -> CVPixelBuffer {
         if transfer == nil {
             let status = VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer)
             guard status == noErr else { throw WebRTCCodecError.native(status: status) }
         }
         if destination.map({
-            CVPixelBufferGetWidth($0) != targetWidth || CVPixelBufferGetHeight($0) != targetHeight
+            CVPixelBufferGetWidth($0) != target.width || CVPixelBufferGetHeight($0) != target.height
         }) ?? true {
             let status = CVPixelBufferCreate(
                 nil,
-                targetWidth,
-                targetHeight,
+                target.width,
+                target.height,
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
                 &destination
@@ -109,7 +151,7 @@ private struct VP8SendScaler {
             guard status == kCVReturnSuccess else { throw WebRTCCodecError.native(status: status) }
         }
         guard let transfer, let destination else { throw WebRTCCodecError.unavailable(.vp8) }
-        let status = VTPixelTransferSessionTransferImage(transfer, from: source, to: destination)
+        let status = transferImage(transfer, source, destination)
         guard status == noErr else { throw WebRTCCodecError.native(status: status) }
         return destination
     }
