@@ -599,6 +599,10 @@ extension ViewportTests {
                     "      PopUpButton setting-permission-notifications 'Notifications' = Ask",
                     "    Group setting-permission-clipboard-read-row 'Clipboard'",
                     "      PopUpButton setting-permission-clipboard-read 'Clipboard' = Ask",
+                    "    Group setting-permission-midi-row 'MIDI devices'",
+                    "      PopUpButton setting-permission-midi 'MIDI devices' = Ask",
+                    "    Group setting-permission-midi-sysex-row 'MIDI System Exclusive'",
+                    "      PopUpButton setting-permission-midi-sysex 'MIDI System Exclusive' = Ask",
                     "  StaticText settings-group-remembered-sites-heading 'Remembered sites' = Remembered sites",
                     "  Group settings-group-remembered-sites 'Remembered sites'",
                     "    Group setting-remembered-none-row 'No remembered sites'",
@@ -708,7 +712,8 @@ extension ViewportTests {
         repeat {
             visited.append(focused())
             tab()
-        } while window.firstResponder !== page.navigation && visited.count < 10
+        } while !visited.contains(focused())
+        #expect(window.firstResponder === page.navigation)
         let controls: [String] =
             switch section {
             case .appearance: ["setting-color-mode", "setting-accent"]
@@ -719,7 +724,8 @@ extension ViewportTests {
                 [
                     "setting-permission-camera", "setting-permission-microphone",
                     "setting-permission-location", "setting-permission-notifications",
-                    "setting-permission-clipboard-read", "setting-user-agent", "setting-user-agent-text",
+                    "setting-permission-clipboard-read", "setting-permission-midi",
+                    "setting-permission-midi-sysex", "setting-user-agent", "setting-user-agent-text",
                     "setting-gemini-proxy",
                 ]
             case .adBlocker:

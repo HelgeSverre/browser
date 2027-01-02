@@ -3,6 +3,7 @@ import Foundation
 import Profile
 import Synchronization
 import Testing
+import Web
 
 @testable import Browser
 
@@ -34,6 +35,79 @@ private final class Answers: Sendable {
         }
         await eventually { permissions.pending.count > waiting || !answers.all.isEmpty }
         return answers
+    }
+
+    @Test func midiRequestsShareAnswersOnlyWithinTheSameOriginsAndStrength() async throws {
+        let permissions = service()
+        let ordinary = await ask(permissions, [.midi])
+        let exclusive = await ask(permissions, [.midiSysex])
+        let frame = Answers()
+        permissions.requestPermission(
+            .init(name: "midi", site: site, origin: other, sysex: true, hasTransientActivation: true)
+        ) { frame.record($0) }
+        await eventually { permissions.pending.count == 3 }
+        try #require(permissions.pending.count == 3)
+        permissions.answer(permissions.pending[0], allow: true, remember: false)
+        #expect(ordinary.all == [.granted])
+        #expect(exclusive.all.isEmpty && frame.all.isEmpty)
+        permissions.dismiss(try #require(permissions.pending.first))
+        #expect(exclusive.all == [.prompt])
+        permissions.answer(try #require(permissions.pending.first), allow: true, remember: true)
+        #expect(frame.all == [.granted])
+        #expect(permissions.state(of: .midi, origin: site, embeddedOrigin: other) == .granted)
+        #expect(permissions.state(of: .midiSysex, origin: site) == .prompt)
+        #expect(permissions.state(of: .midi, origin: other) == .prompt)
+        #expect(permissions.state(of: .midi, origin: "https://else.test", embeddedOrigin: other) == .prompt)
+
+        let upgrade = await ask(permissions, [.midiSysex])
+        let stale = try #require(permissions.pending.first)
+        permissions.navigationBegan()
+        permissions.committed(origin: other)
+        permissions.answer(stale, allow: true, remember: true)
+        #expect(upgrade.all == [.prompt])
+        #expect(permissions.state(of: .midi, origin: site) == .prompt)
+        let second = service()
+        #expect(second.state(of: .midiSysex, origin: site, embeddedOrigin: other) == .granted)
+        let changes = Mutex(0)
+        let token = second.addPermissionObserver { changes.withLock { $0 += 1 } }
+        defer { second.removePermissionObserver(token) }
+        permissions.set(nil, for: .midi, origin: site, embeddedOrigin: other)
+        #expect(changes.withLock { $0 } > 0)
+        #expect(second.state(of: .midiSysex, origin: site, embeddedOrigin: other) == .prompt)
+    }
+
+    @Test func midiDecisionsSettleRelatedPromptsAndKeepAutomationOutOfTheProfile() async throws {
+        let client = AutomationPermissions()
+        let tab = TabPermissions(remembered: profile.permissions, automation: client)
+        let ordinary = await ask(tab, [.midi])
+        let strong = await ask(tab, [.midiSysex])
+        tab.answer(try #require(tab.pending.last), allow: true, remember: false)
+        #expect(ordinary.all == [.granted] && strong.all == [.granted])
+        #expect(tab.pending.isEmpty)
+        let otherTab = service()
+        otherTab.set(.block, for: .midi, origin: site)
+        #expect(tab.state(of: .midiSysex, origin: site) == .denied)
+        otherTab.set(nil, for: .midi, origin: site)
+        #expect(tab.state(of: .midiSysex, origin: site) == .prompt)
+        let waiting = await ask(tab, [.midiSysex])
+        let normal = await ask(tab, [.midi])
+        tab.answer(try #require(tab.pending.last), allow: false, remember: true)
+        #expect(waiting.all == [.denied] && normal.all == [.denied])
+        profile.permissions.forget(site: site)
+        let next = await ask(tab, [.midiSysex])
+        client.set(.init("midi", origin: site, sysex: true), to: .granted)
+        tab.automationChanged()
+        #expect(next.all == [.granted])
+        #expect(tab.state(of: .midi, origin: site) == .granted)
+        client.set(.init("midi", origin: site, sysex: true), to: .prompt)
+        tab.automationChanged()
+        #expect(tab.state(of: .midiSysex, origin: site) == .prompt)
+        let dismissed = await ask(tab, [.midiSysex])
+        #expect(dismissed.all == [.prompt] && tab.pending.isEmpty)
+        #expect(profile.permissions.value.entries.isEmpty)
+        otherTab.set(.block, for: .midi, origin: site)
+        client.reset()
+        #expect(tab.state(of: .midiSysex, origin: site) == .denied)
     }
 
     @Test func anAnswerForOneVisitEndsWhenTheTabLeavesTheOrigin() async throws {

@@ -159,7 +159,7 @@ public protocol AutomationBackend: Sendable {
     func setTouchEnabled(targetId: String, enabled: Bool) async throws
     func setGeolocation(targetId: String, geolocation: AutomationGeolocation?) async throws
     /// Answers a permission for `origin`, or for every origin when it is nil, in place of a prompt.
-    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws
+    func setPermission(_ permission: AutomationPermission, to state: ScriptPermissionState) async throws
     /// Forgets every answer set through `setPermission`.
     func resetPermissions() async throws
     func setOffline(targetId: String, offline: Bool) async throws
@@ -213,6 +213,10 @@ extension AutomationBackend {
     public func setTouchEnabled(targetId: String, enabled: Bool) async throws {}
     public func setGeolocation(targetId: String, geolocation: AutomationGeolocation?) async throws {}
     public func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+        try await setPermission(AutomationPermission(name, origin: origin), to: state)
     }
+    public func setPermission(_ permission: AutomationPermission, to state: ScriptPermissionState)
+        async throws
+    {}
     public func resetPermissions() async throws {}
 }

@@ -1,7 +1,19 @@
 import Foundation
 
 /// A permission answer as the Permissions API names it.
-public enum ScriptPermissionState: String, Sendable { case granted, denied, prompt }
+public enum ScriptPermissionState: String, Sendable {
+    case granted, denied, prompt
+
+    /// Resolve an ordinary or System Exclusive request from exact permission answers.
+    public static func midi(sysex: Bool, answer: (Bool) -> Self?) -> Self? {
+        let ordinary = answer(false)
+        if ordinary == .denied { return .denied }
+        if !sysex, ordinary == .granted { return .granted }
+        let exclusive = answer(true)
+        if sysex { return exclusive }
+        return exclusive == .granted ? .granted : ordinary
+    }
+}
 
 /// What the host decides. MIDI grants are scoped to the requesting origin and strength.
 public struct ScriptPermissionKey: Hashable, Sendable {
@@ -24,9 +36,15 @@ public struct ScriptPermissionRequest: Sendable {
     /// Whether the document had transient activation when it asked.
     public let hasTransientActivation: Bool
 
-    public init(name: String, site: String, hasTransientActivation: Bool) {
+    public init(
+        name: String,
+        site: String,
+        origin: String? = nil,
+        sysex: Bool = false,
+        hasTransientActivation: Bool
+    ) {
         self.init(
-            key: ScriptPermissionKey(name: name, site: site, origin: site, sysex: false),
+            key: ScriptPermissionKey(name: name, site: site, origin: origin ?? site, sysex: sysex),
             hasTransientActivation: hasTransientActivation
         )
     }
@@ -199,12 +217,9 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         // Opaque origins all serialize as "null" and cannot share a grant, even under allow="midi *".
         guard key.origin != "null", key.site != "null" else { return .denied }
         guard let provider else { return nil }
-        let ordinary = provider.permissionState(for: key.midi(sysex: false))
-        if ordinary == .denied { return .denied }
-        if !key.sysex, ordinary == .granted { return .granted }
-        let exclusive = provider.permissionState(for: key.midi(sysex: true))
-        if key.sysex { return exclusive }
-        return exclusive == .granted ? .granted : ordinary
+        return ScriptPermissionState.midi(sysex: key.sysex) {
+            provider.permissionState(for: key.midi(sysex: $0))
+        }
     }
 
     /// Returns a decided state, or nil when the engine default applies. When

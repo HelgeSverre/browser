@@ -154,15 +154,15 @@ enum ScriptPermissions {
 
         func refresh(host: ScriptPermissionGate?, events: EventInterfaces) {
             statuses.removeAll { $0.object == nil || $0.state == nil }
-            let live = statuses.compactMap { entry -> (JSObject, StatusState)? in
-                guard let object = entry.object, let state = entry.state else { return nil }
-                return (object, state)
-            }
-            for (object, state) in live {
-                guard let next = resolveState(for: state.descriptor, host: host), next != state.state else {
-                    continue
-                }
+            // A single decision can affect several descriptors. Handlers can read all of them.
+            let changed = statuses.compactMap { entry -> JSObject? in
+                guard let object = entry.object, let state = entry.state,
+                    let next = resolveState(for: state.descriptor, host: host), next != state.state
+                else { return nil }
                 state.state = next
+                return object
+            }
+            for object in changed {
                 try? events.dispatch(DOMEvent(type: "change"), on: object)
             }
         }

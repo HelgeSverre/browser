@@ -51,6 +51,41 @@ import Testing
         #expect(permissions.value.entries.isEmpty)
     }
 
+    @Test func ordinaryAndSystemExclusiveAnswersSurviveIndependently() throws {
+        let loaded = try decode(
+            SitePermissions.self,
+            """
+            {"sites":{"https://example.org":{"midi":"allow","midi-sysex":"block"}}}
+            """
+        )
+        #expect(loaded.entries.map { $0.capability.rawValue } == ["midi", "midi-sysex"])
+        #expect(loaded.entries.map(\.answer) == [.allow, .block])
+    }
+
+    @Test func aDelegatedGrantIsScopedToBothOriginsAndCannotOutliveRevocation() throws {
+        let frame = "https://frame.test"
+        do {
+            let profile = launch()
+            profile.permissions.remember(.allow, for: .midiSysex, site: site, embeddedOrigin: frame)
+            profile.permissions.remember(.allow, for: .midi, site: site)
+            profile.permissions.remember(.allow, for: .midiSysex, site: site, embeddedOrigin: "null")
+            profile.flush()
+        }
+        let reloaded = launch()
+        let saved = reloaded.permissions
+        try #require(!saved.isReadOnly)
+        #expect(saved.value.entries.count == 2)
+        #expect(saved.value.answer(for: .midiSysex, site: site, embeddedOrigin: frame) == .allow)
+        #expect(saved.value.answer(for: .midiSysex, site: site) == nil)
+        #expect(saved.value.answer(for: .midiSysex, site: frame) == nil)
+        saved.remember(.block, for: .midi, site: site, embeddedOrigin: frame)
+        saved.forget(.midi, site: site, embeddedOrigin: frame)
+        #expect(saved.value.entries == [.init(site: site, capability: .midi, answer: .allow)])
+        saved.remember(.allow, for: .midiSysex, site: site, embeddedOrigin: frame)
+        saved.forget(site: site)
+        #expect(saved.value.entries.isEmpty)
+    }
+
     @Test func forgettingIsWrittenAtOnceAndLeavesNoBackup() throws {
         let profile = launch()
         let permissions = profile.permissions

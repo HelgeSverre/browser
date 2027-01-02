@@ -1307,10 +1307,10 @@ actor BrowserAutomationAdapter: AutomationBackend {
         await snapshot.content.automationSetGeolocation(geolocation)
     }
 
-    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+    func setPermission(_ permission: AutomationPermission, to state: ScriptPermissionState) async throws {
         await MainActor.run { [browser] in
             guard let browser else { return }
-            browser.automationPermissions.set(name, to: state, origin: origin)
+            browser.automationPermissions.set(permission, to: state)
             for tab in browser.tabs { tab.permissions.automationChanged() }
         }
     }

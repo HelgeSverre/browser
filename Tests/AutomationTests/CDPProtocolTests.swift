@@ -609,8 +609,10 @@ private actor MockAutomationBackend: AutomationBackend {
         lastGeolocation = geolocation
     }
 
-    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
-        permissions.append("\(name)=\(state.rawValue)@\(origin ?? "*")")
+    func setPermission(_ permission: AutomationPermission, to state: ScriptPermissionState) async throws {
+        let name = permission.name + (permission.sysex ? "+sysex" : "")
+        let scope = (permission.origin ?? "*") + (permission.embeddedOrigin.map { "/" + $0 } ?? "")
+        permissions.append("\(name)=\(state.rawValue)@\(scope)")
     }
 
     func resetPermissions() async throws {
@@ -722,7 +724,9 @@ struct CDPProtocolTests {
             id: 1,
             method: "Browser.grantPermissions",
             params: [
-                "permissions": ["geolocation", "clipboardReadWrite", "videoCapture", "backgroundSync"],
+                "permissions": [
+                    "geolocation", "clipboardReadWrite", "videoCapture", "backgroundSync", "midiSysex",
+                ],
                 "origin": "https://example.test",
             ]
         )
@@ -733,12 +737,24 @@ struct CDPProtocolTests {
             method: "Browser.setPermission",
             params: ["permission": ["name": "notifications"], "setting": "denied"]
         )
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 5,
+            method: "Browser.setPermission",
+            params: [
+                "permission": ["name": "midi", "sysex": true], "setting": "denied",
+                "origin": "https://example.test", "embeddedOrigin": "https://frame.test",
+            ]
+        )
         _ = try await sendCommand(router, client: client, id: 3, method: "Browser.resetPermissions")
         #expect(
             await backend.permissions == [
                 "geolocation=granted@https://example.test", "clipboard-read=granted@https://example.test",
                 "clipboard-write=granted@https://example.test", "camera=granted@https://example.test",
-                "background-sync=granted@https://example.test", "notifications=denied@*", "reset",
+                "background-sync=granted@https://example.test", "midi+sysex=granted@https://example.test",
+                "notifications=denied@*", "midi+sysex=denied@https://example.test/https://frame.test",
+                "reset",
             ]
         )
         let invalid = try await sendCommand(

@@ -20,6 +20,14 @@ enum PermissionCopy {
     /// One selector row of the site panel and what each of its options means.
     struct Row {
         let capability: SiteCapability
+        let embeddedOrigin: String?
+        var identifier: String {
+            capability.rawValue + (embeddedOrigin.map { "@" + $0 } ?? "")
+        }
+        var label: String {
+            let title = sentenceCase(noun(for: capability))
+            return embeddedOrigin.map { "\(title) · \(name(of: $0))" } ?? title
+        }
         let options: [(title: String, standing: TabPermissions.Standing)]
         let selected: Int
     }
@@ -33,7 +41,9 @@ enum PermissionCopy {
     }
 
     /// The capabilities whose answer the site panel lists, in the order shown.
-    static let listed: [SiteCapability] = [.camera, .microphone, .location, .notifications, .clipboardRead]
+    static let listed: [SiteCapability] = [
+        .camera, .microphone, .location, .notifications, .clipboardRead, .midi, .midiSysex,
+    ]
 
     /// The site as a prompt names it: the origin without the scheme of a secure page.
     static func name(of origin: String) -> String {
@@ -49,6 +59,8 @@ enum PermissionCopy {
         case .location: .location
         case .notifications: .bell
         case .clipboardRead: .clipboard
+        case .midi: .audio
+        case .midiSysex: .shield
         }
     }
 
@@ -61,6 +73,8 @@ enum PermissionCopy {
         case .location: "location"
         case .notifications: "notifications"
         case .clipboardRead: "clipboard"
+        case .midi: "MIDI devices"
+        case .midiSysex: "MIDI SysEx"
         }
     }
 
@@ -81,6 +95,7 @@ enum PermissionCopy {
         case [.location]: "\(site) wants to know your location"
         case [.notifications]: "\(site) wants to send you notifications"
         case [.clipboardRead]: "\(site) wants to read your clipboard"
+        case [.midiSysex]: "\(site) wants System Exclusive access to your MIDI devices"
         case [.soundOutput]: "Choose where \(site) plays sound"
         default: "\(site) wants to use your \(list(capabilities))"
         }
@@ -151,7 +166,15 @@ enum PermissionCopy {
         case [.location]: model.details = ["It gets the location of this Mac, as reported by macOS."]
         case [.notifications]: model.details = ["Your answer is remembered. You can change it in Settings."]
         case [.clipboardRead]: model.details = ["It sees what you copied last."]
+        case [.midi]: model.details = ["It can send messages to your MIDI devices and receive what you play."]
+        case [.midiSysex]:
+            model.details = [
+                "System Exclusive (SysEx) messages can reprogram your MIDI devices. Only allow sites you trust."
+            ]
         default: break
+        }
+        if request.scope.embeddedOrigin != nil {
+            model.details.insert("This request comes from a frame on \(name(of: request.scope.site)).", at: 0)
         }
         if capabilities.contains(where: { $0.stored != nil && !$0.isAlwaysRemembered }) {
             let ends =
@@ -305,8 +328,8 @@ enum PermissionCopy {
 
     /// The selector rows of the site panel for `origin`.
     static func rows(for origin: String, in permissions: TabPermissions) -> [Row] {
-        listed.map { capability in
-            let standing = permissions.standing(of: capability, origin: origin)
+        func row(_ capability: SiteCapability, frame: String? = nil) -> Row {
+            let standing = permissions.standing(of: capability, origin: origin, embeddedOrigin: frame)
             var options: [(title: String, standing: TabPermissions.Standing)] = [
                 ("Ask", .ask), ("Allow", .allowed), ("Block", .blocked),
             ]
@@ -315,10 +338,15 @@ enum PermissionCopy {
             if standing == .blockedThisVisit { options.insert(("Blocked this time", standing), at: 0) }
             return Row(
                 capability: capability,
+                embeddedOrigin: frame,
                 options: options,
                 selected: options.firstIndex { $0.standing == standing } ?? 0
             )
         }
+        return listed.map { row($0) }
+            + permissions.embeddedOrigins(on: origin).flatMap { frame in
+                [row(.midi, frame: frame), row(.midiSysex, frame: frame)]
+            }
     }
 
     /// The site panel: what runs now, a way to stop it, and the site's answers.
@@ -385,13 +413,14 @@ enum PermissionCopy {
             model = PermissionPromptModel(icon: .sliders, tone: .quiet, title: "Permissions for \(site)")
         }
         model.permissionsTitle = "Permissions for this site"
+        if rows.contains(where: { $0.embeddedOrigin != nil }) { model.width = 448 }
         model.permissions = rows.map { row in
             .init(
                 icon: icon(for: row.capability),
-                label: sentenceCase(noun(for: row.capability)),
+                label: row.label,
                 options: row.options.map(\.title),
                 selected: row.selected,
-                identifier: row.capability.rawValue
+                identifier: row.identifier
             )
         }
         if live.isEmpty { model.actions = [.init(title: "Done", kind: .primary, identifier: "done")] }

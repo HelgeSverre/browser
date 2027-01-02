@@ -12,6 +12,8 @@ extension SettingsPage {
             "A site that asks before you click on it gets a quiet request in the address field."
         ),
         (.clipboardRead, "Clipboard", "Pasting yourself never needs an answer."),
+        (.midi, "MIDI devices", "Allow sites to send and receive messages with your MIDI devices."),
+        (.midiSysex, "MIDI System Exclusive", "System Exclusive messages can reprogram your MIDI devices."),
     ]
 
     /// What sites get when they ask, and the answers the user asked to keep.
@@ -47,7 +49,8 @@ extension SettingsPage {
         let remembered = entries.enumerated().map { index, entry in
             let title =
                 Self.capabilities.first { $0.0 == entry.capability }?.title ?? entry.capability.rawValue
-            let name = PermissionCopy.name(of: entry.site)
+            let site = PermissionCopy.name(of: entry.site)
+            let name = entry.embeddedOrigin.map { "\(PermissionCopy.name(of: $0)) on \(site)" } ?? site
             let menu = Dropdown(
                 ["Allow", "Block"],
                 label: "\(title) on \(name)",
@@ -55,11 +58,18 @@ extension SettingsPage {
             )
             menu.keyboardFocus = .always
             menu.onChange = { [permissions] in
-                permissions.remember($0 == 1 ? .block : .allow, for: entry.capability, site: entry.site)
+                permissions.remember(
+                    $0 == 1 ? .block : .allow,
+                    for: entry.capability,
+                    site: entry.site,
+                    embeddedOrigin: entry.embeddedOrigin
+                )
             }
             let forget = IconButton(.close, label: "Forget \(title) on \(name)", size: .field, help: "Forget")
             forget.keyboardFocus = .always
-            forget.onPress = { [permissions] in permissions.forget(entry.capability, site: entry.site) }
+            forget.onPress = { [permissions] in
+                permissions.forget(entry.capability, site: entry.site, embeddedOrigin: entry.embeddedOrigin)
+            }
             forget.automationIdentifier = "setting-remembered-\(index)-forget"
             return row(
                 name,
@@ -69,7 +79,11 @@ extension SettingsPage {
                 keyView: menu,
                 also: [forget]
             ) { [permissions] _ in
-                let answer = permissions.value.answer(for: entry.capability, site: entry.site)
+                let answer = permissions.value.answer(
+                    for: entry.capability,
+                    site: entry.site,
+                    embeddedOrigin: entry.embeddedOrigin
+                )
                 menu.selectedIndex = answer == .block ? 1 : 0
             }
         }

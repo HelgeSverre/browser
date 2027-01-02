@@ -3,6 +3,7 @@ import Interface
 import Profile
 import Synchronization
 import Testing
+import Web
 
 @testable import Browser
 
@@ -52,6 +53,77 @@ extension ViewportTests {
         #expect(window.address.chips.isEmpty)
         #expect(browser.profile.permissions.value.entries.isEmpty, "Remember is off by default.")
         #expect(tab.permissions.state(of: .location, origin: origin) == .granted)
+    }
+
+    @Test func midiPromptsNameTheRequesterAndExplainDeviceReprogrammingOnlyForSysEx() async throws {
+        let browser = makeBrowser()
+        let (window, tab) = try openWindow(browser)
+        defer { tab.close() }
+        await load("/start", in: tab)
+        let answers = Mutex<[ScriptPermissionState]>([])
+        tab.permissions.requestPermission(.init(name: "midi", site: origin, hasTransientActivation: true)) {
+            state in
+            answers.withLock { $0.append(state) }
+        }
+        await eventually { !tab.permissions.pending.isEmpty || !answers.withLock { $0.isEmpty } }
+        let chip = try #require(window.address.chips.first)
+        #expect(seen(chip) == Seen(identifier: "address-chip.0", role: .button, label: "MIDI devices"))
+        chip.performPress()
+        let prompt = try #require(window.permissionPanel.prompt)
+        #expect(prompt.model.title.contains("example.test"))
+        #expect(prompt.model.title.contains("MIDI devices"))
+        #expect(!prompt.model.details.joined().contains("reprogram"))
+        #expect(prompt.firstKeyView !== (try promptButton("allow", in: window)))
+        try promptButton("allow", in: window).performPress()
+        #expect(answers.withLock { $0 } == [.granted])
+
+        let frame = "https://frame.test"
+        tab.permissions.requestPermission(
+            .init(name: "midi", site: origin, origin: frame, sysex: true, hasTransientActivation: true)
+        ) { state in answers.withLock { $0.append(state) } }
+        await eventually { !tab.permissions.pending.isEmpty }
+        try #require(window.address.chips.first).performPress()
+        let stronger = try #require(window.permissionPanel.prompt)
+        #expect(stronger.model.title.contains("frame.test"))
+        #expect(stronger.model.title.contains("System Exclusive"))
+        #expect(stronger.model.details.joined().contains("example.test"))
+        #expect(stronger.model.details.joined().contains("reprogram"))
+        try promptButton("allow", in: window).performPress()
+        #expect(answers.withLock { $0 } == [.granted, .granted])
+
+        window.showSiteSettings(nil)
+        let settings = try #require(window.permissionPanel.prompt)
+        let row = try #require(
+            settings.model.permissions.first { $0.label.contains("SysEx") && $0.label.contains("frame.test") }
+        )
+        let ask = try #require(row.options.firstIndex(of: "Ask"))
+        settings.onPermissionChange?(row.identifier, ask)
+        #expect(tab.permissions.state(of: .midiSysex, origin: origin, embeddedOrigin: frame) == .prompt)
+        #expect(tab.permissions.state(of: .midi, origin: origin) == .granted)
+    }
+
+    @Test func changingSavedMIDIAccessWakesAnIdlePageAndUpdatesBothStatusesBeforeDispatch() async throws {
+        let browser = makeBrowser()
+        let (_, tab) = try openWindow(browser)
+        defer { tab.close() }
+        tab.permissions.set(.allow, for: .midiSysex, origin: origin)
+        await load("/start", in: tab)
+        let console = try #require(await tab.viewport.content.console)
+        await tab.viewport.evaluate(
+            """
+            Promise.all([false,true].map(sysex => navigator.permissions.query({name:"midi", sysex}))).then(pair => {
+              const read = () => pair.map(s => s.state).join();
+              document.title = read();
+              pair.forEach(s => s.onchange = () => document.title += "|" + read());
+            })
+            """,
+            in: console
+        )
+        await settle(tab)
+        try #require(tab.title == "granted,granted")
+        browser.profile.permissions.forget(.midiSysex, site: origin)
+        try await waitFor { tab.title != "granted,granted" }
+        #expect(tab.title == "granted,granted|prompt,prompt|prompt,prompt")
     }
 
     @Test func aBackgroundTabWaitsWithADotAndCaptureShowsInTheTabAndTheAddressField() async throws {

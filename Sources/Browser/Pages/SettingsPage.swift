@@ -111,6 +111,7 @@ final class SettingsPage: NSView {
             permissionsObservation = permissions.observe { [weak self] old, new in
                 guard let self else { return }
                 if old.entries.map(\.site) != new.entries.map(\.site)
+                    || old.entries.map(\.embeddedOrigin) != new.entries.map(\.embeddedOrigin)
                     || old.entries.map(\.capability) != new.entries.map(\.capability)
                 {
                     build()

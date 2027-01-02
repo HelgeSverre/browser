@@ -11,13 +11,12 @@ import Web
 /// fallback for sites with no answer. When
 /// none decides, the request waits in ``pending`` until the user answers it in the window.
 ///
-/// Answers are kept per site: the origin of the page in the address field, also when a frame on that
-/// page asks. Pages read their state synchronously on their document's executor, so the answers live
+/// Answers belong to the top-level site. Delegated MIDI also records the requesting origin.
+/// Pages read their state synchronously on their document's executor, so the answers live
 /// behind a lock; the queue of waiting requests belongs to the main actor.
 final class TabPermissions: @unchecked Sendable {
-    enum State: Sendable, Equatable {
-        case granted, denied, prompt
-    }
+    typealias State = ScriptPermissionState
+    typealias Scope = SitePermissions.Scope
 
     /// What the site panel shows for one capability.
     enum Standing: Equatable {
@@ -49,7 +48,8 @@ final class TabPermissions: @unchecked Sendable {
         }
 
         let id = UUID()
-        let origin: String
+        let scope: Scope
+        var origin: String { scope.embeddedOrigin ?? scope.site }
         let capabilities: [SiteCapability]
         fileprivate(set) var kind: Kind
         /// A quiet request shows only a chip until the user opens it, or until the page asks again after
@@ -66,12 +66,13 @@ final class TabPermissions: @unchecked Sendable {
 
         fileprivate init(
             origin: String,
+            embeddedOrigin: String? = nil,
             capabilities: [SiteCapability],
             kind: Kind,
             isQuiet: Bool,
             epoch: Int
         ) {
-            self.origin = origin
+            self.scope = Scope(origin, embeddedOrigin: embeddedOrigin)
             self.capabilities = capabilities
             self.kind = kind
             self.isQuiet = isQuiet
@@ -81,7 +82,7 @@ final class TabPermissions: @unchecked Sendable {
 
     private struct Answers {
         /// Answers given during this visit, by origin. True allows.
-        var visit: [String: [SiteCapability: Bool]] = [:]
+        var visit: [Scope: [SiteCapability: Bool]] = [:]
         /// Capabilities a remembered answer or the fallback refused during this visit, by origin.
         var refused: [String: Set<SiteCapability>] = [:]
         /// Running captures, by origin.
@@ -92,6 +93,20 @@ final class TabPermissions: @unchecked Sendable {
         var epoch = 0
         /// Requests from before this epoch come from a document the tab no longer shows.
         var oldestEpoch = 0
+
+        mutating func clearVisit(
+            _ capability: SiteCapability,
+            scope: Scope,
+            replacingWith answer: SitePermissions.Answer?
+        ) {
+            visit[scope]?[capability] = nil
+            if capability == .midi, answer != .allow, visit[scope]?[.midiSysex] == true {
+                visit[scope]?[.midiSysex] = nil
+            }
+            if capability == .midiSysex, answer == .allow, visit[scope]?[.midi] == false {
+                visit[scope]?[.midi] = nil
+            }
+        }
     }
 
     /// How every opaque origin is serialized. Sandboxed pages share it without sharing an identity,
@@ -114,29 +129,83 @@ final class TabPermissions: @unchecked Sendable {
     ) {
         self.automation = automation
         ledger = PermissionLedger(remembered)
-        ledger.onChange = { [weak self] in self?.notifyMainActorChange() }
+        ledger.onChange = { [weak self] old, new in
+            guard let self else { return }
+            // A site edit in another tab must also revoke this tab's temporary access.
+            lock.withLock {
+                for scope in answers.visit.keys {
+                    for capability in [SiteCapability.midi, .midiSysex] {
+                        guard let stored = capability.stored else { continue }
+                        let before = old.answer(
+                            for: stored,
+                            site: scope.site,
+                            embeddedOrigin: scope.embeddedOrigin
+                        )
+                        let after = new.answer(
+                            for: stored,
+                            site: scope.site,
+                            embeddedOrigin: scope.embeddedOrigin
+                        )
+                        if before != after || old.fallback(for: stored) != new.fallback(for: stored) {
+                            answers.clearVisit(capability, scope: scope, replacingWith: after)
+                        }
+                    }
+                }
+            }
+            settleDecided()
+            notifyMainActorChange()
+        }
     }
 
     // MARK: - Asked from a page, on any thread
 
-    func state(of capability: SiteCapability, origin: String) -> State {
-        // A client that drives the browser answers in place of the user.
-        if let name = capability.permissionName, let set = automation.state(for: name, origin: origin) {
-            switch set {
-            case .granted: return .granted
-            case .denied: return .denied
-            case .prompt: break
-            }
+    func state(of capability: SiteCapability, origin: String, embeddedOrigin: String? = nil) -> State {
+        state(of: capability, scope: Scope(origin, embeddedOrigin: embeddedOrigin))
+    }
+
+    private func state(of capability: SiteCapability, scope: Scope) -> State {
+        guard capability.isMIDI else { return exactState(of: capability, scope: scope) }
+        return State.midi(sysex: capability == .midiSysex) {
+            exactState(of: $0 ? .midiSysex : .midi, scope: scope)
+        } ?? .prompt
+    }
+
+    func exactState(of capability: SiteCapability, scope: Scope) -> State {
+        if capability.isMIDI, scope.site == Self.opaqueOrigin || scope.embeddedOrigin == Self.opaqueOrigin {
+            return .denied
         }
-        guard origin != Self.opaqueOrigin else { return .denied }
-        if let allowed = lock.withLock({ answers.visit[origin]?[capability] }) {
+        if let name = capability.permissionName,
+            let set = automation.state(
+                for: name,
+                origin: scope.site,
+                embeddedOrigin: scope.embeddedOrigin,
+                sysex: capability == .midiSysex
+            ),
+            set != .prompt || capability.isMIDI
+        {
+            return set
+        }
+        guard scope.site != Self.opaqueOrigin else { return .denied }
+        if let allowed = lock.withLock({ answers.visit[scope]?[capability] }) {
             return allowed ? .granted : .denied
         }
         guard let stored = capability.stored else { return .prompt }
-        switch ledger.answer(for: stored, site: origin) {
+        switch ledger.answer(for: stored, scope: scope) {
         case .allow: return .granted
         case .block: return .denied
         case nil: return ledger.fallback(for: stored) == .block ? .denied : .prompt
+        }
+    }
+
+    private func automationDismisses(_ capabilities: [SiteCapability], scope: Scope) -> Bool {
+        capabilities.contains { capability in
+            capability.isMIDI
+                && automation.state(
+                    for: "midi",
+                    origin: scope.site,
+                    embeddedOrigin: scope.embeddedOrigin,
+                    sysex: capability == .midiSysex
+                ) == .prompt
         }
     }
 
@@ -145,10 +214,13 @@ final class TabPermissions: @unchecked Sendable {
     func request(
         _ capabilities: [SiteCapability],
         origin: String,
+        embeddedOrigin: String? = nil,
         hasActivation: Bool,
         completion: @escaping @Sendable (State) -> Void
     ) {
-        let states = capabilities.map { ($0, state(of: $0, origin: origin)) }
+        let scope = Scope(origin, embeddedOrigin: embeddedOrigin)
+        let epoch = lock.withLock { answers.epoch }
+        let states = capabilities.map { ($0, state(of: $0, scope: scope)) }
         let refused = states.filter { $0.1 == .denied }.map(\.0)
         guard refused.isEmpty else {
             lock.withLock { answers.refused[origin, default: []].formUnion(refused) }
@@ -161,12 +233,12 @@ final class TabPermissions: @unchecked Sendable {
             completion(.granted)
             return
         }
-        let epoch = lock.withLock { answers.epoch }
+        if automationDismisses(unanswered, scope: scope) { return completion(.prompt) }
         // A notification request made without a click must not interrupt the user.
         let isQuiet = unanswered == [.notifications] && !hasActivation
         Task { @MainActor in
             if let waiting = self.pending.first(where: {
-                $0.origin == origin && $0.capabilities == unanswered && $0.choice == nil
+                $0.scope == scope && $0.capabilities == unanswered && $0.choice == nil
                     && $0.surface == nil && $0.epoch == epoch
             }) {
                 waiting.answers.append(completion)
@@ -178,6 +250,7 @@ final class TabPermissions: @unchecked Sendable {
             }
             let request = Request(
                 origin: origin,
+                embeddedOrigin: embeddedOrigin,
                 capabilities: unanswered,
                 kind: .answer,
                 isQuiet: isQuiet,
@@ -294,8 +367,8 @@ final class TabPermissions: @unchecked Sendable {
             answers.live[origin]?[capability] = nil
             if answers.live[origin]?.isEmpty == true { answers.live[origin] = nil }
             if capability == .camera || capability == .microphone {
-                let hadVisitAnswer = answers.visit[origin]?[capability] != nil
-                answers.visit[origin]?[capability] = nil
+                let hadVisitAnswer = answers.visit[Scope(origin)]?[capability] != nil
+                answers.visit[Scope(origin)]?[capability] = nil
                 return hadVisitAnswer
             }
             return false
@@ -313,8 +386,8 @@ final class TabPermissions: @unchecked Sendable {
         let cleared = lock.withLock { () -> Bool in
             var removed = false
             for capability in capabilities {
-                if answers.visit[origin]?[capability] != nil { removed = true }
-                answers.visit[origin]?[capability] = nil
+                if answers.visit[Scope(origin)]?[capability] != nil { removed = true }
+                answers.visit[Scope(origin)]?[capability] = nil
             }
             return removed
         }
@@ -350,12 +423,35 @@ final class TabPermissions: @unchecked Sendable {
         return SiteCapability.allCases.filter(refused.contains)
     }
 
-    func standing(of capability: SiteCapability, origin: String) -> Standing {
-        if let allowed = lock.withLock({ answers.visit[origin]?[capability] }) {
+    func embeddedOrigins(on site: String) -> [String] {
+        let current = lock.withLock {
+            answers.visit.compactMap { scope, values in
+                scope.site == site && !values.isEmpty ? scope.embeddedOrigin : nil
+            }
+        }
+        return Set(current + ledger.embeddedOrigins(on: site)).sorted()
+    }
+
+    func standing(of capability: SiteCapability, origin: String, embeddedOrigin: String? = nil) -> Standing {
+        let scope = Scope(origin, embeddedOrigin: embeddedOrigin)
+        if capability == .midiSysex {
+            let ordinary = standing(of: .midi, scope: scope)
+            if ordinary == .blocked || ordinary == .blockedThisVisit { return ordinary }
+        }
+        let own = standing(of: capability, scope: scope)
+        if capability == .midi, own == .ask {
+            let strong = standing(of: .midiSysex, scope: scope)
+            if strong == .allowed || strong == .allowedThisVisit { return strong }
+        }
+        return own
+    }
+
+    private func standing(of capability: SiteCapability, scope: Scope) -> Standing {
+        if let allowed = lock.withLock({ answers.visit[scope]?[capability] }) {
             return allowed ? .allowedThisVisit : .blockedThisVisit
         }
         guard let stored = capability.stored else { return .ask }
-        switch ledger.answer(for: stored, site: origin) {
+        switch ledger.answer(for: stored, scope: scope) {
         case .allow: return .allowed
         case .block: return .blocked
         case nil: return .ask
@@ -373,14 +469,14 @@ final class TabPermissions: @unchecked Sendable {
         lock.withLock {
             for capability in request.capabilities {
                 if !remembered.contains(capability) {
-                    answers.visit[request.origin, default: [:]][capability] = allow
+                    answers.visit[request.scope, default: [:]][capability] = allow
                 }
-                if allow { answers.refused[request.origin]?.remove(capability) }
+                if allow { answers.refused[request.scope.site]?.remove(capability) }
             }
         }
         for capability in remembered {
             guard let stored = capability.stored else { continue }
-            ledger.set(allow ? .allow : .block, for: stored, site: request.origin)
+            ledger.set(allow ? .allow : .block, for: stored, scope: request.scope)
         }
         for completion in request.answers { completion(allow ? .granted : .denied) }
         settleDecided()
@@ -403,15 +499,22 @@ final class TabPermissions: @unchecked Sendable {
 
     /// Changes the site's answer from the site panel. `nil` goes back to asking. When the profile cannot
     /// be written, the answer holds for this visit.
-    @MainActor func set(_ answer: SitePermissions.Answer?, for capability: SiteCapability, origin: String) {
+    @MainActor func set(
+        _ answer: SitePermissions.Answer?,
+        for capability: SiteCapability,
+        origin: String,
+        embeddedOrigin: String? = nil
+    ) {
+        let scope = Scope(origin, embeddedOrigin: embeddedOrigin)
         lock.withLock {
-            answers.visit[origin]?[capability] = nil
+            answers.clearVisit(capability, scope: scope, replacingWith: answer)
             if let answer, ledger.isReadOnly {
-                answers.visit[origin, default: [:]][capability] = answer == .allow
+                answers.visit[scope, default: [:]][capability] = answer == .allow
             }
             answers.refused[origin]?.remove(capability)
         }
-        if let stored = capability.stored { ledger.set(answer, for: stored, site: origin) }
+        if let stored = capability.stored { ledger.set(answer, for: stored, scope: scope) }
+        settleDecided()
         notifyMainActorChange()
     }
 
@@ -425,9 +528,18 @@ final class TabPermissions: @unchecked Sendable {
     @MainActor private func settleDecided() {
         for request in pending {
             guard case .answer = request.kind else { continue }
-            let states = request.capabilities.map { state(of: $0, origin: request.origin) }
-            guard !states.contains(.prompt) || states.contains(.denied), remove(request) else { continue }
-            let state: State = states.contains(.denied) ? .denied : .granted
+            let states = request.capabilities.map { state(of: $0, scope: request.scope) }
+            let state: State
+            if states.contains(.denied) {
+                state = .denied
+            } else if !states.contains(.prompt) {
+                state = .granted
+            } else if automationDismisses(request.capabilities, scope: request.scope) {
+                state = .prompt
+            } else {
+                continue
+            }
+            guard remove(request) else { continue }
             for completion in request.answers { completion(state) }
         }
     }
@@ -441,7 +553,7 @@ final class TabPermissions: @unchecked Sendable {
     /// requests the replaced document left waiting are refused.
     @MainActor func committed(origin: String?) {
         let epoch = lock.withLock { () -> Int in
-            answers.visit = answers.visit.filter { $0.key == origin }
+            answers.visit = answers.visit.filter { $0.key.site == origin }
             answers.refused = answers.refused.filter { $0.key == origin }
             answers.oldestEpoch = answers.epoch
             return answers.epoch
@@ -471,6 +583,8 @@ final class TabPermissions: @unchecked Sendable {
         // The document that asked may be gone by the time its request reaches the main actor.
         guard request.epoch >= lock.withLock({ answers.oldestEpoch }) else { return finish(request) }
         pending.append(request)
+        // A prompt can be decided while its task is crossing to the main actor.
+        if case .answer = request.kind { settleDecided() }
         onChange?()
     }
 
