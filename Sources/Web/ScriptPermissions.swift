@@ -152,7 +152,7 @@ enum ScriptPermissions {
             }
         }
 
-        func refresh(host: ScriptPermissionGate?, events: EventInterfaces) {
+        func refresh(host: ScriptPermissionGate?, events: EventInterfaces) -> ScriptPermissionGate.Notify? {
             statuses.removeAll { $0.object == nil || $0.state == nil }
             // A single decision can affect several descriptors. Handlers can read all of them.
             let changed = statuses.compactMap { entry -> JSObject? in
@@ -162,8 +162,11 @@ enum ScriptPermissions {
                 state.state = next
                 return object
             }
-            for object in changed {
-                try? events.dispatch(DOMEvent(type: "change"), on: object)
+            guard !changed.isEmpty else { return nil }
+            return {
+                for object in changed {
+                    try? events.dispatch(DOMEvent(type: "change"), on: object)
+                }
             }
         }
 
@@ -202,8 +205,8 @@ enum ScriptPermissions {
         let marker = PermissionsMarker(stateOverride: stateOverride, policyAllows: policyAllows)
         host?.onStateChange(
             { [weak marker, weak host, weak events] in
-                guard let marker, let events else { return }
-                marker.refresh(host: host, events: events)
+                guard let marker, let events else { return nil }
+                return marker.refresh(host: host, events: events)
             },
             onClose: { [weak marker] in
                 marker?.close()

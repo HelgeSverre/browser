@@ -47,3 +47,26 @@ Run `agent/test MIDIDeviceTests SourceIndependenceTests`. The
 [test provider](../../Tests/WebTests/TestMIDIDevices.swift) starts at a
 continuous clock sample. Only `advance(by:)` moves its clock. Use the same
 initial instant for a test realm and derive deadlines from that instant.
+
+## Window port lifecycle
+
+[The editor’s draft](https://webaudio.github.io/web-midi-api/#midiport-interface)
+leaves three cases open to interpretation. The binding follows these rules.
+
+- [Disconnected close](https://github.com/WebAudio/web-midi-api/pull/296)
+  follows the numbered algorithm. Clear queued output, cancel the intent to
+  reopen, move to closed and resolve with the same port. Closing an already
+  closed port resolves without an event.
+- [Reconnect](https://github.com/WebAudio/web-midi-api/pull/298) retries an
+  open when a pending port returns. Reuse the wrapper while script holds it.
+  Report connected and open after success or connected and closed after
+  failure. An explicit open while still unplugged resolves as pending.
+- [State notification](https://github.com/WebAudio/web-midi-api/pull/302)
+  describes one transition even when both state and connection change. Send
+  a separate event to the port and then its access object. Both events carry
+  that port. Initial discovery fills the maps silently.
+
+[Chromium’s MIDIPort](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/modules/webmidi/midi_port.cc)
+also resolves close, retries on reconnection and dispatches once at each
+target in this order. The injected session additionally reports open failure,
+so a busy device can exercise the failed retry without hardware.

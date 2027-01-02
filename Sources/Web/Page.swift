@@ -51,6 +51,7 @@ public final class Page {
     /// Supplied by the browser shell beside `mediaCapture` and inherited the
     /// same way; each document asks with its own origin.
     package var permissions: (any ScriptPermissionProvider)?
+    package var midiDevices: (any MIDIDeviceProvider)?
     /// How the document arrived, for one from a Gemini server.
     package private(set) var gemini: GeminiVisit?
     /// What the content blocker stopped on this page and in its frames.
@@ -897,6 +898,7 @@ public final class Page {
         )
         page.mediaCapture = opener?.mediaCapture
         page.permissions = opener?.permissions
+        page.midiDevices = opener?.midi.devices
         page.location.windowDocument = page.windowDocument
         if let opener, let base {
             page.windowDocument.fetchClient.update(url: request.source, base: base, policy: opener.policy)
@@ -1397,6 +1399,7 @@ public final class Page {
         package var downloadFolder: URL?
         package var mediaCapture: (any ScriptMediaCaptureProvider)?
         package var permissions: (any ScriptPermissionProvider)?
+        package var midiDevices: (any MIDIDeviceProvider)?
 
         package init(
             viewport: LayoutViewport? = nil,
@@ -1407,7 +1410,8 @@ public final class Page {
             clipboard: ClipboardBackend = ClipboardBackend(),
             downloadFolder: URL? = nil,
             mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
-            permissions: (any ScriptPermissionProvider)? = nil
+            permissions: (any ScriptPermissionProvider)? = nil,
+            midiDevices: (any MIDIDeviceProvider)? = nil
         ) {
             self.viewport = viewport
             self.screen = screen
@@ -1418,6 +1422,7 @@ public final class Page {
             self.downloadFolder = downloadFolder
             self.mediaCapture = mediaCapture
             self.permissions = permissions
+            self.midiDevices = midiDevices
         }
     }
 
@@ -1689,6 +1694,7 @@ public final class Page {
         )
         page.mediaCapture = environment.mediaCapture
         page.permissions = environment.permissions
+        page.midiDevices = environment.midiDevices
         page.gemini = response.gemini
         if let windowMetrics = environment.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
@@ -2654,6 +2660,7 @@ public final class Page {
         )
         bridge.mediaCapture = mediaCapture
         bridge.permissions = permissions
+        bridge.midi.devices = midiDevices
         bridge.gamepads.devices = gamepads
         bridge.dialogHandler = { [weak self] request in
             self?.automationOptions.dialogHandler?(request) ?? PageDialogResponse(accept: false)
@@ -2903,9 +2910,9 @@ public final class Page {
 
     /// Native document event sources may post a task after the JavaScript and
     /// resource queues are briefly idle. Test drivers retain the document
-    /// executor while a peer connection remains registered for that reason.
+    /// executor while a peer connection or MIDI session remains registered.
     package var hasActiveNativeEventSource: Bool {
-        scripts?.rtcConnections.hasActiveConnections == true
+        scripts?.rtcConnections.hasActiveConnections == true || scripts?.midi.hasActiveSessions == true
     }
 
     /// Hands the document and its frames to another host. A window's initial document starts with its

@@ -346,6 +346,7 @@ final class InlineFrameDocument {
         page.checkSpelling = parent.checkSpelling
         page.mediaCapture = parent.mediaCapture
         page.permissions = parent.permissions
+        page.midiDevices = parent.midiDevices
         page.setWindowMetrics(parent.windowMetrics, fromHost: parent.hasHostWindowMetrics)
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
@@ -499,6 +500,7 @@ final class InlineFrameDocument {
             visibility: parent.visibility,
             mediaCapture: parent.mediaCapture,
             permissions: parent.permissions,
+            midiDevices: parent.midiDevices,
             now: parent.frameClock
         )
     }

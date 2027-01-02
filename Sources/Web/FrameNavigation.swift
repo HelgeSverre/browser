@@ -155,6 +155,7 @@ final class FrameNavigation {
         visibility: Page.Visibility,
         mediaCapture: (any ScriptMediaCaptureProvider)?,
         permissions: (any ScriptPermissionProvider)?,
+        midiDevices: (any MIDIDeviceProvider)?,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         let timeOrigin = now()
@@ -195,6 +196,7 @@ final class FrameNavigation {
                 )
                 child.mediaCapture = mediaCapture
                 child.permissions = permissions
+                child.midiDevices = midiDevices
                 child.setWindowMetrics(windowMetrics, fromHost: windowMetricsFromHost)
                 if let charset = content.charset { child.document.documentCharset = charset }
                 child.document.documentLastModified = response.lastModified?.timeIntervalSince1970
