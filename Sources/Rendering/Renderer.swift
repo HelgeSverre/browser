@@ -789,7 +789,7 @@ private final class PresentationTrace: Sendable {
     }
 
     private static let enabled = ProcessInfo.processInfo.environment["BROWSER_PRESENTATION_TRACE"] == "1"
-    private static let writer = DispatchQueue(label: "com.helgesverre.browser.presentation-trace")
+    private static let writer = DispatchQueue(label: "browser.presentation-trace")
 
     private let drawableID: UInt64
     private let acquired: CFTimeInterval
