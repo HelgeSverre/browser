@@ -17,6 +17,7 @@ enum FrameBenchmarks {
         return [
             scrollPaint("short", rows: 64),
             scrollPaint("long", rows: 1_024),
+            decorationReuse(),
             focusOwnership("short", rows: 64),
             focusOwnership("long", rows: 1_024),
             Benchmark("render.software.offscreen", units: offscreenPixels, unit: "pixels") {
@@ -174,6 +175,43 @@ enum FrameBenchmarks {
                             && link.rect.minY == CGFloat(index * rowHeight)
                             && link.rect.height == CGFloat(rowHeight)
                     }
+            }
+        }
+    }
+
+    /// A full document paint with many unchanged backgrounds, borders and shadows.
+    /// The trial starts after layout and the first paint so it measures steady frames.
+    private static func decorationReuse() -> Benchmark {
+        let columns = 16
+        let rows = 16
+        let cards = columns * rows
+        let viewport = CGSize(width: 512, height: 512)
+        let content = (0..<cards).map { _ in "<i></i>" }.joined()
+        return Benchmark("paint.reuse.decorations", units: cards, unit: "cards") {
+            let page = Page(
+                html: """
+                    <!doctype html><style>
+                    html,body { margin:0 } main { display:grid; grid-template-columns:repeat(16, 1fr); gap:2px }
+                    i { display:block; height:28px; background:#123456; border:2px solid #fedcba;
+                    border-radius:7px; box-shadow:3px 2px 4px #010203 }
+                    </style><main>\(content)</main>
+                    """,
+                url: URL(fileURLWithPath: "/paint-reuse.html"),
+                scripting: false
+            )
+            try await page.prepare(session: BrowserSession(), scripting: false)
+            let layout = page.makeLayout(viewport: viewport)
+            let first = layout.paint(scroll: 0)
+            let expectedCommands = first.displayList.commands.count
+            guard expectedCommands > cards else {
+                throw BenchmarkError.invalidResult("Missing decorated card commands")
+            }
+            return Trial {
+                withExtendedLifetime(page) { layout.paint(scroll: 0) }
+            } check: { result in
+                result.displayList.commands.count == expectedCommands
+                    && result.contentHeight >= viewport.height
+                    && result.frames.count >= cards
             }
         }
     }
