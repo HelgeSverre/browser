@@ -37,6 +37,13 @@ struct TextReflowTests {
             """
         )
         #expect(trace.entries.last?.kind == .full)
+        let retainedEmpty = try #require(page.clientGeometry?.interactionLayout())
+        let freshEmpty = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(retainedEmpty, freshEmpty, document: page.document)
+        #expect(
+            retainedEmpty.frames[ObjectIdentifier(try #require(page.document.querySelector("#empty")))]?.width
+                == 80
+        )
 
         _ = try context.evaluate(
             """
@@ -45,6 +52,11 @@ struct TextReflowTests {
             """
         )
         #expect(trace.entries.last?.kind == .full)
+        let retainedDirection = try #require(page.clientGeometry?.interactionLayout())
+        let freshDirection = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(
+            scroll: 0
+        )
+        assertMatchesFreshLayout(retainedDirection, freshDirection, document: page.document)
     }
 
     @Test func retainedTextReflowComposesWithIndependentStyleWrites() async throws {
@@ -122,7 +134,8 @@ struct TextReflowTests {
                 main { display:grid; position:relative; width:120px }
                 span { display:block }
                 i { position:absolute; top:0; left:0; width:4px; height:4px }
-                </style><main><i id=marker></i><span id=label>one</span></main>
+                canvas { position:absolute; top:8px; left:0; width:4px; height:4px }
+                </style><main><i id=marker></i><span id=label>one</span><canvas id=surface></canvas></main>
                 """,
             url: URL(string: "https://example.test/")!
         )
@@ -130,20 +143,24 @@ struct TextReflowTests {
         defer { page.close() }
         let size = CGSize(width: 180, height: 100)
         try await page.prepare(session: session, viewport: .init(size: size))
-        func presentInitialFrame() {
-            let layout = page.makeLayout(viewport: size)
-            _ = layout.paint(scroll: 0)
-        }
-        presentInitialFrame()
+        var initial: LayoutEngine? = page.makeLayout(viewport: size)
+        weak var retainedInitial = initial
+        _ = initial?.paint(scroll: 0)
         let context = try #require(try page.scriptRealm(using: session)).context
         _ = try context.evaluate(
             """
-            document.querySelector('#marker').style.left = '40px';
             document.querySelector('#label').firstChild.data = 'two';
+            document.querySelector('#label').setAttribute('aria-valuenow', '2');
+            document.querySelector('#label').setAttribute('aria-valuetext', 'two');
+            document.querySelector('#surface').style.left = '20px';
+            document.querySelector('#marker').style.left = '40px';
             """
         )
         #expect(trace.entries.isEmpty)
-        let retained = page.makeLayout(viewport: size).paint(scroll: 0)
+        initial = nil
+        let retainedLayout = page.makeLayout(viewport: size)
+        #expect(retainedLayout === retainedInitial)
+        let retained = retainedLayout.paint(scroll: 0)
         let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
         assertMatchesFreshLayout(retained, fresh, document: page.document)
         #expect(trace.entries.isEmpty)

@@ -150,7 +150,8 @@ final class ClientGeometry {
         _ = currentLayout(reader: "ensureLayout")
     }
     func usesStyleAttribute(_ name: String) -> Bool {
-        (layout ?? measurement ?? presentedCandidate ?? measurementCandidate)?.usesStyleAttribute(name)
+        (layout ?? measurement ?? presentedCandidate ?? measurementCandidate ?? textPresentedCandidate)?
+            .usesStyleAttribute(name)
             ?? true
     }
     private var measurement: LayoutEngine?
@@ -427,7 +428,7 @@ final class ClientGeometry {
             pendingTriggers.append(reason)
         }
         // The splice will resolve styles on new children from their final DOM state.
-        if reason == "style-attribute", parent == nil, target == nil || selectorMutation == nil,
+        if reason == "style-attribute", parent == nil, childListCandidate != nil,
             let styled = target ?? selectorMutation?.target, recordChildStyleChange(on: styled)
         {
             return
@@ -435,24 +436,34 @@ final class ClientGeometry {
         // Isolated style/attribute mutations can reuse the prior box tree when
         // damage classification proves the change is paint-only or out-of-flow
         // repositioning.
-        if reason == "style-attribute", parent == nil, textChange == nil {
+        if reason == "style-attribute", parent == nil,
+            target != nil || selectorMutation != nil,
+            textChange == nil || textPresentedCandidate != nil
+        {
             clearChildListChanges()
-            if let currentPresented {
-                presentedCandidate = currentPresented
-                beganWithInlineStyle = target != nil
-                inlineStyleTargets = []
-                measurementCandidate = nil
-                retainedBoxes = currentBoxes
-                retainedHitRegions = currentHitRegions
-                retainedHitNodes = currentHitNodes
-            } else if let currentMeasurement {
+            let candidate =
+                currentPresented ?? textPresentedCandidate ?? presentedCandidate
+                ?? currentMeasurement ?? measurementCandidate
+            if let candidate,
+                currentMeasurement == nil || textPresentedCandidate != nil || currentPresented != nil
+            {
+                if presentedCandidate == nil {
+                    presentedCandidate = candidate
+                    beganWithInlineStyle = target != nil
+                    inlineStyleTargets = []
+                    measurementCandidate = nil
+                    retainedBoxes = currentBoxes
+                    retainedHitRegions = currentHitRegions
+                    retainedHitNodes = currentHitNodes
+                }
+            } else if let currentMeasurement, textChange == nil {
                 presentedCandidate = nil
                 measurementCandidate = currentMeasurement
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
                 retainedHitNodes = currentHitNodes
             }
-            measurement = nil
+            if textChange == nil { measurement = nil }
             if selectorMutation != nil { beganWithInlineStyle = false }
             if let target {
                 inlineStyleTargets?.insert(ObjectIdentifier(target))
@@ -460,7 +471,7 @@ final class ClientGeometry {
                 inlineStyleTargets = nil
             }
             // Once a mutation is untracked, a later write cannot replace it.
-            if currentPresented != nil || currentMeasurement != nil || styleMutation != nil {
+            if candidate != nil || styleMutation != nil {
                 styleMutation = ScriptBridge.RetainedStyleMutation(
                     after: styleMutation,
                     inline: target,
@@ -766,9 +777,15 @@ final class ClientGeometry {
         if let candidate = presentedTextCandidate {
             textPresentedCandidate = nil
             if reflowPendingText(in: candidate, reader: reader) {
+                presentedCandidate = nil
                 layout = candidate
                 return candidate
             }
+            presentedCandidate = nil
+            measurementCandidate = nil
+            inlineStyleTargets = nil
+            styleMutation = nil
+            textChange = nil
         }
         if let measurement {
             guard textChange != nil else { return measurement }
@@ -942,7 +959,15 @@ final class ClientGeometry {
     func applyPresentedTextCandidate() -> Bool {
         guard let candidate = presentedTextCandidate else { return false }
         textPresentedCandidate = nil
-        guard reflowPendingText(in: candidate, reader: nil) else { return false }
+        guard reflowPendingText(in: candidate, reader: nil) else {
+            presentedCandidate = nil
+            measurementCandidate = nil
+            inlineStyleTargets = nil
+            styleMutation = nil
+            textChange = nil
+            return false
+        }
+        presentedCandidate = nil
         layout = candidate
         return true
     }
