@@ -1,3 +1,7 @@
+import Dispatch
+import Foundation
+import Synchronization
+
 /// A single VP8 stream. Keyframes use DC prediction, and interframes
 /// predict from the co-located block of the last reconstructed picture.
 /// Both sides therefore use the same references even after quantization.
@@ -40,8 +44,7 @@ package struct VP8Encoder {
                 height: height,
                 size: 16,
                 offset: 0,
-                output: picture.y,
-                reference: reference?.y
+                reference: reference?.y.pixels
             ),
             Plane(
                 samples: u,
@@ -49,8 +52,7 @@ package struct VP8Encoder {
                 height: chromaHeight,
                 size: 8,
                 offset: 16,
-                output: picture.u,
-                reference: reference?.u
+                reference: reference?.u.pixels
             ),
             Plane(
                 samples: v,
@@ -58,42 +60,36 @@ package struct VP8Encoder {
                 height: chromaHeight,
                 size: 8,
                 offset: 20,
-                output: picture.v,
-                reference: reference?.v
+                reference: reference?.v.pixels
             ),
         ]
         let transform = VP8ForwardTransform(quantizer: quantizer)
         var tokens = VP8CoefficientEncoder(columns: columns)
         var skipped = [Bool]()
         skipped.reserveCapacity(columns * rows)
-        var residual = [Int](repeating: 0, count: 24 * 16)
-        for row in 0..<rows {
-            for column in 0..<columns {
-                let predictions = try planes.map { plane in
-                    try plane.predict(column: column, row: row, residual: &residual)
-                }
-                let reconstructed: [Int]
-                if residual.allSatisfy({ $0 == 0 }) {
-                    tokens.encode([], column: column, skipped: true)
-                    skipped.append(true)
-                    reconstructed = residual
-                } else {
-                    let block = transform.transform(residual)
-                    tokens.encode(block.coefficients, column: column, skipped: block.skipped)
-                    skipped.append(block.skipped)
-                    reconstructed = block.reconstructed
-                }
-                for (plane, prediction) in zip(planes, predictions) {
-                    VP8Reconstruction.writeMacroblock(
-                        prediction,
-                        to: plane.output,
-                        x: column * plane.size,
-                        y: row * plane.size,
-                        residual: reconstructed,
-                        offset: plane.offset
-                    )
-                }
+
+        func write(_ blocks: [[Int]]) {
+            for (column, coefficients) in blocks.enumerated() {
+                tokens.encode(coefficients, column: column, skipped: coefficients.isEmpty)
+                skipped.append(coefficients.isEmpty)
             }
+        }
+
+        if reference == nil || rows == 1 {
+            // Intra prediction needs the reconstructed pixels from the row above.
+            for row in 0..<rows {
+                write(
+                    try Self.encodeRow(
+                        row,
+                        planes: planes,
+                        transform: transform,
+                        into: picture,
+                        outputRow: row
+                    )
+                )
+            }
+        } else {
+            try Self.encodeInterRows(planes: planes, transform: transform, into: picture, write: write)
         }
         let bytes = try VP8FrameWriter.frame(
             width: width,
@@ -109,16 +105,107 @@ package struct VP8Encoder {
         return bytes
     }
 
-    private struct Plane {
+    private struct Row: Sendable {
+        let blocks: [[Int]]
+        let y: [UInt8]
+        let u: [UInt8]
+        let v: [UInt8]
+
+        func copyPixels(to picture: VP8Picture, at index: Int) {
+            let yStart = index * y.count
+            let uvStart = index * u.count
+            picture.y.pixels.replaceSubrange(yStart..<(yStart + y.count), with: y)
+            picture.u.pixels.replaceSubrange(uvStart..<(uvStart + u.count), with: u)
+            picture.v.pixels.replaceSubrange(uvStart..<(uvStart + v.count), with: v)
+        }
+    }
+
+    private static func encodeInterRows(
+        planes: [Plane],
+        transform: VP8ForwardTransform,
+        into picture: VP8Picture,
+        write: ([[Int]]) -> Void
+    ) throws {
+        let rows = picture.y.height / 16
+        let columns = picture.y.width / 16
+        // Inter prediction reads only the previous frame. Each worker owns
+        // its reconstruction. Commit rows in raster order for the single
+        // coefficient partition and its above/left contexts.
+        let batch = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        for start in stride(from: 0, to: rows, by: batch) {
+            let count = min(batch, rows - start)
+            let results = Mutex([Result<Row, Error>?](repeating: nil, count: count))
+            DispatchQueue.concurrentPerform(iterations: count) { index in
+                let result = Result {
+                    let output = VP8Picture(columns: columns, rows: 1)
+                    let blocks = try encodeRow(
+                        start + index,
+                        planes: planes,
+                        transform: transform,
+                        into: output,
+                        outputRow: 0
+                    )
+                    return Row(blocks: blocks, y: output.y.pixels, u: output.u.pixels, v: output.v.pixels)
+                }
+                results.withLock { $0[index] = result }
+            }
+            for (index, result) in results.withLock({ $0 }).enumerated() {
+                guard let result else { throw VP8Error.malformed }
+                let row = try result.get()
+                row.copyPixels(to: picture, at: start + index)
+                write(row.blocks)
+            }
+        }
+    }
+
+    private static func encodeRow(
+        _ row: Int,
+        planes: [Plane],
+        transform: VP8ForwardTransform,
+        into picture: VP8Picture,
+        outputRow: Int
+    ) throws -> [[Int]] {
+        let columns = picture.y.width / 16
+        let outputs = [picture.y, picture.u, picture.v]
+        var residual = [Int](repeating: 0, count: 24 * 16)
+        var blocks = [[Int]]()
+        blocks.reserveCapacity(columns)
+        for column in 0..<columns {
+            let predictions = try planes.enumerated().map { index, plane in
+                try plane.predict(column: column, row: row, output: outputs[index], residual: &residual)
+            }
+            let reconstructed: [Int]
+            if residual.allSatisfy({ $0 == 0 }) {
+                blocks.append([])
+                reconstructed = residual
+            } else {
+                let block = transform.transform(residual)
+                blocks.append(block.skipped ? [] : block.coefficients)
+                reconstructed = block.reconstructed
+            }
+            for (index, plane) in planes.enumerated() {
+                VP8Reconstruction.writeMacroblock(
+                    predictions[index],
+                    to: outputs[index],
+                    x: column * plane.size,
+                    y: outputRow * plane.size,
+                    residual: reconstructed,
+                    offset: plane.offset
+                )
+            }
+        }
+        return blocks
+    }
+
+    private struct Plane: Sendable {
         let samples: [UInt8]
         let width: Int
         let height: Int
         let size: Int
         let offset: Int
-        let output: VP8Plane
-        let reference: VP8Plane?
+        let reference: [UInt8]?
 
-        func predict(column: Int, row: Int, residual: inout [Int]) throws -> [UInt8] {
+        func predict(column: Int, row: Int, output: VP8Plane, residual: inout [Int]) throws -> [UInt8] {
             let x = column * size
             let y = row * size
             var prediction: [UInt8]
@@ -126,8 +213,8 @@ package struct VP8Encoder {
                 prediction = []
                 prediction.reserveCapacity(size * size)
                 for line in y..<(y + size) {
-                    let start = line * reference.width + x
-                    prediction.append(contentsOf: reference.pixels[start..<(start + size)])
+                    let start = line * output.width + x
+                    prediction.append(contentsOf: reference[start..<(start + size)])
                 }
             } else {
                 prediction = try VP8Prediction.intra(mode: .dc, plane: output, x: x, y: y, size: size)

@@ -233,22 +233,27 @@ enum VP8Reconstruction {
         residual: [Int],
         offset: Int
     ) {
-        let blockWidth = prediction.count == 256 ? 16 : 8
-        let blocksAcross = blockWidth / 4
-        for blockRow in 0..<blocksAcross {
-            for blockColumn in 0..<blocksAcross {
-                let block = blockRow * blocksAcross + blockColumn
-                for row in 0..<4 {
-                    for column in 0..<4 {
-                        let targetX = x + blockColumn * 4 + column
-                        let targetY = y + blockRow * 4 + row
-                        let predictionIndex = (blockRow * 4 + row) * blockWidth + blockColumn * 4 + column
-                        plane.pixels[targetY * plane.width + targetX] = UInt8(
-                            clamp(
-                                Int(prediction[predictionIndex])
-                                    + residual[(offset + block) * 16 + row * 4 + column]
+        let width = plane.width
+        // Hold a single modifying access to the destination for the whole macroblock.
+        merge(into: &plane.pixels)
+        func merge(into pixels: inout [UInt8]) {
+            let blockWidth = prediction.count == 256 ? 16 : 8
+            let blocksAcross = blockWidth / 4
+            for blockRow in 0..<blocksAcross {
+                for blockColumn in 0..<blocksAcross {
+                    let block = blockRow * blocksAcross + blockColumn
+                    for row in 0..<4 {
+                        for column in 0..<4 {
+                            let targetX = x + blockColumn * 4 + column
+                            let targetY = y + blockRow * 4 + row
+                            let predictionIndex = (blockRow * 4 + row) * blockWidth + blockColumn * 4 + column
+                            pixels[targetY * width + targetX] = UInt8(
+                                clamp(
+                                    Int(prediction[predictionIndex])
+                                        + residual[(offset + block) * 16 + row * 4 + column]
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }

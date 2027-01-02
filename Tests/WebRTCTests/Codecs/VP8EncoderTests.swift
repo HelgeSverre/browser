@@ -1,45 +1,82 @@
 import CoreVideo
 import Testing
+import VideoToolbox
 
 @testable import VP8
 @testable import WebRTC
 
 struct VP8EncoderTests {
-    @Test(arguments: [true, false])
-    func slowEncodingReducesSendResolutionAndRecoversWithKeyFrames(hasDuration: Bool) throws {
-        let buffer = try makePixelBuffer(width: 320, height: 160, format: kCVPixelFormatType_32BGRA)
-        try withLockedBuffer(buffer) {
-            let base = try #require(CVPixelBufferGetBaseAddress(buffer))
-            base.initializeMemory(
-                as: UInt8.self,
-                repeating: 128,
-                count: CVPixelBufferGetBytesPerRow(buffer) * 160
-            )
-        }
+    private struct Stream {
+        let buffer: CVPixelBuffer
+        let fps: Int32
+        var hasDuration = true
         let encoder = RTCVP8Encoder()
-        var elapsed = 0.0
-        var cost = 0.12
-        encoder.now = {
-            defer { elapsed += cost }
-            return elapsed
-        }
         var index: Int64 = 0
-        func send() throws -> RTPFrame {
+
+        mutating func send(cost: Double, forceKeyFrame: Bool = false) throws -> RTPFrame {
             defer { index += 1 }
-            let timestamp = try RTCMediaTime(value: index, timescale: 30)
-            let duration = try RTCMediaTime(value: 1, timescale: 30)
-            let encoded = try encoder.encode(
-                .init(pixelBuffer: buffer, timestamp: timestamp, duration: hasDuration ? duration : nil)
+            var elapsed = 0.0
+            encoder.now = {
+                defer { elapsed += cost }
+                return elapsed
+            }
+            let timestamp = try RTCMediaTime(value: index, timescale: fps)
+            let duration = try RTCMediaTime(value: 1, timescale: fps)
+            let frame = try encoder.encode(
+                .init(pixelBuffer: buffer, timestamp: timestamp, duration: hasDuration ? duration : nil),
+                forceKeyFrame: forceKeyFrame
             )
-            #expect(encoded.timestamp == UInt32(index * 3000))
-            return encoded
+            #expect(frame.timestamp == UInt32(index * 90_000 / Int64(fps)))
+            return frame
         }
+    }
+
+    @Test func failedScaleUsesTheSourceAndCanRetryOnTheNextFrame() throws {
+        var stream = try Stream(buffer: solidBuffer(), fps: 30)
         var decoder = VP8Decoder()
-        let first = try #require(try decoder.decode(Array(send().payload)))
+        func send() throws -> Int {
+            let frame = try stream.send(cost: 0.120)
+            return try #require(try decoder.decode(Array(frame.payload))).width
+        }
+        var width = try send()
+        while width == 320 && stream.index < 12 { width = try send() }
+        try #require(width < 320)
+        let transfer = stream.encoder.scaler.transferImage
+        stream.encoder.scaler.transferImage = { _, _, _ in kCVReturnError }
+        #expect(try send() == 320)
+        #expect(try send() == 320)
+        stream.encoder.scaler.transferImage = transfer
+        #expect(try send() < 320)
+    }
+
+    @Test(arguments: [true, false])
+    func onlySustainedKeyframeLoadReducesResolution(continuous: Bool) throws {
+        var stream = try Stream(buffer: solidBuffer(), fps: 60)
+        var decoder = VP8Decoder()
+        var reduced = false
+        for index in 0..<12 {
+            let force = index == 2 || (continuous && index > 2)
+            let frame = try stream.send(cost: force ? 0.040 : 0.010, forceKeyFrame: force)
+            let picture = try #require(try decoder.decode(Array(frame.payload)))
+            if picture.width < 320 {
+                reduced = true
+                break
+            }
+        }
+        #expect(reduced == continuous)
+    }
+
+    @Test(arguments: [true, false], [Int32(30), Int32(60)])
+    func slowEncodingReducesSendResolutionAndRecoversWithKeyFrames(hasDuration: Bool, fps: Int32) throws {
+        var stream = try Stream(buffer: solidBuffer(), fps: fps, hasDuration: hasDuration)
+        // At 60 Hz a 15 ms encode leaves under 2 ms for the rest of the capture path.
+        let slow = fps == 60 ? 0.015 : 0.12
+        var decoder = VP8Decoder()
+        let first = try #require(try decoder.decode(Array(stream.send(cost: slow).payload)))
         #expect(first.width == 320)
         var reduced = false
         for _ in 0..<15 {
-            let frame = try send()
+            let frame = try stream.send(cost: slow)
             let picture = try #require(try decoder.decode(Array(frame.payload)))
             if picture.width < first.width {
                 #expect(frame.payload[0] & 1 == 0)
@@ -49,12 +86,11 @@ struct VP8EncoderTests {
             }
         }
         #expect(reduced)
-        #expect(CVPixelBufferGetWidth(buffer) == 320)
+        #expect(CVPixelBufferGetWidth(stream.buffer) == 320)
 
-        cost = 0.001
         var restored = false
         for _ in 0..<60 {
-            let frame = try send()
+            let frame = try stream.send(cost: 0.001)
             if frame.payload[0] & 1 == 0 {
                 var fresh = VP8Decoder()
                 let decoded = try #require(try fresh.decode(Array(frame.payload)))
@@ -192,6 +228,43 @@ struct VP8EncoderTests {
         #expect(abs(Int(decoded.picture.v.pixels[0]) - 110) <= 2)
     }
 
+    @Test func successiveInterframesPreserveDistinctRowsAndChromaAtPaddedEdges() throws {
+        var encoder = VP8Encoder()
+        var decoder = VP8Decoder()
+        // The final column and row each contain one visible luma sample.
+        let width = 33
+        let height = 273
+        for frame in 0...3 {
+            func stripes(width: Int, height: Int, size: Int, base: Int) -> [UInt8] {
+                (0..<(width * height)).map { index in
+                    let row = index / width / size
+                    let column = index % width / size
+                    return UInt8(base + 5 * row + 9 * column + frame * (row.isMultiple(of: 2) ? 8 : -7))
+                }
+            }
+            let y = stripes(width: width, height: height, size: 16, base: 50)
+            let u = stripes(width: 17, height: 137, size: 8, base: 70)
+            let v = stripes(width: 17, height: 137, size: 8, base: 90)
+            let bytes = try encoder.encode(
+                width: width,
+                height: height,
+                y: y,
+                u: u,
+                v: v,
+                forceKeyFrame: false
+            )
+            #expect(bytes[0] & 1 == (frame == 0 ? 0 : 1))
+            let picture = try #require(try decoder.decode(bytes)).picture
+            for (plane, samples, stride) in [(picture.y, y, width), (picture.u, u, 17), (picture.v, v, 17)] {
+                let matches = samples.indices.allSatisfy { index in
+                    let actual = plane.pixels[index / stride * plane.width + index % stride]
+                    return abs(Int(actual) - Int(samples[index])) <= 2
+                }
+                #expect(matches)
+            }
+        }
+    }
+
     @Test func keyframeRequestsAndResolutionChangesRestartTheReferencePicture() throws {
         var encoder = VP8Encoder()
         func encode(_ width: Int, luma: UInt8, force: Bool = false) throws -> [UInt8] {
@@ -226,6 +299,19 @@ struct VP8EncoderTests {
             #expect(output.height == 18)
             #expect(abs(Int(output.picture.y.pixels[width - 1]) - luma) <= 2)
         }
+    }
+
+    private func solidBuffer() throws -> CVPixelBuffer {
+        let buffer = try makePixelBuffer(width: 320, height: 160, format: kCVPixelFormatType_32BGRA)
+        try withLockedBuffer(buffer) {
+            let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+            base.initializeMemory(
+                as: UInt8.self,
+                repeating: 128,
+                count: CVPixelBufferGetBytesPerRow(buffer) * 160
+            )
+        }
+        return buffer
     }
 
     private func makePixelBuffer(width: Int, height: Int, format: OSType) throws -> CVPixelBuffer {

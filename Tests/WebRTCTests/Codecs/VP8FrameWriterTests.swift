@@ -6,7 +6,11 @@ import Testing
 struct VP8FrameWriterTests {
     @Test("Boolean encoder survives output carries and flushes a complete partition")
     func booleanEncoderRoundTripsLongMixedSequence() throws {
-        let values = (0..<2_000).map { (($0 * 17 + 3) & 1, ($0 * 37 + 1) & 0xFF) }
+        var values = (0..<2_000).map { (($0 * 17 + 3) & 1, ($0 * 37 + 1) & 0xFF) }
+        // Exercise long normalization shifts at different byte boundaries.
+        for probability in [0, 255, 1, 254] {
+            for _ in 0..<17 { values.append((probability > 127 ? 1 : 0, probability)) }
+        }
         var encoder = VP8BooleanEncoder()
         for (bit, probability) in values { encoder.write(bit, probability: probability) }
 
