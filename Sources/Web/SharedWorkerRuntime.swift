@@ -55,6 +55,7 @@ final class SharedWorkerRuntime: @unchecked Sendable {
         private var webAssembly: LazyWebAssembly?
         private var canvases: CanvasRealm?
         private let clock = PerformanceClock()
+        private let midi = ScriptMIDI()
         private let hasDocumentOwner: @Sendable () -> Bool
         private lazy var animationFrames = ScriptAnimationFrames(clock: clock, supported: hasDocumentOwner)
         private var performance: PerformanceTimeline?
@@ -226,8 +227,11 @@ final class SharedWorkerRuntime: @unchecked Sendable {
                 fetches.observe(wake)
                 fetches.startPending(session: session, now: timers.now)
             }
-            let deadline = [timers.nextDeadline, fetches.nextDeadline, animationFrames.nextDeadline]
-                .compactMap { $0 }.min()
+            midi.observe(wake)
+            let deadline = [
+                timers.nextDeadline, fetches.nextDeadline, animationFrames.nextDeadline, midi.nextDeadline,
+            ]
+            .compactMap { $0 }.min()
             if alarmDeadline != deadline {
                 alarm?.cancel()
                 alarmDeadline = deadline
@@ -244,6 +248,13 @@ final class SharedWorkerRuntime: @unchecked Sendable {
         }
 
         func runReadyTask(in context: JSContext) throws {
+            if let ready = midi.nextDeadline, ready <= clock.now(),
+                timers.nextDeadline.map({ ready <= $0 }) ?? true,
+                fetches.nextDeadline.map({ ready <= $0 }) ?? true
+            {
+                midi.deliver(before: ready)
+                return
+            }
             if let interfaces, let frame = animationFrames.nextDeadline, frame <= clock.now(),
                 timers.nextDeadline.map({ frame < $0 }) ?? true,
                 fetches.nextDeadline.map({ frame < $0 }) ?? true
@@ -264,6 +275,7 @@ final class SharedWorkerRuntime: @unchecked Sendable {
             alarm?.cancel()
             alarm = nil
             animationFrames.cancelAll()
+            midi.cancelAll()
             timers.cancelAll()
             fetches.cancelAll()
             session = nil
@@ -376,6 +388,7 @@ final class SharedWorkerRuntime: @unchecked Sendable {
                 return .undefined
             }
             interfaces.ports.storageKey = storageKey
+            if isSecureContext { midi.install(events: interfaces, timers: timers) }
             self.context = context
             return context
         }

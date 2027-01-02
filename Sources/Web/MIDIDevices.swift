@@ -1,3 +1,5 @@
+import Synchronization
+
 package struct MIDIEndpoint: Equatable, Sendable {
     package enum Direction: Sendable { case input, output }
     package enum Kind: Sendable { case hardware, virtualCable, softwareSynthesizer }
@@ -71,13 +73,14 @@ package protocol MIDIDeviceSession: Sendable {
 }
 
 /// Only the document or worker executor consumes events. Device callbacks never enter a realm.
-final class MIDIDeviceClient {
-    private var events: DocumentInbox<MIDIDeviceEvent>?
+final class MIDIDeviceClient: Sendable {
+    private let inbox: Mutex<DocumentInbox<MIDIDeviceEvent>?>
+    private var events: DocumentInbox<MIDIDeviceEvent>? { inbox.withLock { $0 } }
     let session: any MIDIDeviceSession
 
     init(_ devices: any MIDIDeviceProvider, wake: @escaping @Sendable () -> Void = {}) {
         let events = DocumentInbox<MIDIDeviceEvent>()
-        self.events = events
+        self.inbox = Mutex(events)
         events.observe(wake)
         session = devices.connect { [weak events] event, ready in
             events?.post(event, at: ready)
@@ -96,8 +99,11 @@ final class MIDIDeviceClient {
 
     func close() {
         // Detach before asking the adapter to stop. Replies already in flight only hold a weak inbox.
-        guard let events else { return }
-        self.events = nil
+        let detached = inbox.withLock { current in
+            defer { current = nil }
+            return current
+        }
+        guard let events = detached else { return }
         events.observe(nil)
         session.disconnect()
     }

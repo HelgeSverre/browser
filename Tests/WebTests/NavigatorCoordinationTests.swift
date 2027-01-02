@@ -239,7 +239,15 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
 
         let secure = DedicatedWorkerRuntime(isSecureContext: true)
         defer { secure.terminate() }
-        #expect(await secure.run("typeof navigator.requestMIDIAccess") == .value("undefined"))
+        let midi = """
+            [typeof navigator.requestMIDIAccess, typeof MIDIAccess, typeof MIDIInputMap,
+             typeof MIDIOutputMap, typeof MIDIPort, typeof MIDIInput, typeof MIDIOutput,
+             typeof MIDIMessageEvent, typeof MIDIConnectionEvent].join()
+            """
+        #expect(
+            await insecure.run(midi) == .value(Array(repeating: "undefined", count: 9).joined(separator: ","))
+        )
+        #expect(await secure.run(midi) == .value("undefined" + String(repeating: ",function", count: 8)))
         let secureCheck = await secure.run(
             """
             [

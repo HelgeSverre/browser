@@ -64,6 +64,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var webAssembly: LazyWebAssembly?
         private var canvases: CanvasRealm?
         private let clock = PerformanceClock()
+        private let midi = ScriptMIDI()
+        private let midiScope: UUID
         private let hasDocumentOwner: @Sendable () -> Bool
         private lazy var animationFrames = ScriptAnimationFrames(clock: clock, supported: hasDocumentOwner)
         private var performance: PerformanceTimeline?
@@ -81,6 +83,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             isSecureContext: Bool,
             allowsHighEntropyValues: Bool,
             storageKey: LocalStorage.Key,
+            midiScope: UUID,
             console: PageConsole,
             hasDocumentOwner: @escaping @Sendable () -> Bool,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
@@ -88,6 +91,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             self.isSecureContext = isSecureContext
             self.allowsHighEntropyValues = allowsHighEntropyValues
             self.storageKey = storageKey
+            self.midiScope = midiScope
             self.console = console
             self.hasDocumentOwner = hasDocumentOwner
             self.limits = limits
@@ -222,8 +226,11 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 fetches.observe(wake)
                 fetches.startPending(session: session, now: timers.now)
             }
-            let deadline = [timers.nextDeadline, fetches.nextDeadline, animationFrames.nextDeadline]
-                .compactMap { $0 }.min()
+            midi.observe(wake)
+            let deadline = [
+                timers.nextDeadline, fetches.nextDeadline, animationFrames.nextDeadline, midi.nextDeadline,
+            ]
+            .compactMap { $0 }.min()
             if alarmDeadline != deadline {
                 alarm?.cancel()
                 alarmDeadline = deadline
@@ -240,6 +247,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         }
 
         func runReadyTask(in context: JSContext) throws {
+            if let ready = midi.nextDeadline, ready <= clock.now(),
+                timers.nextDeadline.map({ ready <= $0 }) ?? true,
+                fetches.nextDeadline.map({ ready <= $0 }) ?? true
+            {
+                midi.deliver(before: ready)
+                return
+            }
             if let events, let frame = animationFrames.nextDeadline, frame <= clock.now(),
                 timers.nextDeadline.map({ frame < $0 }) ?? true,
                 fetches.nextDeadline.map({ frame < $0 }) ?? true
@@ -260,6 +274,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             alarm?.cancel()
             alarm = nil
             animationFrames.cancelAll()
+            midi.cancelAll()
             timers.cancelAll()
             fetches.cancelAll()
             session = nil
@@ -374,6 +389,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 return .undefined
             }
             interfaces.ports.storageKey = storageKey
+            if isSecureContext { midi.install(events: interfaces, timers: timers, scope: midiScope) }
             context.setHostFunction("postMessage") { [weak self] arguments in
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")
@@ -396,6 +412,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         isSecureContext: Bool = false,
         allowsHighEntropyValues: Bool = true,
         storageKey: LocalStorage.Key = .init(),
+        midiScope: UUID = UUID(),
         console: PageConsole? = nil,
         hasDocumentOwner: @escaping @Sendable () -> Bool = { false },
         onClose: @escaping @Sendable () -> Void = {},
@@ -407,6 +424,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             isSecureContext: isSecureContext,
             allowsHighEntropyValues: allowsHighEntropyValues,
             storageKey: storageKey,
+            midiScope: midiScope,
             console: console ?? PageConsole(),
             hasDocumentOwner: hasDocumentOwner,
             emit: emit

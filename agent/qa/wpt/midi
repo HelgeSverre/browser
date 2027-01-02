@@ -1,0 +1,12 @@
+#!/bin/bash
+# Run unchanged WPT fixtures on the offline HTTPS transport.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+revision=67800dc28b488f37022d30fcc34dec51121f2398
+export BROWSER_MIDI_WPT_ROOT="$PWD/agent/output/midi-wpt/$revision"
+mkdir -p "$BROWSER_MIDI_WPT_ROOT"
+git -C "${1:?supply a local WPT checkout}" archive "$revision" \
+  permissions/midi-permission.html webmidi/idlharness.https.window.js \
+  resources/{testharness.js,idlharness.js,testdriver.js,webidl2/lib/webidl2.js} \
+  interfaces/{html,webmidi,permissions,dom}.idl | tar -xf - -C "$BROWSER_MIDI_WPT_ROOT"
+exec agent/test MIDIWPTTests

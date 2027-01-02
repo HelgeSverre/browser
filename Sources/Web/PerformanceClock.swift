@@ -6,13 +6,15 @@ struct PerformanceClock: Sendable {
     private static let epoch = ContinuousClock.now - .seconds(Date().timeIntervalSince1970)
     let now: @Sendable () -> ContinuousClock.Instant
     let timeOrigin: Double
+    let origin: ContinuousClock.Instant
 
     init(
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
         origin: ContinuousClock.Instant? = nil
     ) {
         self.now = now
-        timeOrigin = Self.ticks(origin ?? now())
+        self.origin = origin ?? now()
+        timeOrigin = Self.ticks(self.origin)
     }
 
     private static func ticks(_ instant: ContinuousClock.Instant) -> Double {
