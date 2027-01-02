@@ -1925,7 +1925,7 @@ private struct InlineLineAccumulator {
         if let textBoxTrim, textBoxTrim.end {
             lastLineEndTrim = (cursor + height - rootBaseline) - textBoxTrim.underEdge
         }
-        if container.firstLineBaseline == nil { container.firstLineBaseline = rootBaseline }
+        container.lineBaselines = (container.lineBaselines?.first ?? rootBaseline, rootBaseline)
         decorationSpans.removeAll(keepingCapacity: true)
         decorationOffset = .zero
         solidDecorations = SolidDecorations()
@@ -2893,13 +2893,14 @@ private struct InlineLineAccumulator {
             return box.margin.top + first
         }
         if display == .inlineBlock, !box.overflow.clipsY {
-            // Lines that a clamp hides do not align the box.
+            // The last line box supplies the baseline even when it contains only atomic inlines.
+            // A clamp can leave hidden lines in the layout, so select its last visible line.
             let clamps = LegacyFlexbox(box.style)?.lineClamp != nil
             let content = height - box.extras.height
             let baseline =
                 clamps
                 ? box.lines.filter { [$0].textBaseline() ?? 0 <= content }.textBaseline(last: true)
-                : box.textBaseline(last: true)
+                : box.lineBaselines?.last ?? box.textBaseline(last: true)
             if let baseline {
                 return box.margin.top + box.padding.top + box.border.top + box.flowOffsetY + baseline
             }

@@ -50,7 +50,7 @@ extension Box {
     /// The first baseline of a line or block below this box's content edge, for a marker outside it.
     /// Floats are not part of the first line.
     fileprivate var firstContentBaseline: Double? {
-        var result = firstLineBaseline
+        var result = lineBaselines?.first
         func visit(_ children: [Box]) -> Bool {
             for child in children
             where !child.outOfFlow && !child.floatSideKind.isFloating {

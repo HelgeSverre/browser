@@ -1393,6 +1393,25 @@ struct InlineTests {
         #expect(try inheritedLength("200%") == inheritedLength("32px"))
     }
 
+    @Test(arguments: [false, true])
+    func inlineBlockAlignsItsLastLineEvenWhenItContainsOnlyAnAtomicInline(twoLines: Bool) throws {
+        let prefix = twoLines ? "x<br>" : ""
+        let line = render(
+            """
+            A<br>B<span style="display:inline-block">\(prefix)<i
+            style="display:inline-flex;width:16px;height:12px;vertical-align:middle"></i></span><br>C
+            """,
+            style: "font:14px/32px Menlo"
+        )
+        func baseline(_ text: String) throws -> CGFloat {
+            try #require(line.runs.first { $0.text == text }?.origin.y)
+        }
+        // The outer text shares the last line of the inline-block. A preceding
+        // line inside the block adds one line height above that baseline.
+        #expect(try baseline("B") - baseline("A") == (twoLines ? 64 : 32))
+        #expect(try baseline("C") - baseline("B") == 32)
+    }
+
     @Test func inlineFlexSharesItsFirstBaselineWithSurroundingText() throws {
         let line = render("A<span style='display:inline-flex'>B</span><br>C", style: "line-height:1")
         func baseline(_ text: String) throws -> CGFloat {
