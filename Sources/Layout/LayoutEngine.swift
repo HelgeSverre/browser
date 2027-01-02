@@ -1019,7 +1019,8 @@ public final class LayoutEngine {
         selectorTargets: Set<ObjectIdentifier>,
         hasClassMutation: Bool,
         classNames: Set<String>,
-        attributeNames: Set<String>
+        attributeNames: Set<String>,
+        hasTextChange: Bool = false
     ) -> GeometryStyleUpdate {
         let targets = inlineStyleTargets.union(selectorTargets)
         // This path lays out the whole flow. A resized query container
@@ -1037,8 +1038,9 @@ public final class LayoutEngine {
             !engine.sheet.attributeMutationCanRetainOtherMatches(attributeNames, reflowingContainers: true)
         {
             // A nonlocal attribute selector requires checking every match.
-            // Keep the existing whole-tree style walk for attribute updates.
-            return hasClassMutation ? .rebuild : updateForGeometry()
+            // Its fallback skips the pending text update, so rebuild when a
+            // text mutation shares this layout task.
+            return hasClassMutation || hasTextChange ? .rebuild : updateForGeometry()
         }
 
         var found = [ObjectIdentifier: (box: Box, parent: Box)]()

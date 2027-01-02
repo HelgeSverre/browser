@@ -141,6 +141,94 @@ struct TextReflowTests {
         assertMatchesFreshLayout(retainedAgain, freshAgain, document: page.document)
     }
 
+    @Test(arguments: [false, true])
+    func textReflowComposesWithIndependentClassAndAttributeWrites(textFirst: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0 } main { position:relative; width:150px }
+                button { position:absolute; top:0; width:60px; height:24px; color:navy }
+                #one { left:0 } #two { left:70px }
+                button.active { color:purple; transform:translateY(2px) }
+                button[aria-pressed=true] { background-color:rgb(170, 220, 255) }
+                #label { display:block; overflow-wrap:anywhere; padding-top:28px }
+                #marker { position:absolute; top:60px; width:4px; height:4px; background:red }
+                #surface { position:absolute; top:68px; width:4px; height:4px }
+                </style><main><button id=one aria-pressed=false>one</button>
+                <button id=two class=active aria-pressed=true>two</button><span id=label>short</span><i id=marker></i><canvas id=surface width=1 height=1></canvas></main>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 180, height: 120)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        _ = initial.paint(scroll: 0)
+        let context = try #require(try page.scriptRealm(using: session)).context
+        _ = try context.evaluate(
+            """
+            (() => {
+              const one = document.querySelector('#one'), two = document.querySelector('#two');
+              const text = () => document.querySelector('#label').firstChild.data = 'a label long enough to wrap onto another line';
+              const controls = () => {
+                one.classList.add('active'); two.classList.remove('active');
+                one.setAttribute('aria-pressed', 'true'); two.setAttribute('aria-pressed', 'false');
+                document.querySelector('#marker').style.left = '44px';
+                document.querySelector('#surface').getContext('2d').fillRect(0, 0, 1, 1);
+              };
+              if (\(textFirst)) { text(); controls(); } else { controls(); text(); }
+            })();
+            """
+        )
+        let retainedLayout = page.makeLayout(viewport: size)
+        #expect(retainedLayout === initial)
+        let retained = retainedLayout.paint(scroll: 0)
+        let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(retained, fresh, document: page.document)
+        let marker = try #require(page.document.descendants.first { $0["id"] == "marker" })
+        #expect(retained.frames[ObjectIdentifier(marker)]?.origin.x == 44)
+        #expect(retained.displayList.commands.contains { if case .image = $0 { true } else { false } })
+    }
+
+    @Test(arguments: [true, false])
+    func textReflowRebuildsForASelectorThatCanChangeASibling(classMutation: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                main { width:150px }
+                button.active + span, button[aria-pressed=true] + span { color:purple; display:block }
+                span { display:block; overflow-wrap:anywhere }
+                </style><main><button id=control aria-pressed=false>control</button><span id=label>short</span></main>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 180, height: 120)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        _ = initial.paint(scroll: 0)
+        let context = try #require(try page.scriptRealm(using: session)).context
+        _ = try context.evaluate(
+            """
+            document.querySelector('#label').firstChild.data = 'a label long enough to wrap onto another line';
+            \(classMutation
+                ? "document.querySelector('#control').classList.add('active');"
+                : "document.querySelector('#control').setAttribute('aria-pressed', 'true');")
+            """
+        )
+        let rebuilt = page.makeLayout(viewport: size)
+        #expect(rebuilt !== initial)
+        let retained = rebuilt.paint(scroll: 0)
+        let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(retained, fresh, document: page.document)
+        #expect(
+            try context.evaluate("getComputedStyle(document.querySelector('#label')).color").description
+                == "rgb(128, 0, 128)"
+        )
+    }
+
     @Test func presentedTextCandidateAppliesWithoutAnIntermediateGeometryRead() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
