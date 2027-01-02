@@ -26,6 +26,8 @@ import Testing
             if let event = client.take() {
                 if predicate(event) { return event }
             } else {
+                // The CLI test host has no AppKit event loop for setup notifications.
+                CFRunLoopRunInMode(.defaultMode, 0.001, true)
                 try await Task.sleep(for: .milliseconds(2))
             }
         }
@@ -57,6 +59,7 @@ import Testing
         try #require(MIDISourceCreateWithProtocol(owner, "\(name) in" as CFString, ._1_0, &source) == noErr)
         try #require(
             MIDIDestinationCreateWithProtocol(owner, "\(name) out" as CFString, ._1_0, &destination) {
+                @Sendable
                 list,
                 _ in
                 monitor.receive(list)

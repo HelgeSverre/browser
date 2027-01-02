@@ -33,7 +33,7 @@ private final class CoreMIDIHub: @unchecked Sendable {
     @MainActor static func connect(_ session: CoreMIDISession) {
         guard !session.stopped else { return }
         if client == 0 {
-            let status = MIDIClientCreateWithBlock("Browser" as CFString, &client) { _ in
+            let status = MIDIClientCreateWithBlock("Browser" as CFString, &client) { @Sendable _ in
                 Self.queue.async { Self.shared.refresh() }
             }
             guard status == noErr else {
