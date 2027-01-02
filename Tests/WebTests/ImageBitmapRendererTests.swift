@@ -139,7 +139,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let size = CGSize(width: 100, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
         try await waitForResult(on: page, session: session) {
             $0.title != url.absoluteString || !$0.diagnostics.isEmpty
         }
@@ -161,7 +162,7 @@ import Testing
         )
         #expect(widths.description == "6,2,6")
         let elements = page.document.descendants.filter { $0.tag == "canvas" }
-        let layout = page.layout(viewport: CGSize(width: 100, height: 100))
+        let layout = page.layout(viewport: size)
         #expect(
             elements.compactMap { layout.frames[ObjectIdentifier($0)]?.size }
                 == [CGSize(width: 6, height: 4), CGSize(width: 6, height: 4)]
