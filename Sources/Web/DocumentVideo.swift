@@ -130,7 +130,7 @@ final class DocumentVideo {
         case select
         case dispatch(String)
         case output(VideoOutputEvent)
-        case presented(mediaTime: Double, counts: VideoFrameCounts?)
+        case presented(mediaTime: Double, counts: VideoFrameCounts?, frames: UInt64)
     }
 
     private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
@@ -472,7 +472,15 @@ final class DocumentVideo {
                 inbox.post((id, load, .output(event)), at: now())
             }
             let didPresent: @Sendable (Double, VideoFrameCounts?) -> Void = { [inbox] mediaTime, counts in
-                inbox.post((id, load, .presented(mediaTime: mediaTime, counts: counts)), at: now())
+                // The compositor keeps presenting while script is busy. Report the
+                // latest picture and count every presentation since the previous turn.
+                let frame = Task.presented(mediaTime: mediaTime, counts: counts, frames: 1)
+                inbox.post((id, load, frame), at: now()) { last in
+                    guard last.id == id, last.generation == load,
+                        case .presented(_, _, let frames) = last.task
+                    else { return nil }
+                    return (id, load, .presented(mediaTime: mediaTime, counts: counts, frames: frames &+ 1))
+                }
             }
             do {
                 let player: any VideoPlayback
@@ -535,7 +543,11 @@ final class DocumentVideo {
 
     func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
         let now = bridge.timers.now()
-        if let entry = inbox.take(before: now) {
+        // Honor the deadline advertised to the document scheduler. A fresh
+        // compositor frame must not keep an overdue media timer at the head
+        // of the queue while later source-buffer updates wait behind it.
+        guard let deadline = nextDeadline, deadline <= now else { return }
+        if let entry = inbox.take(before: deadline) {
             let (id, load, task) = entry.message
             guard let track = tracks[id], track.generation == load else { return }
             switch task {
@@ -546,9 +558,9 @@ final class DocumentVideo {
                 try track.element.node.dispatchEvent(DOMEvent(type: name))
             case .output(let event):
                 try handle(event, for: track, in: bridge, session: session)
-            case .presented(let mediaTime, let counts):
+            case .presented(let mediaTime, let counts, let frames):
                 guard track.element.readyState >= 2 else { return }
-                track.element.recordPresentedFrame(counts: counts)
+                track.element.recordPresentedFrames(frames, counts: counts)
                 bridge.needsPaint = true
                 bridge.videoFrames.notifyFrame(
                     for: track.element.node,
@@ -562,7 +574,7 @@ final class DocumentVideo {
             return
         }
         for track in tracks.values {
-            guard let due = track.timeUpdate, due <= now else { continue }
+            guard let due = track.timeUpdate, due <= deadline else { continue }
             // HTML's lower-frequency timeupdate event and controls need a
             // separate script turn from native frame presentation.
             track.timeUpdate = now + .milliseconds(250)
@@ -578,13 +590,13 @@ final class DocumentVideo {
         for track in tracks.values {
             // The bar's fades, delays and waiting ring change with time alone. The paint
             // that follows decides when the bar next changes.
-            guard let due = track.element.controls.wake, due <= now else { continue }
+            guard let due = track.element.controls.wake, due <= deadline else { continue }
             track.element.controls.wake = nil
             bridge.needsPaint = true
             return
         }
         for track in tracks.values {
-            guard let due = track.framePoll, due <= now else { continue }
+            guard let due = track.framePoll, due <= deadline else { continue }
             // The document executor samples at compositor cadence even when
             // no visible paint pulls this retained surface. The native output
             // supplies the actual media timestamp and returns nil unless a

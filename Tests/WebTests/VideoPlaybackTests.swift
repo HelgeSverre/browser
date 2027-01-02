@@ -281,7 +281,7 @@ import Testing
     }
 
     @Test(arguments: [UInt64(0), 3])
-    func aNativeFrameDrivesQualityAndVideoFrameCallbacksWithoutAPaint(coalesced: UInt64) async throws {
+    func frameCallbacksReportTheLatestPresentationAndAccountForEveryPicture(coalesced: UInt64) async throws {
         let page = Page(
             html: """
                 <video muted autoplay src="clip.mp4" style="width: 32px"></video>
@@ -290,6 +290,8 @@ import Testing
                 video.requestVideoFrameCallback((_, metadata) => {
                   const quality = video.getVideoPlaybackQuality();
                   document.title = `${metadata.mediaTime}/${metadata.presentedFrames}/${quality.totalVideoFrames}/${quality.droppedVideoFrames}`;
+                  video.ontimeupdate = () => document.title += "/tick";
+                  video.requestVideoFrameCallback(() => document.title += "/frame");
                 });
                 </script>
                 """,
@@ -297,7 +299,8 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let clock = Mutex(ContinuousClock.now)
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
         let output = RecordingVideo()
         let bridge = try #require(page.scripts)
         bridge.video.makeOutput = { _, _, _, callback in
@@ -305,14 +308,29 @@ import Testing
             return output
         }
 
-        try await drain(page, session)
+        while try await page.runDueTask(session: session) != nil {}
         output.counts = VideoFrameCounts(dropped: 2, coalesced: coalesced)
         output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 16), hasAudio: false))
         while !output.playing { _ = try #require(try await page.runDueTask(session: session)) }
+        let video = try #require(page.document.descendants.first { $0.tag == "video" })
+        if coalesced > 0 {
+            // The compositor can present multiple pictures before the next script turn.
+            for time in [0.25, 0.5, 0.75] {
+                output.currentTime = time
+                #expect(bridge.video.frame(for: video) != nil)
+            }
+        }
         output.notify?(.playing)
-        try await drain(page, session)
+        while try await page.runDueTask(session: session) != nil {}
 
-        #expect(page.title == "0/1/\(3 + coalesced)/2")
+        let expected = coalesced == 0 ? "0/1/3/2" : "0.75/3/8/2"
+        #expect(page.title == expected)
+        // A new presentation must not keep jumping ahead of an overdue timeupdate.
+        clock.withLock { $0 += .milliseconds(300) }
+        output.currentTime = 1
+        #expect(bridge.video.frame(for: video) != nil)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == expected + "/tick/frame")
         #expect(page.diagnostics.isEmpty)
     }
 

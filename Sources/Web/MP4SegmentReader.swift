@@ -26,13 +26,13 @@ final class MP4SegmentReader {
         let type: MediaType
         let timescale: UInt32
         let format: CMFormatDescription
-        let defaultDuration: UInt32?
-        let defaultSize: UInt32?
+        let mediaStart: Int64
+        var defaultDuration: UInt32?
+        var defaultSize: UInt32?
     }
 
     fileprivate struct State {
         var track: Track?
-        var trex: [UInt32: (duration: UInt32, size: UInt32)] = [:]
         var buffered: ClosedRange<Double>?
     }
 
@@ -108,7 +108,7 @@ final class MP4SegmentReader {
 extension MP4SegmentReader {
     fileprivate enum FourCC: Equatable {
         case ftyp, moov, moof, mdat, trak, tkhd, mdia, mdhd, hdlr, minf, stbl, stsd, avcC, esds, mvex, trex
-        case traf, tfhd, tfdt, trun
+        case edts, elst, traf, tfhd, tfdt, trun
         case other(UInt32)
 
         init(_ raw: UInt32) {
@@ -129,6 +129,8 @@ extension MP4SegmentReader {
             case Self.code("esds"): self = .esds
             case Self.code("mvex"): self = .mvex
             case Self.code("trex"): self = .trex
+            case Self.code("edts"): self = .edts
+            case Self.code("elst"): self = .elst
             case Self.code("traf"): self = .traf
             case Self.code("tfhd"): self = .tfhd
             case Self.code("tfdt"): self = .tfdt
@@ -220,19 +222,30 @@ extension MP4SegmentReader {
         guard parsedTracks.count == 1, var track = parsedTracks.first else {
             throw ReaderError.unsupportedTrack
         }
-        if let defaults = trex[track.id] {
-            track = Track(
-                id: track.id,
-                type: track.type,
-                timescale: track.timescale,
-                format: track.format,
-                defaultDuration: defaults.duration,
-                defaultSize: defaults.size
-            )
-        }
+        track.defaultDuration = trex[track.id]?.duration
+        track.defaultSize = trex[track.id]?.size
         state.track = track
-        state.trex = trex
         duration = nil
+    }
+
+    /// ISO BMFF byte streams can map a single unit-rate edit to the movie
+    /// origin. Its media time uses track ticks, regardless of the movie duration.
+    private static func mediaStart(in trak: Data) throws -> Int64 {
+        guard let edits = try child(.edts, in: trak), let list = try child(.elst, in: edits),
+            try list.u32(at: 4) == 1
+        else { return 0 }
+        let start: Int64
+        switch list[0] {
+        case 0:
+            guard try list.u32(at: 16) == 0x0001_0000 else { return 0 }
+            start = Int64(Int32(bitPattern: try list.u32(at: 12)))
+        case 1:
+            guard try list.u32(at: 24) == 0x0001_0000 else { return 0 }
+            start = Int64(bitPattern: try list.u64(at: 16))
+        default: return 0
+        }
+        // An empty edit (-1) has no corresponding media start.
+        return max(0, start)
     }
 
     fileprivate static func parseTrack(_ trak: Data) throws -> Track? {
@@ -272,8 +285,7 @@ extension MP4SegmentReader {
                 type: .h264,
                 timescale: timescale,
                 format: try h264Format(config),
-                defaultDuration: nil,
-                defaultSize: nil
+                mediaStart: try mediaStart(in: trak)
             )
         case (.other(let raw), .other(let sample))
         where raw == FourCC.code("soun") && sample == FourCC.code("mp4a"):
@@ -286,8 +298,7 @@ extension MP4SegmentReader {
                 type: .aac,
                 timescale: timescale,
                 format: try aacFormat(esds),
-                defaultDuration: nil,
-                defaultSize: nil
+                mediaStart: try mediaStart(in: trak)
             )
         default:
             return nil
@@ -517,22 +528,25 @@ extension MP4SegmentReader {
                     dataCursor <= combined.count - Int(sample.size)
                 else { throw ReaderError.invalidSampleData }
                 let bytes = combined.subdata(in: dataCursor..<(dataCursor + Int(sample.size)))
-                let presentation = try addSigned(decodeCursor, sample.compositionOffset)
+                let composition = try addSigned(decodeCursor, sample.compositionOffset)
                 // Both endpoints must fit the signed Core Media timeline.
-                guard max(decodeCursor, presentation) <= UInt64(Int64.max) - UInt64(sample.duration)
+                guard max(decodeCursor, composition) <= UInt64(Int64.max) - UInt64(sample.duration)
                 else { throw ReaderError.invalidSampleData }
+                // Shift both clocks equally. Reordered frames can have negative
+                // decode times even when the first presentation is at zero.
+                let presentation = Int64(composition) - track.mediaStart
                 samples.append(
                     try makeSample(
                         bytes: bytes,
                         track: track,
-                        decode: decodeCursor,
+                        decode: Int64(decodeCursor) - track.mediaStart,
                         presentation: presentation,
                         duration: sample.duration,
                         nonSync: sample.flags.map { $0 & 0x0001_0000 != 0 } ?? false
                     )
                 )
                 let start = Double(presentation) / Double(track.timescale)
-                let end = Double(presentation + UInt64(sample.duration)) / Double(track.timescale)
+                let end = Double(presentation + Int64(sample.duration)) / Double(track.timescale)
                 state.buffered = merge(state.buffered, start...end)
                 decodeCursor += UInt64(sample.duration)
                 dataCursor += Int(sample.size)
@@ -622,8 +636,8 @@ extension MP4SegmentReader {
     fileprivate static func makeSample(
         bytes: Data,
         track: Track,
-        decode: UInt64,
-        presentation: UInt64,
+        decode: Int64,
+        presentation: Int64,
         duration: UInt32,
         nonSync: Bool
     ) throws -> CMSampleBuffer {
@@ -652,11 +666,11 @@ extension MP4SegmentReader {
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: Int64(duration), timescale: Int32(clamping: track.timescale)),
             presentationTimeStamp: CMTime(
-                value: Int64(clamping: presentation),
+                value: presentation,
                 timescale: Int32(clamping: track.timescale)
             ),
             decodeTimeStamp: CMTime(
-                value: Int64(clamping: decode),
+                value: decode,
                 timescale: Int32(clamping: track.timescale)
             )
         )
