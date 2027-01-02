@@ -51,14 +51,16 @@ For every row, measure these spans:
 
 The `outcome` is `presented` when Metal supplies a positive presentation time,
 `not-presented` when its callback supplies zero, or `abandoned` when Browser
-releases a drawable without a callback. An `abandoned` record has no request
-timestamp. Keep every row in trace order when counting skipped drawables.
+releases a drawable without a callback. The `requested` timestamp is absent if
+Browser never called `present()`. Keep every row in trace order when counting
+skipped drawables.
 
 Correlate the **presented** time with the ScreenCaptureKit image-change
 timestamps. A capture gap without a long interval or callback gap is observer
 sampling behavior only when the captured pixels did not change. A long third
-span requires a main-actor presentation probe before assigning it to the display.
-A long second span is a rendering or Metal scheduling issue.
+span identifies a delayed return to the main actor. A long fourth span identifies
+presentation queueing or display delay. A long second span is a rendering or
+Metal scheduling issue.
 
 ## Foreground playback measurement
 
@@ -76,9 +78,9 @@ which Metal reported no presentation. Exclude them from display intervals.
 The capture and panel clocks sample different stages, so their frames need
 not line up one for one.
 
-Three ten-second foreground plays per setting on the same 120 Hz display
-produced the following trace. The page and audio graph ran throughout each
-measurement, with the audio output muted.
+The following pre-request-trace evidence came from three ten-second foreground
+plays per setting on the same 120 Hz display. The page and audio graph ran
+throughout each measurement, with the audio output muted.
 
 | Measurement | Fixed 60 Hz | Screen cadence |
 | --- | ---: | ---: |
