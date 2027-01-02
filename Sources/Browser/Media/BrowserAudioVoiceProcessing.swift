@@ -214,10 +214,13 @@ enum BrowserAudioVoiceProcessingError: Error, Equatable {
 /// with processed frames for the same track.
 final class BrowserVoiceInput: @unchecked Sendable {
     private final class BufferStorage {
+        let maximumFrameCount: UInt32
         let bufferList: UnsafeMutablePointer<AudioBufferList>
         let samples: UnsafeMutablePointer<Int16>
 
-        init(byteCount: Int, channelCount: UInt32) {
+        init(unit: AudioUnit, channelCount: UInt32) throws {
+            maximumFrameCount = try BrowserVoiceInput.maximumFrameCount(for: unit)
+            let byteCount = try BrowserVoiceInput.byteCount(frames: maximumFrameCount, channels: channelCount)
             samples = UnsafeMutablePointer<Int16>.allocate(
                 capacity: byteCount / MemoryLayout<Int16>.size
             )
@@ -242,11 +245,10 @@ final class BrowserVoiceInput: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let maximumFrameCount: UInt32
     private let sampleRate: Int
     private let channelCount: Int
     private let delivery: @Sendable (RTCTrackRawFrame) -> Void
-    private let storage: BufferStorage
+    private var storage: BufferStorage?
     private let audioUnit: AudioUnit
     private var settings: ScriptAudioSettings
     private var isStarted = false
@@ -271,15 +273,10 @@ final class BrowserVoiceInput: @unchecked Sendable {
             if ownsUnit { AudioComponentInstanceDispose(unit) }
         }
         try controls.configureInput(unit, deviceID: deviceID, settings: settings)
-        let maximumFrameCount = try Self.maximumFrameCount(for: unit)
-        let byteCount = try Self.byteCount(frames: maximumFrameCount, channels: channelCount)
-        let storage = BufferStorage(byteCount: byteCount, channelCount: channelCount)
 
-        self.maximumFrameCount = maximumFrameCount
         self.sampleRate = sampleRate
         self.channelCount = Int(channelCount)
         self.delivery = deliver
-        self.storage = storage
         self.settings = settings
         audioUnit = unit
         ownsUnit = false
@@ -300,6 +297,9 @@ final class BrowserVoiceInput: @unchecked Sendable {
         }
         do {
             try Self.check(AudioUnitInitialize(unit))
+            // Initialization can increase MaximumFramesPerSlice. Size the buffer
+            // for the negotiated slice before the first input callback.
+            storage = try BufferStorage(unit: unit, channelCount: UInt32(channelCount))
             try Self.check(AudioOutputUnitStart(unit))
         } catch {
             AudioUnitUninitialize(unit)
@@ -391,7 +391,9 @@ final class BrowserVoiceInput: @unchecked Sendable {
     ) -> OSStatus {
         // This capacity comes from the selected hardware device. A route
         // change is an error instead of silently truncating a capture buffer.
-        guard frameCount <= maximumFrameCount else { return kAudioUnitErr_TooManyFramesToProcess }
+        guard let storage, frameCount <= storage.maximumFrameCount else {
+            return kAudioUnitErr_TooManyFramesToProcess
+        }
         let sampleCount = Int(frameCount) * channelCount
         storage.bufferList.pointee.mBuffers.mDataByteSize = UInt32(
             sampleCount * MemoryLayout<Int16>.size
