@@ -1008,26 +1008,35 @@ final class ClientGeometry {
                 current === old || (current.tag == "#text" && old.tag == "#text")
             })
         {
+            let start = trace.map { _ in ContinuousClock.now }
             let mutation = styleMutation
             styleMutation = nil
             let targets = inlineStyleTargets
             inlineStyleTargets = nil
+            var reflowedStyles = false
             if mutation != nil || targets != nil {
-                let styleUpdate =
-                    mutation?.updateGeometry(in: measurement)
-                    ?? measurement.updateForGeometry(inlineStyleTargets: targets)
-                switch styleUpdate {
-                case .unchanged, .paintOnly, .repositionedOutOfFlow, .reflow:
-                    guard !measurement.requiresPaintRebuild else { return false }
-                case .rebuild:
-                    return false
-                }
+                // Apply independent inline writes and the changed text parent
+                // in one retained reflow. GeometryDamage rejects a replaced
+                // canvas or grid item in its narrower in-place paths, but a
+                // rebuilt subtree followed by ordinary flow is still safe.
+                guard mutation?.selectorMutations.isEmpty != false else { return false }
+                let styleTargets = mutation?.inlineStyleTargets ?? targets ?? []
+                guard !styleTargets.isEmpty,
+                    case .reflow = measurement.reflowStyleSubtrees(
+                        inlineStyleTargets: styleTargets.union([ObjectIdentifier(change.parent)]),
+                        selectorTargets: [],
+                        hasClassMutation: false,
+                        classNames: [],
+                        attributeNames: [],
+                        usesQuirksMode: mutation?.usesQuirksMode == true
+                    )
+                else { return false }
+                reflowedStyles = true
             }
-            if let trace, let reader {
-                let start = ContinuousClock.now
-                if !measurement.reflowTextSubtree(in: change.parent) {
-                    measurement.reflowText(in: change.parent)
-                }
+            if !reflowedStyles, !measurement.reflowTextSubtree(in: change.parent) {
+                measurement.reflowText(in: change.parent)
+            }
+            if let trace, let reader, let start {
                 let duration = start.duration(to: .now)
                 let triggers = pendingTriggers
                 pendingTriggers.removeAll(keepingCapacity: true)
@@ -1039,8 +1048,6 @@ final class ClientGeometry {
                         kind: .text
                     )
                 )
-            } else if !measurement.reflowTextSubtree(in: change.parent) {
-                measurement.reflowText(in: change.parent)
             }
             refreshScrollTimelines(in: measurement)
             return true

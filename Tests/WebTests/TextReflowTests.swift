@@ -62,7 +62,6 @@ struct TextReflowTests {
         let trace = ForcedLayoutTrace()
         let page = Page(
             html: """
-                <!doctype html>
                 <style>
                   body { margin: 0; font: 16px sans-serif; }
                   #outer { display: flex; width: 220px; }
