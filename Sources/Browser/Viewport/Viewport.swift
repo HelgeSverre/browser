@@ -1804,10 +1804,11 @@ final class Viewport: NSView, NSMenuItemValidation {
                         continue
                     }
                     let drawable = usesMetal ? drawable(for: request) : nil
+                    let target = drawable.map(WindowTarget.init)
                     let frame = try await content.compositor.draw(
                         preparedFrame,
                         list: list,
-                        target: drawable.map(WindowTarget.init),
+                        target: target,
                         scrolling: update
                     )
                     guard !Task.isCancelled else { return }
@@ -1824,7 +1825,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                         active = nil
                         continue
                     }
-                    present(frame, on: drawable)
+                    present(frame, on: drawable, target: target)
                     if pending == nil { prepareScroll(after: frame) }
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -1889,18 +1890,19 @@ final class Viewport: NSView, NSMenuItemValidation {
                 request.search == active.search, request.revealTarget == nil, !request.revealSearch,
                 let drawable = drawable(for: request)
             {
+                let target = WindowTarget(drawable)
                 guard
                     let preview = try? await content.compositor.scroll(
                         frame,
                         to: request.scroll,
-                        target: WindowTarget(drawable),
+                        target: target,
                         during: update
                     ), !Task.isCancelled, !frame.awaitingFirstScroll || revision == request.revision,
                     bounds.size == request.size, frameData?.documentID == frame.documentID,
                     zoom == request.zoom, Double(window?.backingScaleFactor ?? 1) == request.scale
                 else { return }
                 displayed = request.scroll
-                present(preview, on: drawable)
+                present(preview, on: drawable, target: target)
             }
         }
     }
@@ -1940,17 +1942,18 @@ final class Viewport: NSView, NSMenuItemValidation {
         let id = UUID()
         loadingPreviewID = id
         let drawable = drawable(for: request)
+        let target = drawable.map(WindowTarget.init)
         guard
             let result = try? await content.compositor.render(
                 list,
                 scale: scale,
-                target: drawable.map(WindowTarget.init)
+                target: target
             ), !Task.isCancelled, id == loadingPreviewID, request == frameRequest
         else { return }
         hasLoadingPreview = true
         animation = result.animation.map { ($0, request) }
         updateAnimationLink()
-        presentSurface(result.image, for: request, on: drawable)
+        presentSurface(result.image, for: request, on: drawable, target: target)
     }
 
     func stopLoadingPreview() {
@@ -2007,13 +2010,14 @@ final class Viewport: NSView, NSMenuItemValidation {
             do {
                 if let list = next.list {
                     let drawable = drawable(for: request)
+                    let target = drawable.map(WindowTarget.init)
                     let image = try await content.compositor.renderSampled(
                         list,
                         scale: request.rasterScale,
-                        target: drawable.map(WindowTarget.init)
+                        target: target
                     )
                     guard !Task.isCancelled else { return }
-                    presentSurface(image, for: request, on: drawable)
+                    presentSurface(image, for: request, on: drawable, target: target)
                 }
                 animating = nil
                 animation = next.animation.map { ($0, request) }
@@ -2033,6 +2037,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         _ image: CGImage?,
         for request: FrameRequest,
         on drawable: (any CAMetalDrawable)?,
+        target: WindowTarget?,
         focus: Frame? = nil
     ) {
         CATransaction.begin()
@@ -2044,11 +2049,12 @@ final class Viewport: NSView, NSMenuItemValidation {
         gpu?.contentsScale = request.scale
         gpu?.frame = surface.bounds
         if let focus { updateFocusOverlay(in: focus) }
+        target?.presentationRequested()
         drawable?.present()
         CATransaction.commit()
     }
 
-    private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
+    private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?, target: WindowTarget?) {
         let previous = frameData?.request
         let fullscreenChanged = frameData?.isFullscreen != frame.isFullscreen
         let wasMarked = hasMarkedText()
@@ -2075,7 +2081,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             scrollGeneration &+= 1
             cancelViewportSnap()
         }
-        presentSurface(frame.image, for: frame.request, on: drawable, focus: frame)
+        presentSurface(frame.image, for: frame.request, on: drawable, target: target, focus: frame)
         scroller.knobStyle = frame.usesDarkColorScheme ? .light : .dark
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         if isScrolled { scroller.reveal() }

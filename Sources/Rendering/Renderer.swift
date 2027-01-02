@@ -777,42 +777,55 @@ public struct WindowTarget: @unchecked Sendable {
     fileprivate func scheduled() {
         presentation?.scheduled()
     }
+
+    /// This call stays with the window-side drawable so the timestamp is taken
+    /// on the main actor immediately before Core Animation receives it.
+    @MainActor package func presentationRequested() {
+        presentation?.presentationRequested()
+    }
 }
 
-/// Opt-in records retain the three boundaries needed to tell rendering back
-/// pressure from delivery or display-presentation delay. They stay off in
+/// Opt-in records retain the four boundaries needed to tell rendering back
+/// pressure from delivery, the main-actor request, or display-presentation
+/// delay. They stay off in
 /// ordinary browsing so a window target remains a texture-only handoff.
 private final class PresentationTrace: Sendable {
     private struct State: Sendable {
         var renderingStarted: CFTimeInterval?
         var scheduled: CFTimeInterval?
+        var presentationRequested: CFTimeInterval?
+        var outcome: Outcome?
+    }
+
+    private enum Outcome: Sendable {
+        case presented(CFTimeInterval)
+        case notPresented
+        case abandoned
     }
 
     static let enabled = ProcessInfo.processInfo.environment["BROWSER_PRESENTATION_TRACE"] == "1"
     private static let writer = DispatchQueue(label: "browser.presentation-trace")
+    private static let nextTraceID = Mutex(UInt64.zero)
 
+    private let traceID: UInt64
     private let drawableID: UInt64
     private let acquired: CFTimeInterval
     private let state = Mutex(State())
 
     init(drawable: any CAMetalDrawable) {
+        traceID = Self.nextTraceID.withLock {
+            $0 &+= 1
+            return $0
+        }
         drawableID = UInt64(drawable.drawableID)
         acquired = CACurrentMediaTime()
         drawable.addPresentedHandler { [self] drawable in
-            let state = state.withLock { $0 }
-            let row = String(
-                format:
-                    "presentation drawable=%llu acquired=%.6f render=%.6f scheduled=%.6f presented=%.6f\n",
-                drawableID,
-                acquired,
-                state.renderingStarted ?? .nan,
-                state.scheduled ?? .nan,
-                drawable.presentedTime
-            )
-            Self.writer.async {
-                FileHandle.standardError.write(Data(row.utf8))
-            }
+            finish(with: drawable.presentedTime > 0 ? .presented(drawable.presentedTime) : .notPresented)
         }
+    }
+
+    deinit {
+        finish(with: .abandoned)
     }
 
     func renderingStarted() {
@@ -821,6 +834,40 @@ private final class PresentationTrace: Sendable {
 
     func scheduled() {
         state.withLock { $0.scheduled = CACurrentMediaTime() }
+    }
+
+    func presentationRequested() {
+        state.withLock { $0.presentationRequested = CACurrentMediaTime() }
+    }
+
+    private func finish(with outcome: Outcome) {
+        let state = state.withLock { state -> State? in
+            guard state.outcome == nil else { return nil }
+            state.outcome = outcome
+            return state
+        }
+        guard let state else { return }
+        let (name, presented): (String, CFTimeInterval) =
+            switch outcome {
+            case .presented(let time): ("presented", time)
+            case .notPresented: ("not-presented", .zero)
+            case .abandoned: ("abandoned", .nan)
+            }
+        let row = String(
+            format:
+                "presentation trace=%llu drawable=%llu acquired=%.6f render=%.6f scheduled=%.6f requested=%.6f presented=%.6f outcome=%@\n",
+            traceID,
+            drawableID,
+            acquired,
+            state.renderingStarted ?? .nan,
+            state.scheduled ?? .nan,
+            state.presentationRequested ?? .nan,
+            presented,
+            name
+        )
+        Self.writer.async {
+            FileHandle.standardError.write(Data(row.utf8))
+        }
     }
 }
 
