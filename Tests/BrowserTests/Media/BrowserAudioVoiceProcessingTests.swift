@@ -1,3 +1,4 @@
+import AVFoundation
 import AudioToolbox
 import Testing
 
@@ -5,6 +6,12 @@ import Testing
 
 @Suite("Native microphone voice processing")
 struct BrowserAudioVoiceProcessingTests {
+    @Test func microphoneChoicesStartWithTheSystemDefaultWhenAvailable() {
+        let inputs = BrowserMediaCapture.connectedDevices(for: .audio)
+        guard let mic = AVCaptureDevice.default(for: .audio), inputs.contains(mic) else { return }
+        #expect(inputs.first == mic)
+    }
+
     @Test func microphoneAndPlaybackShareAClockAndKeepSeparateRoutes() throws {
         // Inspect the routes without initializing the unit or opening either device.
         let unit = try BrowserVoiceInput.makeVoiceProcessingUnit()

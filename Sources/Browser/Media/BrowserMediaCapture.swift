@@ -255,9 +255,14 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     /// The inputs of `kind`, with the one the user picked in a prompt first, so a request that
     /// names no device gets it.
     private func devices(for kind: ScriptMediaCaptureKind) -> [AVCaptureDevice] {
-        let devices = Self.connectedDevices(for: kind)
-        guard let preferred = permissions.preferredDevice(for: Self.capability(for: kind)),
-            let index = devices.firstIndex(where: { $0.uniqueID == preferred })
+        Self.prioritize(
+            permissions.preferredDevice(for: Self.capability(for: kind)),
+            in: Self.connectedDevices(for: kind)
+        )
+    }
+
+    private static func prioritize(_ id: String?, in devices: [AVCaptureDevice]) -> [AVCaptureDevice] {
+        guard let id, let index = devices.firstIndex(where: { $0.uniqueID == id }), index != 0
         else { return devices }
         return [devices[index]] + devices[..<index] + devices[(index + 1)...]
     }
@@ -265,13 +270,15 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     static func connectedDevices(for kind: ScriptMediaCaptureKind) -> [AVCaptureDevice] {
         switch kind {
         case .audio:
-            AVCaptureDevice.DiscoverySession(
+            // Discovery order can put a virtual input ahead of the system microphone.
+            let inputs = AVCaptureDevice.DiscoverySession(
                 deviceTypes: [.microphone],
                 mediaType: .audio,
                 position: .unspecified
             ).devices
+            return prioritize(AVCaptureDevice.default(for: .audio)?.uniqueID, in: inputs)
         case .video:
-            AVCaptureDevice.DiscoverySession(
+            return AVCaptureDevice.DiscoverySession(
                 deviceTypes: [.builtInWideAngleCamera, .external],
                 mediaType: .video,
                 position: .unspecified
