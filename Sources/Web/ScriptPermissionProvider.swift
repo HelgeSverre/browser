@@ -81,11 +81,13 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
             detachObserver()
             guard changeHandler != nil else { return }
             if let provider { attachObserver(to: provider) }
-            if oldValue != nil { changeInbox.post((), at: now()) }
+            // Skip initial setup, but refresh live statuses even when a host attaches after a gap.
+            if hasQueriedState { changeInbox.post((), at: now()) }
         }
     }
     private let replies = ScriptMediaRequests<ScriptPermissionState>()
     private let changeInbox = DocumentInbox<Void>()
+    private var hasQueriedState = false
     private var changeHandler: (() -> Void)?
     private var closeHandler: (() -> Void)?
     private weak var observedProvider: (any ScriptPermissionProvider)?
@@ -183,7 +185,8 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
 
     /// The current answer: denied when the document may not ask, and nil when the engine default applies.
     func state(for name: String, sysex: Bool = false) -> ScriptPermissionState? {
-        state(for: key(for: name, sysex: sysex))
+        hasQueriedState = true
+        return state(for: key(for: name, sysex: sysex))
     }
 
     private func key(for name: String, sysex: Bool) -> ScriptPermissionKey {

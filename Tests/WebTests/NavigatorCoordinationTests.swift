@@ -1162,8 +1162,11 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         let upgraded = reset + "|0:granted|1:granted"
         #expect(try await changes() == upgraded)
         page.updateProviders(mediaCapture: nil, permissions: nil)
-        #expect(try await changes() == upgraded + "|0:prompt|1:prompt")
+        let detached = upgraded + "|0:prompt|1:prompt"
+        #expect(try await changes() == detached)
         #expect(!host.hasObservers)
+        page.updateProviders(mediaCapture: nil, permissions: host)
+        #expect(try await changes() == detached + "|0:granted|1:granted")
     }
 
     @Test func midiRequestsShareOnlyMatchingPromptsAndDiscardLateAnswers() throws {
