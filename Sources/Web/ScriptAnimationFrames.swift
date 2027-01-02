@@ -89,7 +89,11 @@ final class ScriptAnimationFrames {
         let instant = sample ?? clock.now()
         guard let deadline = nextDeadline, deadline <= instant else { return }
         revealRequested = false
-        earliestNextFrame = instant + Self.interval
+        // A late wake spends part of the next frame's budget. Keep the
+        // scheduled cadence unless a whole opportunity has already passed,
+        // in which case start a fresh interval without replaying missed frames.
+        let next = deadline + Self.interval
+        earliestNextFrame = next > instant ? next : instant + Self.interval
         let timestamp = timestamp(at: instant)
         // Snapshot this opportunity in reverse so each callback can be removed
         // before invocation. Cancellation still sees the rest of the batch.
