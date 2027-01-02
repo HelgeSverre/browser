@@ -6,7 +6,7 @@ import Testing
 @testable import Web
 
 /// Explicit opt-in only. A distinct client creates our endpoints and no other port is opened.
-struct CoreMIDITests {
+@MainActor struct CoreMIDITests {
     private final class Monitor: Sendable {
         let words = Mutex<[UInt32]>([])
         func receive(_ list: UnsafePointer<MIDIEventList>) {

@@ -1,13 +1,14 @@
 // Run from the repository root under agent/with-benchmark-lock. Only address child PIDs.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync, mkdtempSync, copyFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const tag = randomUUID();
@@ -63,13 +64,16 @@ async function stop(child) {
   child.kill();
   await exited;
 }
-function prompt(sysex) {
-  qa('wait','permission-prompt.allow');
+async function prompt(sysex) {
+  // Keep serving the page while the child waits for the prompt.
+  await promisify(execFile)('agent/output/qa/shellqa',['wait','permission-prompt.allow','--seconds','10'],{
+    env:{...process.env,QA_PID:String(browser.pid)},timeout:12000
+  });
   const tree=qa('tree','permission-prompt');
   assert.equal(tree.includes('can reprogram'),sysex,tree);
 }
 async function allow(sysex) {
-  prompt(sysex);
+  await prompt(sysex);
   qa('press','permission-prompt.remember');
   qa('press','permission-prompt.allow');
   await sleep(350);
@@ -98,10 +102,10 @@ try {
   });
   await until(()=>events.some(x=>x.event==='ready'),'virtual endpoints');
   launch('refuse');
-  prompt(false);
+  await prompt(false);
   qa('key','escape');
   assert.equal(await step('dismissed'),'prompt');
-  prompt(false);
+  await prompt(false);
   qa('press','permission-prompt.remember');
   qa('press','permission-prompt.deny');
   assert.equal(await step('denied'),'denied');
@@ -145,7 +149,7 @@ try {
   if(qa('tree').includes('#permission-prompt.done')) qa('press','permission-prompt.done');
   await allow(false);
   await step('pending');
-  prompt(true);
+  await prompt(true);
   steps.get('pending').res.end('navigate');
   assert.equal(await step('left'),'prompt');
   qa('wait','permission-prompt','--gone');
@@ -155,6 +159,9 @@ try {
     '20c00500','20c00600','20c00700']);
   await command('quit','closed');
   console.log('PASS');
+} catch (error) {
+  if (browser?.pid && browser.exitCode === null) console.error(qa('tree'));
+  throw error;
 } finally {
   await stop(browser);
   if(probe?.pid && !probe.stdin.destroyed) probe.stdin.end('quit\n');

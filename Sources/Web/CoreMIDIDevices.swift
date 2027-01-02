@@ -9,7 +9,7 @@ package struct CoreMIDIDevices: MIDIDeviceProvider {
 
     package func connect(_ receive: @escaping MIDIDeviceEvent.Receiver) -> any MIDIDeviceSession {
         let session = CoreMIDISession(receive)
-        CoreMIDIHub.queue.async { CoreMIDIHub.shared.start(session) }
+        DispatchQueue.main.async { CoreMIDIHub.connect(session) }
         return session
     }
 }
@@ -19,7 +19,7 @@ package struct CoreMIDIDevices: MIDIDeviceProvider {
 private final class CoreMIDIHub: @unchecked Sendable {
     static let queue = DispatchQueue(label: "Browser.MIDI")
     static let shared = CoreMIDIHub()
-    private(set) var client: MIDIClientRef = 0
+    @MainActor private static var client: MIDIClientRef = 0
     private let sessions = WeakObjectSet<CoreMIDISession>()
     private var identities: [String: String] = [:]
 
@@ -28,7 +28,10 @@ private final class CoreMIDIHub: @unchecked Sendable {
         let ref: MIDIEndpointRef
     }
 
-    func start(_ session: CoreMIDISession) {
+    // CoreMIDI delivers setup notifications through the first client's run loop.
+    // Register on the app's running loop and confine discovery and I/O to the hub queue.
+    @MainActor static func connect(_ session: CoreMIDISession) {
+        guard !session.stopped else { return }
         if client == 0 {
             let status = MIDIClientCreateWithBlock("Browser" as CFString, &client) { _ in
                 Self.queue.async { Self.shared.refresh() }
@@ -38,8 +41,12 @@ private final class CoreMIDIHub: @unchecked Sendable {
                 return
             }
         }
-        sessions.add(session)
-        session.update(snapshot())
+        let handle = client
+        queue.async {
+            guard !session.stopped else { return }
+            shared.sessions.add(session)
+            session.start(handle, ports: shared.snapshot())
+        }
     }
 
     private func refresh() {
@@ -117,6 +124,7 @@ private final class CoreMIDISession: MIDIDeviceSession, @unchecked Sendable {
     private let receive: MIDIDeviceEvent.Receiver
     private let disconnected = Atomic(false)
     private let tickets = Mutex<[String: Ticket]>([:])
+    private var client: MIDIClientRef = 0
     private var ports: [CoreMIDIHub.Port]?
     private var handles: [String: Handle] = [:]
     private var scheduled: [Output] = []
@@ -128,6 +136,11 @@ private final class CoreMIDISession: MIDIDeviceSession, @unchecked Sendable {
 
     func emit(_ event: MIDIDeviceEvent) {
         if !stopped { receive(event, .now) }
+    }
+
+    func start(_ client: MIDIClientRef, ports: [CoreMIDIHub.Port]) {
+        self.client = client
+        update(ports)
     }
 
     func update(_ snapshot: [CoreMIDIHub.Port]) {
@@ -155,7 +168,6 @@ private final class CoreMIDISession: MIDIDeviceSession, @unchecked Sendable {
             }
             if handles[id] != nil { return emit(.opened(id)) }
             var port: MIDIPortRef = 0
-            let client = CoreMIDIHub.shared.client
             let token = UUID()
             var result: OSStatus
             if device.endpoint.direction == .input {
