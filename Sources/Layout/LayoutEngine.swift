@@ -1076,7 +1076,12 @@ public final class LayoutEngine {
             else { return .rebuild }
         }
 
-        engine.clearMatches()
+        // The selector checks above prove that the mutations cannot change a
+        // match on another element. Preserve those cached matches across the
+        // reflow, because a mixed control and text update otherwise repeats
+        // selector matching for every unchanged sibling in the document.
+        engine.evictMatches(for: targets)
+        engine.scrollGeometry = nil
         userActionMatcher = nil
         for target in outerTargets {
             guard let entry = found[target],
