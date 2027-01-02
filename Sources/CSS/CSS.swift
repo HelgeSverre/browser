@@ -352,18 +352,39 @@ public struct StyleSheet: Sendable {
     /// for all other boxes. Callers still check attribute selectors and
     /// recascade the affected subtree for inherited and generated styles.
     package func classMutationCanRetainOtherMatches(_ names: Set<String>) -> Bool {
+        selectorMutationCanRetainOtherMatches(
+            names,
+            affects: { $0.classMutationCanAffectOtherElements(names) },
+            inShadow: { $0.classMutationCanRetainOtherMatches(names) }
+        )
+    }
+
+    /// Determines whether an isolated attribute mutation can retain cached
+    /// matches for all other boxes. The changed element itself is still
+    /// recascaded by the layout caller.
+    package func attributeMutationCanRetainOtherMatches(_ names: Set<String>) -> Bool {
+        selectorMutationCanRetainOtherMatches(
+            names,
+            affects: { $0.attributeMutationCanAffectOtherElements(names) },
+            inShadow: { $0.attributeMutationCanRetainOtherMatches(names) }
+        )
+    }
+
+    private func selectorMutationCanRetainOtherMatches(
+        _ names: Set<String>,
+        affects: (Selector) -> Bool,
+        inShadow: (StyleSheet) -> Bool
+    ) -> Bool {
         guard !names.isEmpty, !hasTreeCountingFunctions, !hasContainerQueries,
             slottedRules.isEmpty, slottedPseudoElementRules.isEmpty,
             slottedPseudoElementContentRules.isEmpty, partRulesByName.isEmpty,
             partPseudoElementRules.isEmpty, partPseudoElementContentRules.isEmpty,
             userStyles == nil,
-            shadowSheets.values.allSatisfy({ $0.classMutationCanRetainOtherMatches(names) })
+            shadowSheets.values.allSatisfy(inShadow)
         else { return false }
 
         func affected(_ buckets: RuleBuckets) -> Bool {
-            buckets.containsRule {
-                !$0.scopes.isEmpty || $0.selector.classMutationCanAffectOtherElements(names)
-            }
+            buckets.containsRule { !$0.scopes.isEmpty || affects($0.selector) }
         }
         return !affected(rules)
             && !pseudoElementRules.values.contains(where: affected)

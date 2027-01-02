@@ -1007,6 +1007,111 @@ public final class LayoutEngine {
         return nil
     }
 
+    /// Rebuild independently styled subtrees, then run ordinary flow and
+    /// positioning over the retained document. This rejects changes that can
+    /// alter the box tree or make selectors on another element match.
+    package func reflowStyleSubtrees(
+        inlineStyleTargets: Set<ObjectIdentifier>,
+        selectorTargets: Set<ObjectIdentifier>,
+        hasClassMutation: Bool,
+        classNames: Set<String>,
+        attributeNames: Set<String>,
+        usesQuirksMode: Bool
+    ) -> GeometryStyleUpdate {
+        let targets = inlineStyleTargets.union(selectorTargets)
+        guard !targets.isEmpty, !usesQuirksMode, !needsRebuildForPaint,
+            !engine.hasQueryContainers, !engine.hasAutoContentVisibility,
+            engine.timeline?.needsBoxSync != true,
+            !hasClassMutation || !classNames.isEmpty,
+            !hasClassMutation || engine.sheet.classMutationCanRetainOtherMatches(classNames),
+            !hasClassMutation || !usesStyleAttribute("class"),
+            attributeNames.isEmpty
+                || engine.sheet.attributeMutationCanRetainOtherMatches(attributeNames),
+            inlineStyleTargets.isEmpty || !usesStyleAttribute("style")
+        else { return .rebuild }
+
+        var found = [ObjectIdentifier: (box: Box, parent: Box)]()
+        func visit(_ parent: Box) {
+            for child in parent.styleChildren {
+                let id = ObjectIdentifier(child.node)
+                if targets.contains(id) { found[id] = (child, parent) }
+                visit(child)
+            }
+        }
+        visit(root)
+        guard found.count == targets.count else { return .rebuild }
+
+        let outerTargets = Set(
+            found.compactMap { id, entry in
+                entry.box.node.flatTreeElementAncestors.contains {
+                    targets.contains(ObjectIdentifier($0))
+                } ? nil : id
+            }
+        )
+        guard !outerTargets.isEmpty else { return .rebuild }
+        if let animated = engine.timeline?.animatedTargets, !animated.isEmpty {
+            let animatedIDs = Set(animated.map(\.element))
+            guard
+                outerTargets.allSatisfy({ target in
+                    guard let entry = found[target] else { return false }
+                    return !animatedIDs.contains(target)
+                        && !entry.box.node.flatTreeDescendants.contains {
+                            animatedIDs.contains(ObjectIdentifier($0))
+                        }
+                })
+            else { return .rebuild }
+        }
+
+        engine.clearMatches()
+        userActionMatcher = nil
+        for target in outerTargets {
+            guard let entry = found[target],
+                entry.box.node.namespace == .html,
+                !entry.box.isAnonymousBox, !entry.box.isGenerated, !entry.box.isTopLayer,
+                entry.box.node.shadowRoot == nil,
+                entry.box.node.tag != "body", entry.box.node.tag != "html"
+            else { return .rebuild }
+            let updated = engine.cascadedStyle(for: entry.box.node, parent: entry.parent)
+            let changed = updated.changedNames(from: entry.box.cascadedStyle)
+            guard Self.canReflowRetainedStyleSubtree(changed)
+            else { return .rebuild }
+            if changed.contains(where: { $0.hasPrefix("--") }) {
+                let candidate = engine.build(entry.box.node, parent: entry.parent)
+                guard Self.sameRetainedSubtreeStructure(entry.box, candidate) else { return .rebuild }
+            }
+        }
+
+        isolatedDisplayChange = nil
+        root = engine.reflow(root, rebuilding: outerTargets)
+        reflowAfterStyleChange()
+        return .reflow
+    }
+
+    private static func canReflowRetainedStyleSubtree(_ changed: Set<String>) -> Bool {
+        let structural: Set<String> = [
+            "display", "position", "float", "content", "contain", "container",
+            "container-name", "container-type", "content-visibility",
+        ]
+        return changed.isDisjoint(with: structural)
+    }
+
+    private static func sameRetainedSubtreeStructure(_ previous: Box, _ candidate: Box) -> Bool {
+        guard previous.node === candidate.node,
+            previous.displayKind == candidate.displayKind,
+            previous.isAnonymousBox == candidate.isAnonymousBox,
+            previous.isGenerated == candidate.isGenerated,
+            previous.pseudoElement == candidate.pseudoElement,
+            previous.outOfFlow == candidate.outOfFlow,
+            previous.isReplaced == candidate.isReplaced,
+            previous.hiddenChildren.map(ObjectIdentifier.init)
+                == candidate.hiddenChildren.map(ObjectIdentifier.init),
+            previous.styleChildren.count == candidate.styleChildren.count
+        else { return false }
+        return zip(previous.styleChildren, candidate.styleChildren).allSatisfy {
+            sameRetainedSubtreeStructure($0, $1)
+        }
+    }
+
     /// Rebuild a single block after a batch of class writes to that block and
     /// its descendants. Reflow still visits the whole document so following
     /// siblings, overflow and sticky constraints use the new geometry.

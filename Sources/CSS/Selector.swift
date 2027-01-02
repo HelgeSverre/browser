@@ -674,6 +674,21 @@ struct Selector: Sendable {
         components.contains { $0.mentionsAnyClass(in: names) }
     }
 
+    /// An attribute change can alter another element's matched rules through
+    /// the same relationships as a class change. A direct attribute compound
+    /// only changes the element that owns that attribute.
+    func attributeMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        guard !names.isEmpty else { return false }
+        if components.dropLast().contains(where: { $0.mentionsAnyAttribute(in: names) }) {
+            return true
+        }
+        return components.last?.attributeMutationCanAffectOtherElements(names) ?? false
+    }
+
+    func mentionsAnyAttribute(in names: Set<String>) -> Bool {
+        !attributeNames.isDisjoint(with: names)
+    }
+
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
         guard matchesElementDirectly else { return false }
         return matchesOriginating(node, scope: scope)
@@ -1011,6 +1026,14 @@ private struct Compound: Sendable {
         conditions.contains { $0.classMutationCanAffectOtherElements(names) }
     }
 
+    func mentionsAnyAttribute(in names: Set<String>) -> Bool {
+        conditions.contains { $0.mentionsAnyAttribute(in: names) }
+    }
+
+    func attributeMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        conditions.contains { $0.attributeMutationCanAffectOtherElements(names) }
+    }
+
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard node.isElement else { return false }
         if node === context.shadowHost && !canMatchHost { return false }
@@ -1136,6 +1159,36 @@ private enum Condition: Sendable {
         case .alternatives(let selectors, _):
             return selectors.contains { $0.classMutationCanAffectOtherElements(names) }
         case .host(let compound): return compound?.classMutationCanAffectOtherElements(names) ?? false
+        case .action, .attribute, .nth, .heading, .dir, .lang, .pseudo, .state, .never:
+            return false
+        }
+    }
+
+    func mentionsAnyAttribute(in names: Set<String>) -> Bool {
+        switch self {
+        case .host(let compound): return compound?.mentionsAnyAttribute(in: names) ?? false
+        case .hostContext(let compound): return compound.mentionsAnyAttribute(in: names)
+        case .attribute(let name, _, _, _): return names.contains(name.asciiLowercased)
+        case .alternatives(let selectors, _), .has(let selectors):
+            return selectors.contains { $0.mentionsAnyAttribute(in: names) }
+        case .nthOf(_, _, let filter):
+            return filter.selectors.contains { $0.mentionsAnyAttribute(in: names) }
+        case .dir: return names.contains("dir")
+        case .lang: return names.contains("lang") || names.contains("xml:lang")
+        case .action, .nth, .heading, .pseudo, .state, .never: return false
+        }
+    }
+
+    func attributeMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        switch self {
+        case .hostContext(let compound): return compound.mentionsAnyAttribute(in: names)
+        case .has(let selectors): return selectors.contains { $0.mentionsAnyAttribute(in: names) }
+        case .nthOf(_, _, let filter):
+            return filter.selectors.contains { $0.mentionsAnyAttribute(in: names) }
+        case .alternatives(let selectors, _):
+            return selectors.contains { $0.attributeMutationCanAffectOtherElements(names) }
+        case .host(let compound):
+            return compound?.attributeMutationCanAffectOtherElements(names) ?? false
         case .action, .attribute, .nth, .heading, .dir, .lang, .pseudo, .state, .never:
             return false
         }

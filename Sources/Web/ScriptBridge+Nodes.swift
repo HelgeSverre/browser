@@ -568,9 +568,9 @@ extension ScriptBridge {
                         invalidateLayout(
                             rendering: node,
                             reason: "style-attribute",
-                            classMutation: (
-                                node,
-                                Set(classTokens(previous?.text ?? "")).symmetricDifference(
+                            selectorMutation: .classes(
+                                target: node,
+                                names: Set(classTokens(previous?.text ?? "")).symmetricDifference(
                                     Set(classTokens(text.text))
                                 )
                             )
