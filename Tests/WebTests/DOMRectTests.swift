@@ -1017,7 +1017,9 @@ struct DOMRectTests {
         }
     }
 
-    @Test func independentButtonStylesReuseTheRetainedLayout() async throws {
+    @Test(arguments: [false, true]) func independentButtonStylesReuseTheRetainedLayout(draw: Bool)
+        async throws
+    {
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -1027,10 +1029,11 @@ struct DOMRectTests {
                 button.active { color:purple; font-weight:bold; transform:translateY(2px) }
                 button[aria-pressed=true] { background-color:rgb(170, 220, 255) }
                 #marker { position:absolute; top:50px; width:4px; height:5px; background:red }
+                \(draw ? "main { container-type:inline-size } @container (width > 180px) { button.active { top:0 } }" : "")
                 </style>
                 <main><button id=one aria-pressed=false><span>one</span></button>
                 <button id=two class=active aria-pressed=true style='left:80px'><span>two</span></button>
-                <i id=marker></i></main>
+                <i id=marker></i></main><canvas width=1 height=1></canvas>
                 """,
             url: URL(string: "https://example.org/")!
         )
@@ -1046,9 +1049,11 @@ struct DOMRectTests {
                 """
                 (() => {
                   const one = document.getElementById('one'), two = document.getElementById('two');
+                  if (\(draw)) document.querySelector('canvas').getContext('2d').fillRect(0,0,1,1);
                   one.classList.add('active'); two.classList.remove('active');
                   one.setAttribute('aria-pressed', 'true'); two.setAttribute('aria-pressed', 'false');
                   document.getElementById('marker').style.left = '39px';
+                  if (\(draw)) document.querySelector('canvas').getContext('2d').fillRect(0,0,1,1);
                   return 'updated';
                 })();
                 """,
@@ -1059,6 +1064,10 @@ struct DOMRectTests {
         #expect(update.retainedStyleMutation != nil)
         #expect(update.applyLayout(to: &layout))
         try #require(layout === initial)
+        let retained = initial.paint(scroll: 0)
+        if draw {
+            #expect(retained.displayList.commands.contains { if case .image = $0 { true } else { false } })
+        }
         let context = try #require(try page.scriptRealm(using: session)).context
         #expect(
             try context.evaluate(
@@ -1073,11 +1082,56 @@ struct DOMRectTests {
                 """
             ).description == "2,0,39,rgb(128, 0, 128),rgb(170, 220, 255)"
         )
-        let retained = initial.paint(scroll: 0)
         let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
         #expect(retained.frames == fresh.frames)
         #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
         #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+    }
+
+    @Test func siblingResizeRechecksContainerQueriesDuringRetainedReflow() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                main { display:flex; width:240px }
+                aside { flex:none; width:60px }
+                aside.wide { width:150px }
+                section { flex:1; container-type:inline-size }
+                span { display:block; width:10px; height:10px }
+                @container (min-width:120px) { span { width:30px } }
+                i { position:absolute; width:4px; height:4px }
+                </style>
+                <main><aside></aside><section><span></span></section></main><i></i>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 300, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        var layout: LayoutEngine? = initial
+        let span = try #require(page.document.descendants.first { $0.tag == "span" })
+        let id = ObjectIdentifier(span)
+        #expect(initial.paint(scroll: 0).frames[id]?.width == 30)
+        for width in [10, 30] {
+            let update = try #require(
+                try await page.evaluateConsole(
+                    """
+                    document.querySelector('aside').classList.toggle('wide');
+                    document.querySelector('i').style.left = '\(width)px';
+                    """,
+                    in: page.console,
+                    session: session
+                )
+            )
+            #expect(update.applyLayout(to: &layout))
+            try #require(layout === initial)
+            let frame = initial.paint(scroll: 0)
+            #expect(frame.frames[id]?.width == CGFloat(width))
+            let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+            #expect(frame.frames == fresh.frames)
+            #expect(frame.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+        }
     }
 
     @Test func fixedTransformChangesRefreshClientRectsWithoutReflow() async throws {

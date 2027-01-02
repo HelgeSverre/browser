@@ -58,7 +58,9 @@ import Testing
         try await page.prepare(session: session)
         #expect(try await page.runDueTask(session: session)?.needsLayout == false)
         for painted in [true, false, false] {
-            try #require(try await page.runDueTask(session: session)?.needsLayout == true)
+            let update = try #require(try await page.runDueTask(session: session))
+            #expect(update.needsLayout == !painted)
+            if painted { #expect(update.needsPaint) }
             let list = page.layout(viewport: CGSize(width: 360, height: 100)).displayList
             #expect(list.commands.contains { if case .image = $0 { true } else { false } } == painted)
         }

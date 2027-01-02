@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import JavaScript
 import Networking
 import Testing
 
@@ -138,14 +139,30 @@ import Testing
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let size = CGSize(width: 100, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
         try await waitForResult(on: page, session: session) {
             $0.title != url.absoluteString || !$0.diagnostics.isEmpty
         }
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "2,2,0")
+        let context = try #require(page.scripts).context
+        let widths = try context.evaluate(
+            """
+            (() => {
+              const output = first.getContext('bitmaprenderer');
+              const width = () => first.getBoundingClientRect().width;
+              const before = width();
+              output.transferFromImageBitmap(null);
+              const reset = width();
+              output.transferFromImageBitmap(source.transferToImageBitmap());
+              return [before, reset, width()].join();
+            })()
+            """
+        )
+        #expect(widths.description == "6,2,6")
         let elements = page.document.descendants.filter { $0.tag == "canvas" }
-        let layout = page.layout(viewport: CGSize(width: 100, height: 100))
+        let layout = page.layout(viewport: size)
         #expect(
             elements.compactMap { layout.frames[ObjectIdentifier($0)]?.size }
                 == [CGSize(width: 6, height: 4), CGSize(width: 6, height: 4)]

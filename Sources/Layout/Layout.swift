@@ -945,7 +945,6 @@ final class Box {
             .oriented(ignoringEXIF: imageOrientationKind == .none)
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
             canvasSize = canvas.size
-            image = canvas.bitmap.map(DecodedImage.init)
         }
     }
 

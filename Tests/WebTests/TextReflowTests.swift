@@ -147,7 +147,8 @@ struct TextReflowTests {
         let page = Page(
             html: """
                 <!doctype html><style>
-                main { display:grid; position:relative; width:120px }
+                main { display:grid; position:relative; width:120px; container-type:inline-size }
+                @container (width > 100px) { span { color:green } }
                 span { display:block }
                 #marker-host { position:absolute; top:0; left:0; width:44px; height:4px }
                 i { position:absolute; top:0; left:0; width:4px; height:4px }
@@ -169,6 +170,7 @@ struct TextReflowTests {
             document.querySelector('#label').firstChild.data = 'two';
             document.querySelector('#label').setAttribute('aria-valuenow', '2');
             document.querySelector('#label').setAttribute('aria-valuetext', 'two');
+            document.querySelector('#surface').getContext('2d').fillRect(0, 0, 2, 2);
             document.querySelector('#surface').style.clipPath = 'none';
             document.querySelector('#marker').style.left = '40px';
             """

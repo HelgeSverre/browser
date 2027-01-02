@@ -1022,16 +1022,24 @@ public final class LayoutEngine {
         attributeNames: Set<String>
     ) -> GeometryStyleUpdate {
         let targets = inlineStyleTargets.union(selectorTargets)
-        guard !targets.isEmpty, !needsRebuildForPaint,
-            !engine.hasQueryContainers, !engine.hasAutoContentVisibility,
+        // This path lays out the whole flow. A resized query container
+        // rebuilds its children with the new size during layoutDocument.
+        guard !targets.isEmpty, !needsRebuildForPaint, !engine.hasAutoContentVisibility,
             engine.timeline?.needsBoxSync != true,
             !hasClassMutation || !classNames.isEmpty,
-            !hasClassMutation || engine.sheet.classMutationCanRetainOtherMatches(classNames),
+            !hasClassMutation
+                || engine.sheet.classMutationCanRetainOtherMatches(classNames, reflowingContainers: true),
             !hasClassMutation || !usesGeneratedStyleAttribute("class"),
-            attributeNames.isEmpty
-                || engine.sheet.attributeMutationCanRetainOtherMatches(attributeNames),
             inlineStyleTargets.isEmpty || !usesStyleAttribute("style")
         else { return .rebuild }
+
+        if !attributeNames.isEmpty,
+            !engine.sheet.attributeMutationCanRetainOtherMatches(attributeNames, reflowingContainers: true)
+        {
+            // A nonlocal attribute selector requires checking every match.
+            // Keep the existing whole-tree style walk for attribute updates.
+            return hasClassMutation ? .rebuild : updateForGeometry()
+        }
 
         var found = [ObjectIdentifier: (box: Box, parent: Box)]()
         func visit(_ parent: Box) {

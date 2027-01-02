@@ -1100,7 +1100,7 @@ extension Page {
                         guard !endsAutomationWaits, !bridge.isClosed, scripts === bridge else {
                             throw ended()
                         }
-                        if (!ranPaint || bridge.needsLayout) && needsAutomationPaint {
+                        if (!ranPaint || bridge.needsLayout || bridge.needsPaint) && needsAutomationPaint {
                             ranPaint = true
                             let vp =
                                 clientGeometry?.viewport

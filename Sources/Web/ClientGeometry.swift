@@ -466,7 +466,9 @@ final class ClientGeometry {
                 retainedHitNodes = currentHitNodes
             }
             measurement = nil
-            if selectorMutation != nil { beganWithInlineStyle = false }
+            // Attribute selectors may affect other boxes. Keep the candidate
+            // for a full style walk, but discard the list of isolated targets.
+            if case .classes = selectorMutation?.kind { beganWithInlineStyle = false }
             if let target {
                 inlineStyleTargets?.insert(ObjectIdentifier(target))
             } else {
