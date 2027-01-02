@@ -414,8 +414,12 @@ protocol CanvasSurface: AnyObject {
     /// What relative lengths and `currentcolor` resolve to.
     var fontStyleSource: CanvasFontStyleSource { get }
     var backing: (any CanvasBackingContext)? { get set }
-    func didPaint()
+    func didPaint(sizeChanged: Bool)
     func close()
+}
+
+extension CanvasSurface {
+    func didPaint() { didPaint(sizeChanged: false) }
 }
 
 /// Shared lifecycle and snapshot contract implemented by 2D and WebGL canvas contexts.

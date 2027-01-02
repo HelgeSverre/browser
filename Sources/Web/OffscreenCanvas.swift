@@ -396,9 +396,19 @@ final class ElementSurface: CanvasSurface, DOMMutationObserver {
         return CanvasFontStyleSource(node, in: bridge)
     }
 
-    // Drawing updates pixels only. Width and height mutations still invalidate
-    // layout independently, including any other edits in the same task.
-    func didPaint() { bridge?.needsPaint = true }
+    func didPaint(sizeChanged: Bool) {
+        guard let bridge else { return }
+        // Transferred bitmaps can change the intrinsic size without an
+        // attribute write. Ordinary draws must preserve pending style edits.
+        if sizeChanged {
+            bridge.needsLayout = true
+        } else {
+            bridge.needsPaint = true
+            if bridge.loadedCanvases?.hasCaptures == true {
+                bridge.clientGeometry?.needsObserverSample = true
+            }
+        }
+    }
 
     func enqueueMutation(_ mutation: DOMMutation) { backing?.canvasDidResize() }
 
@@ -424,7 +434,7 @@ final class OffscreenSurface: CanvasSurface {
     var object: JSValue { .object(canvas) }
     var textDirection: String { state?.textDirection ?? "ltr" }
     var fontStyleSource: CanvasFontStyleSource { CanvasFontStyleSource() }
-    func didPaint() { state?.didPaint() }
+    func didPaint(sizeChanged: Bool) { state?.didPaint() }
     func close() {}
 }
 

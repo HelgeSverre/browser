@@ -46,11 +46,12 @@ final class ImageBitmapRenderer: CanvasBackingContext {
     }
 
     private func show(_ bitmap: (image: CGImage, originClean: Bool)?) {
+        let oldSize = bitmapSize ?? surface.dimensions
         image = bitmap?.image
         bitmapSize = bitmap.map { CanvasDimensions(width: $0.image.width, height: $0.image.height) }
         originClean = bitmap?.originClean ?? true
         opaqueImage = nil
-        surface.didPaint()
+        surface.didPaint(sizeChanged: oldSize != (bitmapSize ?? surface.dimensions))
     }
 
     func snapshotImage() -> CGImage? {
