@@ -1044,7 +1044,8 @@ public final class LayoutEngine {
         let outerTargets = Set(
             found.compactMap { id, entry in
                 entry.box.node.flatTreeElementAncestors.contains {
-                    targets.contains(ObjectIdentifier($0))
+                    let ancestor = ObjectIdentifier($0)
+                    return ancestor != id && targets.contains(ancestor)
                 } ? nil : id
             }
         )
@@ -1110,55 +1111,6 @@ public final class LayoutEngine {
         return zip(previous.styleChildren, candidate.styleChildren).allSatisfy {
             sameRetainedSubtreeStructure($0, $1)
         }
-    }
-
-    /// Rebuild a single block after a batch of class writes to that block and
-    /// its descendants. Reflow still visits the whole document so following
-    /// siblings, overflow and sticky constraints use the new geometry.
-    package func reflowClassSubtree(
-        _ target: ObjectIdentifier,
-        changedNames: Set<String>
-    ) -> GeometryStyleUpdate {
-        guard !needsRebuildForPaint, !engine.hasQueryContainers, !engine.hasAutoContentVisibility,
-            engine.timeline?.needsBoxSync != true,
-            engine.sheet.classMutationCanRetainOtherMatches(changedNames)
-        else { return .rebuild }
-
-        var pending = [root]
-        while let parent = pending.popLast() {
-            for child in parent.styleChildren {
-                guard ObjectIdentifier(child.node) == target else {
-                    pending.append(child)
-                    continue
-                }
-                // The surrounding formatting context must keep the same child.
-                // The ordinary rebuild handles flattening and anonymous wrappers.
-                guard parent.displayKind == .block, !parent.isAnonymousBox,
-                    !child.isAnonymousBox, !child.isTopLayer, !child.isReplaced,
-                    child.displayKind == .block, child.node.namespace == .html,
-                    child.node.tag != "body", child.node.tag != "html",
-                    child.node.shadowRoot == nil, !child.floatSideKind.isFloating,
-                    child.positioning == .static || child.positioning == .sticky
-                else { return .rebuild }
-                if let animated = engine.timeline?.animatedTargets, !animated.isEmpty {
-                    let ids = Set(animated.map(\.element))
-                    guard !ids.contains(target),
-                        !child.node.flatTreeDescendants.contains(where: { ids.contains(ObjectIdentifier($0)) }
-                        )
-                    else { return .rebuild }
-                }
-                engine.clearMatches()
-                userActionMatcher = nil
-                guard engine.cascadedStyle(for: child.node, parent: parent) == child.cascadedStyle else {
-                    return .rebuild
-                }
-                isolatedDisplayChange = nil
-                reflow(rebuilding: [target])
-                hasUnpaintedStyleUpdates = true
-                return .reflow
-            }
-        }
-        return .rebuild
     }
 
     /// Follow style parents, including anonymous boxes and unflattened

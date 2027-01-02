@@ -93,7 +93,19 @@ final class ScriptBridge {
 
         func updateGeometry(in layout: LayoutEngine) -> LayoutEngine.GeometryStyleUpdate {
             if selectorMutations.isEmpty {
+                if inlineStyleTargets.count == 1, let target = inlineStyleTargets.first {
+                    return layout.updateForGeometry(inlineStyleTarget: target)
+                }
                 return layout.updateForGeometry(inlineStyleTargets: inlineStyleTargets)
+            }
+            if !selectorMutations.values.contains(where: \.hasClassMutation) {
+                if selectorMutations.count == 1,
+                    let target = selectorMutations.keys.first,
+                    inlineStyleTargets.isEmpty || inlineStyleTargets == [target]
+                {
+                    return layout.updateForGeometry()
+                }
+                if inlineStyleTargets.isEmpty { return layout.updateForGeometry() }
             }
             if inlineStyleTargets.isEmpty, selectorMutations.count == 1,
                 let (target, mutation) = selectorMutations.first,
