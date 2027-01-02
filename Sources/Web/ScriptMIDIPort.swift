@@ -20,6 +20,8 @@ extension ScriptMIDI {
         var access: Access? { owner.hostState as? Access }
         private(set) var connected = false
         private(set) var connection = Connection.closed
+        /// The input binding owns framing state for one open connection only.
+        var onInput: (([UInt8], ContinuousClock.Instant) -> Void)?
         private var commands: [Command] = []
         private var waiting: Reply?
         private var scheduled = false
@@ -74,6 +76,10 @@ extension ScriptMIDI {
         func request(open: Bool, promise: JSHostPromise? = nil, output: Send? = nil) throws {
             guard let access, let midi = access.midi, midi.isCurrent else { throw ScriptMIDI.aborted }
             guard !access.ended, midi.allowed(access.options) else { throw ScriptMIDI.denied }
+            if let output, connection == .open, commands.isEmpty {
+                access.client?.session.send(output.bytes, to: endpoint.id, at: output.deadline)
+                return
+            }
             if commands.last?.open != open { commands.append(Command(open: open)) }
             let last = commands.count - 1
             if let promise { commands[last].promises.append(promise) }
@@ -143,6 +149,7 @@ extension ScriptMIDI {
             let command = commands.removeFirst()
             let changed = connection != next
             connection = next
+            if next == .closed { onInput = nil }
             if next == .open {
                 for send in command.output {
                     access.client?.session.send(send.bytes, to: endpoint.id, at: send.deadline)
@@ -164,6 +171,7 @@ extension ScriptMIDI {
         /// Discard its eventual reply without applying it to a replacement handle.
         func unplug() {
             connected = false
+            onInput = nil
             if connection == .open { connection = .pending }
             if waiting != nil {
                 staleReplies += 1
@@ -190,6 +198,7 @@ extension ScriptMIDI {
 
         func end(_ reason: JSHostException) -> Bool {
             let changed = connected || connection != .closed
+            onInput = nil
             connected = false
             connection = .closed
             waiting = nil

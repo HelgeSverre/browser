@@ -94,9 +94,11 @@ extension ScriptMIDI {
                 }
             case .opened(let id), .closed(let id), .openFailed(let id, _):
                 try (ports[id]?.port?.hostState as? Port)?.complete(event)
-            case .input:
-                // Input framing and message delivery are independent of port state notifications.
-                break
+            case .input(let id, let bytes, let received):
+                guard let port = ports[id]?.port?.hostState as? Port,
+                    port.endpoint.direction == .input, port.connection == .open
+                else { return }
+                port.onInput?(bytes, received)
             }
         }
 
@@ -162,7 +164,11 @@ extension ScriptMIDI {
         }
 
         func end(revoked: Bool) {
-            guard !ended else { return }
+            invalidate(revoked: revoked)?()
+        }
+
+        func invalidate(revoked: Bool) -> ScriptPermissionGate.Notify? {
+            guard !ended else { return nil }
             ended = true
             client?.close()
             client = nil
@@ -174,12 +180,16 @@ extension ScriptMIDI {
             (inputs.hostState as? PortMap)?.entries.removeAll()
             (outputs.hostState as? PortMap)?.entries.removeAll()
             let changed = wrappers.filter { ($0.hostState as? Port)?.end(reason) == true }
+            updateLifetime()
             if revoked {
-                for wrapper in changed { try? notify(wrapper) }
+                guard !changed.isEmpty else { return nil }
+                return { [self] in
+                    for wrapper in changed { try? notify(wrapper) }
+                }
             }
             for wrapper in wrappers { (wrapper.hostState as? Port)?.listeners.removeAll() }
             listeners.removeAll()
-            updateLifetime()
+            return nil
         }
     }
 }

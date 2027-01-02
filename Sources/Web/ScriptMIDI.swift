@@ -124,24 +124,30 @@ final class ScriptMIDI: ScriptMediaRequestQueue {
 
     func allowed(_ options: Options) -> Bool {
         bridge?.permissionGate.state(for: "midi", sysex: options.sysex) == .granted
+            && (!options.software || devices?.allowsSoftwareSynthesizers != false)
     }
 
-    private func recheckPermissions() {
-        for access in accesses.allObjects where !access.ended && !allowed(access.options) {
-            access.end(revoked: true)
+    private func recheckPermissions() -> ScriptPermissionGate.Notify? {
+        let notifications = accesses.allObjects.compactMap { access -> ScriptPermissionGate.Notify? in
+            guard !access.ended, !allowed(access.options) else { return nil }
+            return access.invalidate(revoked: true)
         }
+        guard !notifications.isEmpty else { return nil }
+        return { for notify in notifications { notify() } }
     }
 
     var hasActiveSessions: Bool {
-        accesses.allObjects.contains { $0.client != nil }
+        observing && accesses.allObjects.contains { $0.client != nil }
     }
 
     var nextDeadline: ContinuousClock.Instant? {
-        accesses.allObjects.compactMap { $0.client?.nextDeadline }.min()
+        guard observing else { return nil }
+        return accesses.allObjects.compactMap { $0.client?.nextDeadline }.min()
     }
 
     func observe(_ wake: @escaping @Sendable () -> Void) {
         self.wake = wake
+        guard observing else { return }
         for access in accesses.allObjects { access.client?.observe(wake) }
     }
 

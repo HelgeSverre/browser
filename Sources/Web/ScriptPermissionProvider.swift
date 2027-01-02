@@ -106,7 +106,8 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
     private let replies = ScriptMediaRequests<ScriptPermissionState>()
     private let changeInbox = DocumentInbox<Void>()
     private var hasQueriedState = false
-    private var handlers: [(change: () -> Void, close: () -> Void)] = []
+    typealias Notify = () -> Void
+    private var handlers: [(refresh: () -> Notify?, close: () -> Void)] = []
     private weak var observedProvider: (any ScriptPermissionProvider)?
     private var observerToken: UUID?
     /// The continuations that share one host request.
@@ -162,10 +163,15 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         while changeInbox.take(before: deadline) != nil {
             changed = true
         }
-        if changed { for handler in handlers { handler.change() } }
+        if changed {
+            // A handler can read both the permission status and the objects it controls.
+            // Revoke access and update all descriptors before calling script in either API.
+            let notifications = handlers.compactMap { $0.refresh() }
+            for notify in notifications { notify() }
+        }
     }
 
-    func onStateChange(_ handler: @escaping () -> Void, onClose: @escaping () -> Void = {}) {
+    func onStateChange(_ handler: @escaping () -> Notify?, onClose: @escaping () -> Void = {}) {
         handlers.append((handler, onClose))
         if let provider, observerToken == nil {
             attachObserver(to: provider)

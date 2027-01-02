@@ -25,6 +25,7 @@ final class TestMIDIDevices: MIDIDeviceProvider {
         var busy: Set<String> = []
         var clients: [UUID: Client] = [:]
         var discoveries = 0
+        var allowsSoftware = true
         var pending = TaskQueue<Delivery>()
         var delivering = false
         var paused = false
@@ -58,6 +59,10 @@ final class TestMIDIDevices: MIDIDeviceProvider {
 
     var output: [Transmission] { state.withLock { $0.output } }
     var discoveries: Int { state.withLock { $0.discoveries } }
+    var allowsSoftwareSynthesizers: Bool {
+        get { state.withLock { $0.allowsSoftware } }
+        set { state.withLock { $0.allowsSoftware = newValue } }
+    }
     var activeSessions: Int { state.withLock { $0.clients.count } }
 
     var busy: Set<String> {

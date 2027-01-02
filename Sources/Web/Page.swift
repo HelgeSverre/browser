@@ -2904,7 +2904,7 @@ public final class Page {
 
     /// Native document event sources may post a task after the JavaScript and
     /// resource queues are briefly idle. Test drivers retain the document
-    /// executor while a peer connection remains registered for that reason.
+    /// executor while a peer connection or MIDI session remains registered.
     package var hasActiveNativeEventSource: Bool {
         scripts?.rtcConnections.hasActiveConnections == true || scripts?.midi.hasActiveSessions == true
     }

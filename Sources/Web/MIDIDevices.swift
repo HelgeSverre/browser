@@ -46,10 +46,16 @@ package enum MIDIDeviceEvent: Equatable, Sendable {
 
 /// One session per authorized access request. Start discovery only when the client connects.
 package protocol MIDIDeviceProvider: Sendable {
+    /// Whether host policy permits requests for software synths. Reading this must not start discovery.
+    var allowsSoftwareSynthesizers: Bool { get }
     /// Same monotonic timeline as input receipt, output deadlines and the realm's performance clock.
     var now: ContinuousClock.Instant { get }
     /// Deliver the first snapshot or startup failure before any other events, in device order.
     func connect(_ receive: @escaping MIDIDeviceEvent.Receiver) -> any MIDIDeviceSession
+}
+
+extension MIDIDeviceProvider {
+    package var allowsSoftwareSynthesizers: Bool { true }
 }
 
 package protocol MIDIDeviceSession: Sendable {
