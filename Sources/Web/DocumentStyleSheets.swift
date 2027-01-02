@@ -106,7 +106,7 @@ extension ScriptBridge {
         rendering node: Node,
         reason: String = "dom",
         inlineStyleTarget: Node? = nil,
-        classMutation: SelectorMutation? = nil
+        selectorMutation: SelectorMutation? = nil
     ) {
         guard isInRenderedDocument(node) else {
             if reason == "style-attribute" { clientGeometry?.recordChildStyleChange(on: node) }
@@ -117,7 +117,7 @@ extension ScriptBridge {
             for: node,
             reason: reason,
             inlineStyleTarget: inlineStyleTarget,
-            classMutation: classMutation
+            selectorMutation: selectorMutation
         )
     }
 
@@ -125,13 +125,13 @@ extension ScriptBridge {
         for node: Node,
         reason: String = "dom",
         inlineStyleTarget: Node? = nil,
-        classMutation: SelectorMutation? = nil
+        selectorMutation: SelectorMutation? = nil
     ) {
         guard let page = framePage(rendering: node) else {
             invalidateLayout(
                 reason: reason,
                 inlineStyleTarget: inlineStyleTarget,
-                classMutation: classMutation
+                selectorMutation: selectorMutation
             )
             return
         }
@@ -139,13 +139,13 @@ extension ScriptBridge {
             realm.invalidateLayout(
                 reason: reason,
                 inlineStyleTarget: inlineStyleTarget,
-                classMutation: classMutation
+                selectorMutation: selectorMutation
             )
         } else {
             page.clientGeometry?.invalidate(
                 reason: reason,
                 inlineStyleTarget: inlineStyleTarget,
-                selectorMutation: classMutation
+                selectorMutation: selectorMutation
             )
         }
         frameContentChanged(page)

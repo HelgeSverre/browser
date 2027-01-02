@@ -43,10 +43,10 @@ private final class TokenList {
             bridge?.invalidateLayout(
                 rendering: node,
                 reason: attribute == "class" ? "style-attribute" : "dom",
-                classMutation: attribute == "class"
-                    ? (
-                        node,
-                        Set(classTokens(previous ?? "")).symmetricDifference(Set(classTokens(value)))
+                selectorMutation: attribute == "class"
+                    ? .classes(
+                        target: node,
+                        names: Set(classTokens(previous ?? "")).symmetricDifference(Set(classTokens(value)))
                     )
                     : nil
             )
@@ -112,10 +112,10 @@ extension ScriptBridge {
                 invalidateLayout(
                     rendering: node,
                     reason: attribute == "class" ? "style-attribute" : "dom",
-                    classMutation: attribute == "class"
-                        ? (
-                            node,
-                            Set(classTokens(previous ?? "")).symmetricDifference(
+                    selectorMutation: attribute == "class"
+                        ? .classes(
+                            target: node,
+                            names: Set(classTokens(previous ?? "")).symmetricDifference(
                                 Set(classTokens(node[attribute] ?? ""))
                             )
                         )

@@ -607,9 +607,34 @@ struct DOMRectTests {
                 session: session
             )
         )
-        #expect(multipleTargets.retainedStyleMutation == nil)
+        #expect(multipleTargets.retainedStyleMutation != nil)
         #expect(multipleTargets.applyLayout(to: &layout))
-        #expect(layout == nil)
+        let retained = try #require(layout)
+        let retainedPaint = retained.paint(scroll: 0)
+        let freshPaint = page.buildLayout(
+            viewport: viewport,
+            scale: 1,
+            scrollbarStyle: .overlay
+        ).paint(scroll: 0)
+        func textRuns(_ result: LayoutResult) -> [(String, Color, CGPoint)] {
+            result.displayList.commands.compactMap {
+                guard case .text(let value, _, let color, let origin, _) = $0 else { return nil }
+                return (value, color, origin)
+            }
+        }
+        // A new layout creates new pseudo-element nodes, so compare DOM frames by
+        // identity and compare the generated content by its painted output.
+        for node in page.document.descendants {
+            let id = ObjectIdentifier(node)
+            #expect(retainedPaint.frames[id] == freshPaint.frames[id])
+        }
+        #expect(textRuns(retainedPaint).elementsEqual(textRuns(freshPaint), by: ==))
+        #expect(retainedPaint.hitRegions.map(\.rect) == freshPaint.hitRegions.map(\.rect))
+        let retainedFills = retainedPaint.displayList.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(retainedFills.contains(Color(20.0 / 255, 40.0 / 255, 60.0 / 255, 1)))
     }
 
     @Test func workersConvertInputsAndRecomputeSignedBounds() async {
@@ -827,6 +852,7 @@ struct DOMRectTests {
                   #card { width: 120px; height: 40px; padding: 5px; border: 2px solid #000; }
                   #card[data-tone="alt"] { color: rgb(10, 20, 30); background-color: rgb(240, 240, 240); }
                   #card[data-wide="1"] + #sibling { width: 90px; }
+                  #card[aria-expanded="true"] + #sibling { width: 110px; }
                   #sibling { width: 30px; height: 20px; }
                 </style>
                 <div id=card>sample text</div>
@@ -879,6 +905,18 @@ struct DOMRectTests {
         ).description
         #expect(afterSelectorLayout == "90")
         #expect(trace.count == 2)
+
+        // An ARIA selector that reaches a sibling cannot reuse the edited
+        // element's subtree, even though ARIA itself has no native layout effect.
+        let afterAriaSelectorLayout = try context.evaluate(
+            """
+            card.style.opacity = '0.9';
+            card.setAttribute('aria-expanded', 'true');
+            sibling.getBoundingClientRect().width;
+            """
+        ).description
+        #expect(afterAriaSelectorLayout == "110")
+        #expect(trace.count == 3)
     }
 
     @Test(arguments: [true, false])
@@ -895,6 +933,7 @@ struct DOMRectTests {
                   #card.wide { width: 180px; }
                   #card.linked + #sibling { width: 90px; }
                   #outer.\(quirks ? "MARKED" : "marked") #card { width: 210px; }
+                  #outer.ACTIVE #sibling { width: 85px; }
                   #outer:has(#card.flagged) #sibling { width: 70px; }
                   #sibling { width: 30px; height: 20px; }
                 </style>
@@ -957,6 +996,88 @@ struct DOMRectTests {
             ).description == "70"
         )
         #expect(trace.count == 5)
+
+        if quirks {
+            // A mixed-case ancestor class participates in the descendant's
+            // selector in quirks mode. A second direct class write makes this
+            // a batch, which must still rebuild instead of retaining the
+            // sibling's stale match.
+            #expect(
+                try context.evaluate(
+                    """
+                    (() => {
+                      document.querySelector('#outer').classList.add('active');
+                      document.querySelector('#card').classList.remove('flagged');
+                      return document.querySelector('#sibling').getBoundingClientRect().width;
+                    })();
+                    """
+                ).description == "85"
+            )
+            #expect(trace.count == 6)
+        }
+    }
+
+    @Test func independentButtonStylesReuseTheRetainedLayout() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0 } main { position:relative; width:220px; height:70px }
+                button { position:absolute; width:70px; height:26px; color:navy; border:1px solid black }
+                button.active { color:purple; font-weight:bold; transform:translateY(2px) }
+                button[aria-pressed=true] { background-color:rgb(170, 220, 255) }
+                #marker { position:absolute; top:50px; width:4px; height:5px; background:red }
+                </style>
+                <main><button id=one aria-pressed=false><span>one</span></button>
+                <button id=two class=active aria-pressed=true style='left:80px'><span>two</span></button>
+                <i id=marker></i></main>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 240, height: 120)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        var layout: LayoutEngine? = initial
+        _ = initial.paint(scroll: 0)
+
+        let update = try #require(
+            try await page.evaluateConsole(
+                """
+                (() => {
+                  const one = document.getElementById('one'), two = document.getElementById('two');
+                  one.classList.add('active'); two.classList.remove('active');
+                  one.setAttribute('aria-pressed', 'true'); two.setAttribute('aria-pressed', 'false');
+                  document.getElementById('marker').style.left = '39px';
+                  return 'updated';
+                })();
+                """,
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(update.retainedStyleMutation != nil)
+        #expect(update.applyLayout(to: &layout))
+        try #require(layout === initial)
+        let context = try #require(try page.scriptRealm(using: session)).context
+        #expect(
+            try context.evaluate(
+                """
+                (() => {
+                  const one = document.getElementById('one'), two = document.getElementById('two');
+                  return [one.getBoundingClientRect().top, two.getBoundingClientRect().top,
+                    document.getElementById('marker').getBoundingClientRect().left,
+                    getComputedStyle(one.firstElementChild).color,
+                    getComputedStyle(one).backgroundColor].join(',');
+                })();
+                """
+            ).description == "2,0,39,rgb(128, 0, 128),rgb(170, 220, 255)"
+        )
+        let retained = initial.paint(scroll: 0)
+        let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        #expect(retained.frames == fresh.frames)
+        #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+        #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
     }
 
     @Test func fixedTransformChangesRefreshClientRectsWithoutReflow() async throws {

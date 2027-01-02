@@ -31,52 +31,106 @@ final class ScriptBridgeRef {
 
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
-    typealias SelectorMutation = (target: Node, changedNames: Set<String>)
+    struct SelectorMutation {
+        enum Kind {
+            case classes(Set<String>)
+            case attributes(Set<String>)
+        }
+
+        let target: Node
+        let kind: Kind
+
+        static func classes(target: Node, names: Set<String>) -> Self {
+            .init(target: target, kind: .classes(names))
+        }
+
+        static func attributes(target: Node, names: Set<String>) -> Self {
+            .init(target: target, kind: .attributes(names))
+        }
+    }
 
     struct RetainedStyleMutation: Sendable {
-        let inlineStyleTarget: ObjectIdentifier?
-        let classMutationTarget: ObjectIdentifier?
-        let classMutationNames: Set<String>
-        let classMutationUsesQuirksMode: Bool
-        let includesDescendants: Bool
+        struct TargetMutation: Sendable {
+            var classNames: Set<String> = []
+            var attributeNames: Set<String> = []
+            var hasClassMutation = false
+        }
 
-        /// Combine only edits that can be represented by one invalidation.
-        /// Descendant writes may join a class-only edit on their ancestor.
+        let inlineStyleTargets: Set<ObjectIdentifier>
+        let selectorMutations: [ObjectIdentifier: TargetMutation]
+        let usesQuirksMode: Bool
+
+        /// Combine independent style writes until the browser needs the next
+        /// layout. The layout engine classifies the complete batch before it
+        /// reuses any retained subtree.
         init?(
             after previous: Self?,
             inline: Node?,
             selectorMutation: SelectorMutation?
         ) {
-            guard let node = inline ?? selectorMutation?.target else { return nil }
-            let target = ObjectIdentifier(node)
-            let first = previous?.inlineStyleTarget ?? previous?.classMutationTarget ?? target
-            includesDescendants = previous?.includesDescendants == true || first != target
-            if includesDescendants {
-                guard inline == nil, previous?.inlineStyleTarget == nil,
-                    node.flatTreeElementAncestors.contains(where: { ObjectIdentifier($0) == first })
-                else { return nil }
+            guard inline != nil || selectorMutation != nil else { return nil }
+            var inlineTargets = previous?.inlineStyleTargets ?? []
+            var mutations = previous?.selectorMutations ?? [:]
+            if let inline { inlineTargets.insert(ObjectIdentifier(inline)) }
+            if let selectorMutation {
+                let target = ObjectIdentifier(selectorMutation.target)
+                var mutation = mutations[target] ?? TargetMutation()
+                switch selectorMutation.kind {
+                case .classes(let names):
+                    mutation.classNames.formUnion(names)
+                    mutation.hasClassMutation = true
+                case .attributes(let names): mutation.attributeNames.formUnion(names)
+                }
+                mutations[target] = mutation
             }
-            inlineStyleTarget = previous?.inlineStyleTarget ?? inline.map(ObjectIdentifier.init)
-            classMutationTarget =
-                previous?.classMutationTarget ?? selectorMutation.map { ObjectIdentifier($0.target) }
-            classMutationNames = (previous?.classMutationNames ?? []).union(
-                selectorMutation?.changedNames ?? []
-            )
-            classMutationUsesQuirksMode =
-                previous?.classMutationUsesQuirksMode == true || node.nodeDocument?.quirksMode == true
+            inlineStyleTargets = inlineTargets
+            selectorMutations = mutations
+            usesQuirksMode =
+                previous?.usesQuirksMode == true
+                || inline?.nodeDocument?.quirksMode == true
+                || selectorMutation?.target.nodeDocument?.quirksMode == true
         }
 
         func updateGeometry(in layout: LayoutEngine) -> LayoutEngine.GeometryStyleUpdate {
-            if includesDescendants, let target = classMutationTarget {
-                guard !classMutationUsesQuirksMode else { return .rebuild }
-                return layout.reflowClassSubtree(target, changedNames: classMutationNames)
+            if selectorMutations.isEmpty {
+                if inlineStyleTargets.count == 1, let target = inlineStyleTargets.first {
+                    return layout.updateForGeometry(inlineStyleTarget: target)
+                }
+                return layout.updateForGeometry(inlineStyleTargets: inlineStyleTargets)
             }
-            return layout.updateForGeometry(
-                inlineStyleTarget: inlineStyleTarget,
-                classMutation: classMutationTarget.map {
-                    ($0, classMutationNames, classMutationUsesQuirksMode)
+            if !selectorMutations.values.contains(where: \.hasClassMutation) {
+                if selectorMutations.count == 1,
+                    let target = selectorMutations.keys.first,
+                    inlineStyleTargets.isEmpty || inlineStyleTargets == [target]
+                {
+                    return layout.updateForGeometry()
+                }
+                if inlineStyleTargets.isEmpty { return layout.updateForGeometry() }
+            }
+            if let mutation = isolatedClassMutation {
+                return layout.updateForGeometry(
+                    classMutation: (mutation.target, mutation.names, mutation.usesQuirksMode)
+                )
+            }
+            return layout.reflowStyleSubtrees(
+                inlineStyleTargets: inlineStyleTargets,
+                selectorTargets: Set(selectorMutations.keys),
+                hasClassMutation: selectorMutations.values.contains(where: \.hasClassMutation),
+                classNames: selectorMutations.values.reduce(into: Set<String>()) {
+                    $0.formUnion($1.classNames)
+                },
+                attributeNames: selectorMutations.values.reduce(into: Set<String>()) {
+                    $0.formUnion($1.attributeNames)
                 }
             )
+        }
+
+        var isolatedClassMutation: (target: ObjectIdentifier, names: Set<String>, usesQuirksMode: Bool)? {
+            guard inlineStyleTargets.isEmpty, selectorMutations.count == 1,
+                let (target, mutation) = selectorMutations.first,
+                mutation.hasClassMutation, mutation.attributeNames.isEmpty
+            else { return nil }
+            return (target, mutation.classNames, usesQuirksMode)
         }
     }
 
@@ -207,7 +261,7 @@ final class ScriptBridge {
         previous: [Node]? = nil,
         reason: String? = nil,
         inlineStyleTarget: Node? = nil,
-        classMutation: SelectorMutation? = nil
+        selectorMutation: SelectorMutation? = nil
     ) {
         let invalidationReason = reason ?? (parent != nil ? "child-list" : "dom")
         if invalidationReason == "style-attribute", parent == nil, previous == nil,
@@ -216,7 +270,7 @@ final class ScriptBridge {
             retainedStyleMutation = RetainedStyleMutation(
                 after: retainedStyleMutation,
                 inline: inlineStyleTarget,
-                selectorMutation: classMutation
+                selectorMutation: selectorMutation
             )
         } else {
             retainedStyleMutation = nil
@@ -227,7 +281,7 @@ final class ScriptBridge {
             previous: previous,
             reason: invalidationReason,
             inlineStyleTarget: inlineStyleTarget,
-            selectorMutation: classMutation
+            selectorMutation: selectorMutation
         )
     }
 
@@ -1471,7 +1525,11 @@ final class ScriptBridge {
                 return
             }
             styleAttributesChanged = true
-            clientGeometry?.invalidate(reason: "style-attribute")
+            invalidateLayout(
+                rendering: node,
+                reason: "style-attribute",
+                selectorMutation: .attributes(target: node, names: [name])
+            )
         } else if name == "class" || name == "style" {
             invalidateLayout(rendering: node, reason: "style-attribute")
         } else {
