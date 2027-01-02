@@ -22,6 +22,22 @@ struct MP4SegmentReaderTests {
         #expect(reader.bufferedRange == 0...0.5)
     }
 
+    @Test(arguments: [UInt8(0), 1])
+    func aSingleMediaEditMapsCompositionTimeToTheMovieOrigin(version: UInt8) throws {
+        let reader = MP4SegmentReader()
+        let offset: UInt32 = version == 0 ? 80 : 125
+        let duration = version == 0 ? u32(500) : u32(0) + u32(0)
+        let mediaTime = version == 0 ? u32(offset) : u32(0) + u32(offset)
+        let entry = duration + mediaTime + u32(0x0001_0000)
+        let edit = box("edts", box("elst", fullBox(version, 0, u32(1) + entry)))
+        let input = initialization(edit: edit) + fragment(sample: Data([0, 0, 0, 1, 9]), composition: offset)
+        let samples = try reader.append(input)
+        let first = try #require(samples.first)
+        #expect(first.presentationTimeStamp == .zero)
+        #expect(first.decodeTimeStamp == CMTime(value: -Int64(offset), timescale: 1_000))
+        #expect(reader.bufferedRange == 0...0.5)
+    }
+
     @Test func malformedCompleteFragmentDoesNotCommitBufferedSamples() throws {
         let reader = MP4SegmentReader()
         _ = try reader.append(initialization())
@@ -32,7 +48,7 @@ struct MP4SegmentReaderTests {
         #expect(reader.bufferedRange == nil)
     }
 
-    private func initialization() -> Data {
+    private func initialization(edit: Data = Data()) -> Data {
         let avcC = Data([
             // SPS and PPS from an ffmpeg `testsrc2` H.264 initialization
             // segment. The inline data is a stable neutral input, independent
@@ -50,18 +66,20 @@ struct MP4SegmentReaderTests {
         let hdlr = fullBox(0, 0, u32(0) + fourCC("vide"))
         let mdia = box("mdia", box("mdhd", mdhd) + box("hdlr", hdlr) + minf)
         let tkhd = fullBox(0, 7, u32(0) + u32(0) + u32(1) + u32(0))
-        let trak = box("trak", box("tkhd", tkhd) + mdia)
+        let trak = box("trak", box("tkhd", tkhd) + edit + mdia)
         let trex = fullBox(0, 0, u32(1) + u32(1) + u32(500) + u32(5) + u32(0))
         return box("ftyp", fourCC("iso6") + u32(0) + fourCC("iso6"))
             + box("moov", trak + box("mvex", box("trex", trex)))
     }
 
-    private func fragment(sample: Data, declaredSize: UInt32? = nil) -> Data {
+    private func fragment(sample: Data, declaredSize: UInt32? = nil, composition: UInt32? = nil) -> Data {
         let size = declaredSize ?? UInt32(sample.count)
         let tfhd = fullBox(0, 0x020018, u32(1) + u32(500) + u32(size))
         let tfdt = fullBox(0, 0, u32(0))
         func trun(_ offset: Int32) -> Data {
-            fullBox(0, 0x000701, u32(1) + u32(UInt32(bitPattern: offset)) + u32(500) + u32(size) + u32(0))
+            var payload = u32(1) + u32(UInt32(bitPattern: offset)) + u32(500) + u32(size) + u32(0)
+            if let composition { payload.append(u32(composition)) }
+            return fullBox(0, composition == nil ? 0x000701 : 0x000F01, payload)
         }
         let initial = box("moof", box("traf", box("tfhd", tfhd) + box("tfdt", tfdt) + box("trun", trun(0))))
         let moof = box(

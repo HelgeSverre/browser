@@ -543,7 +543,11 @@ final class DocumentVideo {
 
     func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
         let now = bridge.timers.now()
-        if let entry = inbox.take(before: now) {
+        // Honor the deadline advertised to the document scheduler. A fresh
+        // compositor frame must not keep an overdue media timer at the head
+        // of the queue while later source-buffer updates wait behind it.
+        guard let deadline = nextDeadline, deadline <= now else { return }
+        if let entry = inbox.take(before: deadline) {
             let (id, load, task) = entry.message
             guard let track = tracks[id], track.generation == load else { return }
             switch task {
@@ -570,7 +574,7 @@ final class DocumentVideo {
             return
         }
         for track in tracks.values {
-            guard let due = track.timeUpdate, due <= now else { continue }
+            guard let due = track.timeUpdate, due <= deadline else { continue }
             // HTML's lower-frequency timeupdate event and controls need a
             // separate script turn from native frame presentation.
             track.timeUpdate = now + .milliseconds(250)
@@ -586,13 +590,13 @@ final class DocumentVideo {
         for track in tracks.values {
             // The bar's fades, delays and waiting ring change with time alone. The paint
             // that follows decides when the bar next changes.
-            guard let due = track.element.controls.wake, due <= now else { continue }
+            guard let due = track.element.controls.wake, due <= deadline else { continue }
             track.element.controls.wake = nil
             bridge.needsPaint = true
             return
         }
         for track in tracks.values {
-            guard let due = track.framePoll, due <= now else { continue }
+            guard let due = track.framePoll, due <= deadline else { continue }
             // The document executor samples at compositor cadence even when
             // no visible paint pulls this retained surface. The native output
             // supplies the actual media timestamp and returns nil unless a
