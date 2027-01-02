@@ -351,31 +351,44 @@ public struct StyleSheet: Sendable {
     /// Determines whether an isolated class mutation can retain cached matches
     /// for all other boxes. Callers still check attribute selectors and
     /// recascade the affected subtree for inherited and generated styles.
-    package func classMutationCanRetainOtherMatches(_ names: Set<String>) -> Bool {
+    package func classMutationCanRetainOtherMatches(
+        _ names: Set<String>,
+        reflowingContainers: Bool = false
+    ) -> Bool {
         selectorMutationCanRetainOtherMatches(
             names,
+            reflowingContainers: reflowingContainers,
             affects: { $0.classMutationCanAffectOtherElements(names) },
-            inShadow: { $0.classMutationCanRetainOtherMatches(names) }
+            inShadow: {
+                $0.classMutationCanRetainOtherMatches(names, reflowingContainers: reflowingContainers)
+            }
         )
     }
 
     /// Determines whether an isolated attribute mutation can retain cached
     /// matches for all other boxes. The changed element itself is still
     /// recascaded by the layout caller.
-    package func attributeMutationCanRetainOtherMatches(_ names: Set<String>) -> Bool {
+    package func attributeMutationCanRetainOtherMatches(
+        _ names: Set<String>,
+        reflowingContainers: Bool = false
+    ) -> Bool {
         selectorMutationCanRetainOtherMatches(
             names,
+            reflowingContainers: reflowingContainers,
             affects: { $0.attributeMutationCanAffectOtherElements(names) },
-            inShadow: { $0.attributeMutationCanRetainOtherMatches(names) }
+            inShadow: {
+                $0.attributeMutationCanRetainOtherMatches(names, reflowingContainers: reflowingContainers)
+            }
         )
     }
 
     private func selectorMutationCanRetainOtherMatches(
         _ names: Set<String>,
+        reflowingContainers: Bool,
         affects: (Selector) -> Bool,
         inShadow: (StyleSheet) -> Bool
     ) -> Bool {
-        guard !names.isEmpty, !hasTreeCountingFunctions, !hasContainerQueries,
+        guard !names.isEmpty, !hasTreeCountingFunctions, reflowingContainers || !hasContainerQueries,
             slottedRules.isEmpty, slottedPseudoElementRules.isEmpty,
             slottedPseudoElementContentRules.isEmpty, partRulesByName.isEmpty,
             partPseudoElementRules.isEmpty, partPseudoElementContentRules.isEmpty,

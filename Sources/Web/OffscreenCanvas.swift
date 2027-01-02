@@ -396,7 +396,9 @@ final class ElementSurface: CanvasSurface, DOMMutationObserver {
         return CanvasFontStyleSource(node, in: bridge)
     }
 
-    func didPaint() { bridge?.changedOutsideDocument() }
+    // Drawing updates pixels only. Width and height mutations still invalidate
+    // layout independently, including any other edits in the same task.
+    func didPaint() { bridge?.needsPaint = true }
 
     func enqueueMutation(_ mutation: DOMMutation) { backing?.canvasDidResize() }
 

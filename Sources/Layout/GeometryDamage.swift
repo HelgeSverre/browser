@@ -120,7 +120,6 @@ extension Engine {
         discardOtherContainerContents()
 
         var rollback: [GeometryRollbackEntry] = []
-        var canvasImages: [(Box, CGImage?)] = []
         var changedBoxes: [(box: Box, parent: Box?)] = []
         var reflow = false
         var relayoutInPlace = false
@@ -323,12 +322,11 @@ extension Engine {
         }
 
         // Follow the style tree rather than DOM parents. A target and all of its
-        // descendants need fresh inheritance. Hidden children have no box, and a
-        // canvas elsewhere in the tree may have new pixels in the same frame.
+        // descendants need fresh inheritance. Hidden children have no box.
         var inlinePaths: [ObjectIdentifier: [Box]] = [:]
         if let inlineStyleTargets {
             func collect(_ box: Box) -> Bool {
-                if box.canvasSize != nil || inlineStyleTargets.contains(ObjectIdentifier(box.node)) {
+                if inlineStyleTargets.contains(ObjectIdentifier(box.node)) {
                     return true
                 }
                 let branches = box.styleChildren.filter(collect)
@@ -385,12 +383,6 @@ extension Engine {
                 return true
             }
 
-            // A whole-tree update can include drawing alongside style changes.
-            // Keep the size established by layout, but take the new pixels.
-            if let size = box.canvasSize {
-                guard let canvas = canvasProvider?(box.node), canvas.size == size else { return false }
-                canvasImages.append((box, canvas.bitmap))
-            }
             let cascaded = cascadedStyle(for: box.node, parent: styleParent, pseudoElement: box.pseudoElement)
             if !box.hasViewportTypography, hasViewportTypography(cascaded) { return false }
             let updated = resolvedFontSize(in: cascaded, parent: styleParent)
@@ -785,9 +777,6 @@ extension Engine {
             )
         }
 
-        for (box, bitmap) in canvasImages {
-            box.image = bitmap.map(DecodedImage.init)
-        }
         // layoutDocument updates the timeline after rebuilding the subtree.
         if reflow { return blockReflow }
         if relayoutInPlace {

@@ -223,9 +223,12 @@ extension PaintPass {
         let rect = target.rect
         let content = target.content
         let space = target.space
-        guard box.image != nil || box.generatedGradient != nil || box.node.tag == "svg",
-            rect.intersects(target.viewport)
-        else { return }
+        guard rect.intersects(target.viewport) else { return }
+        // A canvas can change without any style or geometry updates. Sample
+        // it here so even the first draw on a retained box reaches the frame.
+        let image =
+            box.canvasSize == nil ? box.image : engine.canvasProvider?(box.node).bitmap.map(DecodedImage.init)
+        guard image != nil || box.generatedGradient != nil || box.node.tag == "svg" else { return }
         if let recording,
             box.image?.rasterize != nil
                 || (box.node.tag == "svg" && box.image?.naturalSize != content.size),
@@ -334,7 +337,7 @@ extension PaintPass {
                     clippedTo: clip
                 )
             }
-        } else if let image = box.image {
+        } else if let image {
             let viewBox = box.objectViewBox(for: image.naturalSize)
             if let viewBox, viewBox.isEmpty { return }
             let fitted = box.objectRect(viewBox?.size ?? image.naturalSize, in: content)
