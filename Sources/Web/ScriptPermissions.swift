@@ -29,16 +29,50 @@ enum ScriptPermissions {
     ]
 
     /// Capabilities whose state the host permission provider answers in a Window.
-    private static let hostAnswered: Set<String> = ["geolocation", "notifications", "clipboard-read"]
+    private static let hostAnswered: Set<String> = ["geolocation", "notifications", "clipboard-read", "midi"]
+
+    private struct Descriptor {
+        let name: String
+        let sysex: Bool
+
+        init(_ value: JSValue, in context: JSContext) throws {
+            func permissionName() throws -> String {
+                let raw = try context.property("name", of: value)
+                if case .undefined = raw { throw JSError.type("PermissionDescriptor.name is required") }
+                let name = try context.string(raw)
+                guard supportedStates[name] != nil else {
+                    throw JSError.type("'\(name)' is not a valid value for enumeration PermissionName")
+                }
+                return name
+            }
+
+            let root = try permissionName()
+            if root == "midi" {
+                // Permissions.query converts the original object again as a MidiPermissionDescriptor.
+                name = try permissionName()
+                sysex = try context.property("sysex", of: value).isTruthy
+            } else {
+                name = root
+                sysex = false
+            }
+            if name == "push" {
+                let visible = try context.property("userVisibleOnly", of: value)
+                if case .undefined = visible { return }
+                guard visible.isTruthy else {
+                    throw JSError.type("Push permission requires userVisibleOnly to be true")
+                }
+            }
+        }
+    }
 
     private final class StatusState: ScriptEventTarget {
-        let name: String
+        let descriptor: Descriptor
         var state: String
         let target = DOMEventTarget()
         let listeners: ScriptEventListeners
 
-        init(name: String, state: String, events: EventInterfaces) {
-            self.name = name
+        init(descriptor: Descriptor, state: String, events: EventInterfaces) {
+            self.descriptor = descriptor
             self.state = state
             self.listeners = events.listeners.forSingleTarget()
         }
@@ -89,13 +123,15 @@ enum ScriptPermissions {
             }
         }
 
-        func resolveState(for name: String, host: ScriptPermissionGate?) -> String? {
+        func resolveState(for descriptor: Descriptor, host: ScriptPermissionGate?) -> String? {
+            let name = descriptor.name
             guard let defaultState = supportedStates[name] else { return nil }
             if let override = stateOverride(name) {
                 return override
             } else if name == "clipboard-write", !policyAllows(name) {
                 return "denied"
-            } else if hostAnswered.contains(name), let state = host?.state(for: name) {
+            } else if hostAnswered.contains(name), let state = host?.state(for: name, sysex: descriptor.sysex)
+            {
                 return state.rawValue
             } else {
                 return defaultState
@@ -123,7 +159,7 @@ enum ScriptPermissions {
                 return (object, state)
             }
             for (object, state) in live {
-                guard let next = resolveState(for: state.name, host: host), next != state.state else {
+                guard let next = resolveState(for: state.descriptor, host: host), next != state.state else {
                     continue
                 }
                 state.state = next
@@ -177,7 +213,7 @@ enum ScriptPermissions {
             "PermissionStatus",
             inheriting: events.targetPrototype
         ) { interface in
-            interface.getter("name") { .string(try StatusState.require($0).name) }
+            interface.getter("name") { .string(try StatusState.require($0).descriptor.name) }
             interface.getter("state") { .string(try StatusState.require($0).state) }
             interface.accessor(
                 "onchange",
@@ -206,35 +242,14 @@ enum ScriptPermissions {
                         guard case .object = arguments.first else {
                             throw JSError.type("Permissions.query requires a permission descriptor object")
                         }
-                        let descriptor = arguments[0]
-                        let rawName = try context.property("name", of: descriptor)
-                        if case .undefined = rawName {
-                            throw JSError.type("PermissionDescriptor.name is required")
-                        }
-                        let name = try context.string(rawName)
-                        guard supportedStates[name] != nil else {
-                            throw JSError.type(
-                                "'\(name)' is not a valid value for enumeration PermissionName"
-                            )
-                        }
-                        if name == "push" {
-                            let userVisibleOnly = try context.property("userVisibleOnly", of: descriptor)
-                            if case .undefined = userVisibleOnly {
-                                // Omitted userVisibleOnly is accepted without error.
-                            } else if !userVisibleOnly.isTruthy {
-                                throw JSError.type("Push permission requires userVisibleOnly to be true")
-                            }
-                        }
-
-                        guard let permissionState = marker.resolveState(for: name, host: host) else {
-                            throw JSError.type(
-                                "'\(name)' is not a valid value for enumeration PermissionName"
-                            )
+                        let descriptor = try Descriptor(arguments[0], in: context)
+                        guard let permissionState = marker.resolveState(for: descriptor, host: host) else {
+                            throw JSError.type("Unsupported permission")
                         }
 
                         let statusObject = context.makeHostObject(prototype: statusPrototype)
                         let statusState = StatusState(
-                            name: name,
+                            descriptor: descriptor,
                             state: permissionState,
                             events: events
                         )

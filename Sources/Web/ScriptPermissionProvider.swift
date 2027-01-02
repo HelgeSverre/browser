@@ -3,17 +3,36 @@ import Foundation
 /// A permission answer as the Permissions API names it.
 public enum ScriptPermissionState: String, Sendable { case granted, denied, prompt }
 
-public struct ScriptPermissionRequest: Sendable {
-    /// Permissions API name: "geolocation", "notifications" or "clipboard-read".
+/// What the host decides. MIDI grants are scoped to the requesting origin and strength.
+public struct ScriptPermissionKey: Hashable, Sendable {
     public let name: String
-    /// Serialized origin of the top-level document. A frame asks in the name of the page it is on.
+    /// Serialized top-level origin, as shown in the address bar.
     public let site: String
+    /// Serialized origin of the requesting document.
+    public let origin: String
+    public let sysex: Bool
+
+    func midi(sysex: Bool) -> Self {
+        Self(name: "midi", site: site, origin: origin, sysex: sysex)
+    }
+}
+
+public struct ScriptPermissionRequest: Sendable {
+    public let key: ScriptPermissionKey
+    public var name: String { key.name }
+    public var site: String { key.site }
     /// Whether the document had transient activation when it asked.
     public let hasTransientActivation: Bool
 
     public init(name: String, site: String, hasTransientActivation: Bool) {
-        self.name = name
-        self.site = site
+        self.init(
+            key: ScriptPermissionKey(name: name, site: site, origin: site, sysex: false),
+            hasTransientActivation: hasTransientActivation
+        )
+    }
+
+    init(key: ScriptPermissionKey, hasTransientActivation: Bool) {
+        self.key = key
         self.hasTransientActivation = hasTransientActivation
     }
 }
@@ -23,6 +42,8 @@ public struct ScriptPermissionRequest: Sendable {
 public protocol ScriptPermissionProvider: AnyObject, Sendable {
     /// The current answer for a top-level site, or nil when the host has no opinion and the engine default applies.
     func permissionState(for name: String, site: String) -> ScriptPermissionState?
+    /// Return the answer for this exact descriptor. The gate applies the MIDI permission hierarchy.
+    func permissionState(for key: ScriptPermissionKey) -> ScriptPermissionState?
     /// Asks the user. The completion is called exactly once with the resulting state
     /// (`.prompt` when the user dismissed without deciding).
     func requestPermission(
@@ -36,6 +57,12 @@ public protocol ScriptPermissionProvider: AnyObject, Sendable {
 }
 
 extension ScriptPermissionProvider {
+    public func permissionState(for key: ScriptPermissionKey) -> ScriptPermissionState? {
+        // A name-only provider cannot distinguish either MIDI strength or a delegated origin.
+        guard key.name != "midi" else { return nil }
+        return permissionState(for: key.name, site: key.site)
+    }
+
     public func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID { UUID() }
     public func removePermissionObserver(_ token: UUID) {}
 }
@@ -48,12 +75,13 @@ extension ScriptPermissionProvider {
 final class ScriptPermissionGate: ScriptMediaRequestQueue {
     var provider: (any ScriptPermissionProvider)? {
         didSet {
-            if let old = observedProvider, old === provider { return }
-            let hadProvider = observedProvider != nil || oldValue != nil
+            guard oldValue !== provider else { return }
+            // A new host must not join a prompt still open on the previous one.
+            waiting.removeAll()
             detachObserver()
-            guard let provider, changeHandler != nil else { return }
-            attachObserver(to: provider)
-            if hadProvider { changeInbox.post((), at: now()) }
+            guard changeHandler != nil else { return }
+            if let provider { attachObserver(to: provider) }
+            if oldValue != nil { changeInbox.post((), at: now()) }
         }
     }
     private let replies = ScriptMediaRequests<ScriptPermissionState>()
@@ -73,8 +101,8 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         }
     }
 
-    /// The host request that is open for a name.
-    private var waiting: [String: Waiting] = [:]
+    private var waiting: [ScriptPermissionKey: Waiting] = [:]
+    private let origin: () -> String
     private let site: () -> String
     private let isAllowed: (String) -> Bool
     private let hasTransientActivation: () -> Bool
@@ -83,11 +111,13 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
     /// - Parameter isAllowed: Whether the document may ask for a permission at all, by its name.
     init(
         site: @escaping () -> String,
+        origin: (() -> String)? = nil,
         isAllowed: @escaping (String) -> Bool = { _ in true },
         hasTransientActivation: @escaping () -> Bool,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         self.site = site
+        self.origin = origin ?? site
         self.isAllowed = isAllowed
         self.hasTransientActivation = hasTransientActivation
         self.now = now
@@ -152,9 +182,26 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
     }
 
     /// The current answer: denied when the document may not ask, and nil when the engine default applies.
-    func state(for name: String) -> ScriptPermissionState? {
-        guard isAllowed(name) else { return .denied }
-        return provider?.permissionState(for: name, site: site())
+    func state(for name: String, sysex: Bool = false) -> ScriptPermissionState? {
+        state(for: key(for: name, sysex: sysex))
+    }
+
+    private func key(for name: String, sysex: Bool) -> ScriptPermissionKey {
+        ScriptPermissionKey(name: name, site: site(), origin: origin(), sysex: sysex)
+    }
+
+    private func state(for key: ScriptPermissionKey) -> ScriptPermissionState? {
+        guard isAllowed(key.name) else { return .denied }
+        guard key.name == "midi" else { return provider?.permissionState(for: key) }
+        // Opaque origins all serialize as "null" and cannot share a grant, even under allow="midi *".
+        guard key.origin != "null", key.site != "null" else { return .denied }
+        guard let provider else { return nil }
+        let ordinary = provider.permissionState(for: key.midi(sysex: false))
+        if ordinary == .denied { return .denied }
+        if !key.sysex, ordinary == .granted { return .granted }
+        let exclusive = provider.permissionState(for: key.midi(sysex: true))
+        if key.sysex { return exclusive }
+        return exclusive == .granted ? .granted : ordinary
     }
 
     /// Returns a decided state, or nil when the engine default applies. When
@@ -162,29 +209,32 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
     /// document task with its reply; otherwise `decided` is never called.
     func resolve(
         _ name: String,
+        sysex: Bool = false,
         whenAsked decided: @escaping (ScriptPermissionState) -> Void
     ) -> ScriptPermissionState? {
-        guard let state = state(for: name) else { return nil }
+        let key = key(for: name, sysex: sysex)
+        guard let state = state(for: key) else { return nil }
         guard state == .prompt, let provider else { return state }
         let hasActivation = hasTransientActivation()
         // A request after a click may interrupt the user where an earlier one could not, so the host
         // hears about it.
-        if let open = waiting[name], open.hasActivation || !hasActivation {
+        if let open = waiting[key], open.hasActivation || !hasActivation {
             open.continuations.append(decided)
             return .prompt
         }
         let group = Waiting(hasActivation: hasActivation, decided)
-        waiting[name] = group
-        let request = replies.register { [weak self] state in
-            if self?.waiting[name] === group { self?.waiting[name] = nil }
-            for decided in group.continuations { decided(state) }
+        waiting[key] = group
+        let request = replies.register { [weak self, weak provider] reply in
+            guard let self else { return }
+            if self.waiting[key] === group { self.waiting[key] = nil }
+            // Ordinary access may have been denied while the SysEx prompt was open.
+            let staleGrant =
+                key.name == "midi" && reply == .granted
+                && (provider == nil || self.provider !== provider || self.state(for: key) == .denied)
+            for decided in group.continuations { decided(staleGrant ? .denied : reply) }
         }
         provider.requestPermission(
-            ScriptPermissionRequest(
-                name: name,
-                site: site(),
-                hasTransientActivation: hasActivation
-            )
+            ScriptPermissionRequest(key: key, hasTransientActivation: hasActivation)
         ) { [replies, now] state in
             replies.reply(state, for: request, at: now())
         }

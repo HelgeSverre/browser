@@ -35,18 +35,19 @@ struct ClientHintPolicyTests {
         #expect(!policy.allows(high, for: third))
     }
 
-    @Test func mediaCaptureFeaturesDefaultToSelfAndRespectDeclarations() {
+    @Test func deviceFeaturesDefaultToSelfAndRespectDeclarations() {
         let defaults = ClientHintPolicy(url: page)
-        #expect(defaults.allowsFeature("camera"))
-        #expect(defaults.allowsFeature("microphone"))
-        #expect(!defaults.allowsFeature("camera", for: HTTPOrigin(peer)))
-        #expect(!defaults.allowsFeature("microphone", for: HTTPOrigin(peer)))
+        for feature in ["camera", "microphone", "midi"] {
+            #expect(defaults.allowsFeature(feature))
+            #expect(!defaults.allowsFeature(feature, for: HTTPOrigin(peer)))
+        }
 
         let denied = ClientHintPolicy(
             url: page,
-            permissionsPolicy: ["camera=(), microphone=(\"https://media.example.test\")"]
+            permissionsPolicy: ["camera=(), midi=(), microphone=(\"https://media.example.test\")"]
         )
         #expect(!denied.allowsFeature("camera"))
+        #expect(!denied.allowsFeature("midi"))
         #expect(!denied.allowsFeature("microphone"))
         #expect(denied.allowsFeature("microphone", for: HTTPOrigin(peer)))
     }

@@ -32,6 +32,7 @@ package struct ClientHintPolicy: Sendable {
             "clipboard-read": false,
             "clipboard-write": false,
             "microphone": false,
+            "midi": false,
             "display-capture": false,
             "geolocation": false,
             "speaker-selection": false,
