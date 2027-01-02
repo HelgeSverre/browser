@@ -113,6 +113,17 @@ A normal launch opens no socket and writes no port file. With `--remote-debuggin
 
 Attaching and enabling domains change nothing that the page or the user can see (`AutomationPassiveTests` compares the window). What a client sets ends when it disconnects, detaches or ends its session: viewport, media, user agent, touch, geolocation, offline, cache, headers, blocked URLs, permissions, download choices and preload scripts.
 
+## MIDI permissions
+
+Use `Browser.setPermission` in CDP or `permissions.setPermission` in WebDriver BiDi. The same descriptor works for both. Omitting `sysex` requests ordinary MIDI. A System Exclusive grant also permits ordinary messages. An ordinary denial blocks both strengths.
+
+```jsonl
+{"id":1,"method":"Browser.setPermission","params":{"origin":"https://example.test","permission":{"name":"midi","sysex":true},"setting":"granted"}}
+{"id":2,"method":"permissions.setPermission","params":{"origin":"https://example.test","descriptor":{"name":"midi","sysex":true},"state":"prompt"}}
+```
+
+Use `granted`, `denied` or `prompt` for each strength. To address a delegated frame, pass the top-level origin as `origin` and the requesting origin as `embeddedOrigin`. The page must still delegate MIDI through Permissions Policy. `Browser.resetPermissions` clears all overrides. Automation leaves the saved site permissions unchanged.
+
 ## Supported protocol surface
 
 ### CDP 1.3 (`Sources/Automation/CDP/`)

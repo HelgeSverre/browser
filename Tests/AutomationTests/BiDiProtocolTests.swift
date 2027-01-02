@@ -404,8 +404,10 @@ private actor MockAutomationBackend: AutomationBackend {
         geolocationByTarget[targetId] = geolocation
     }
 
-    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
-        permissions.append("\(name)=\(state.rawValue)@\(origin ?? "*")")
+    func setPermission(_ permission: AutomationPermission, to state: ScriptPermissionState) async throws {
+        let name = permission.name + (permission.sysex ? "+sysex" : "")
+        let scope = (permission.origin ?? "*") + (permission.embeddedOrigin.map { "/" + $0 } ?? "")
+        permissions.append("\(name)=\(state.rawValue)@\(scope)")
     }
 
     func resetPermissions() async throws { permissions.append("reset") }
@@ -979,7 +981,22 @@ struct BiDiProtocolTests {
                 "descriptor": ["name": "geolocation"], "state": "granted", "origin": "https://example.test",
             ]
         )
-        #expect(await backend.permissions == ["geolocation=granted@https://example.test"])
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 81,
+            method: "permissions.setPermission",
+            params: [
+                "descriptor": ["name": "midi", "sysex": true], "state": "granted",
+                "origin": "https://example.test", "embeddedOrigin": "https://frame.test",
+            ]
+        )
+        #expect(
+            await backend.permissions == [
+                "geolocation=granted@https://example.test",
+                "midi+sysex=granted@https://example.test/https://frame.test",
+            ]
+        )
 
         _ = try await sendCommand(
             router,

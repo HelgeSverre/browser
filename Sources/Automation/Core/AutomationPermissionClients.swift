@@ -11,11 +11,11 @@ actor AutomationPermissionClients {
 
     init(_ backend: any AutomationBackend) { self.backend = backend }
 
-    func set(_ names: [String], to state: ScriptPermissionState, origin: String?, for client: UUID)
+    func set(_ permissions: [AutomationPermission], to state: ScriptPermissionState, for client: UUID)
         async throws
     {
         clients.insert(client)
-        for name in names { try await backend.setPermission(name, to: state, origin: origin) }
+        for permission in permissions { try await backend.setPermission(permission, to: state) }
         // A server cancels the commands of a client that disconnects, but one may still finish after
         // `release`.
         if Task.isCancelled || !clients.contains(client) { try await reset() }

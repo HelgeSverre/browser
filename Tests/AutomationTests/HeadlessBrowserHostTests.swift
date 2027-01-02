@@ -220,6 +220,103 @@ struct HeadlessBrowserHostTests {
         #expect(try await states() == .string("prompt prompt default"))
     }
 
+    @Test func anUnsetOrResetMIDIRequestCannotGrantHeadlessAccess() {
+        let permissions = AutomationPermissions()
+        let origin = "https://page.test"
+        let answers = Mutex<[ScriptPermissionState]>([])
+        func ask(_ sysex: Bool, frame: String? = nil) {
+            let request = ScriptPermissionRequest(
+                name: "midi",
+                site: origin,
+                origin: frame,
+                sysex: sysex,
+                hasTransientActivation: true
+            )
+            permissions.requestPermission(request) { state in answers.withLock { $0.append(state) } }
+        }
+        ask(false)
+        permissions.set("midi", to: .granted, origin: origin)
+        ask(true)
+        permissions.set(.init("midi", origin: origin, sysex: true), to: .granted)
+        ask(true)
+        ask(false, frame: "https://frame.test")
+        permissions.set("midi", to: .denied, origin: origin)
+        ask(true)
+        permissions.reset()
+        ask(false)
+        #expect(answers.withLock { $0 } == [.prompt, .prompt, .granted, .prompt, .denied, .prompt])
+    }
+
+    @Test func midiAutomationUpdatesLiveStatusesAndResetsWithoutPrompting() async throws {
+        let host = frameHost()
+        defer { Task { await host.closeBrowser() } }
+        let origin = "https://parent.example.test"
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: origin + "/",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        func evaluate(_ expression: String) async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: expression,
+                awaitPromise: true,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        let initial = try await evaluate(
+            """
+            Promise.all([false,true].map(sysex => navigator.permissions.query({name:"midi", sysex}))).then(pair => {
+              window.midiStates = () => pair.map(s => s.state).join();
+              window.changes = [];
+              pair.forEach(s => s.onchange = () => changes.push(s.state));
+              return midiStates();
+            })
+            """
+        )
+        #expect(initial == .string("prompt,prompt"))
+        func expectStates(_ pair: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while try await evaluate("midiStates()") != .string(pair) {
+                try #require(ContinuousClock.now < deadline, "Expected \(pair)")
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let strong = AutomationPermission("midi", origin: origin, sysex: true)
+        let frame = AutomationPermission(
+            "midi",
+            origin: origin,
+            embeddedOrigin: "https://frame.test",
+            sysex: true
+        )
+        try await host.setPermission(frame, to: .granted)
+        try await host.setPermission("midi", to: .granted, origin: origin)
+        try await expectStates("granted,prompt")
+        try await host.setPermission(strong, to: .denied)
+        try await expectStates("granted,denied")
+        try await host.setPermission(strong, to: .prompt)
+        try await expectStates("granted,prompt")
+        try await host.setPermission(strong, to: .granted)
+        try await expectStates("granted,granted")
+        try await host.setPermission("midi", to: .denied, origin: origin)
+        try await expectStates("denied,denied")
+        try await host.resetPermissions()
+        try await expectStates("prompt,prompt")
+        #expect(
+            try await evaluate("changes.join()")
+                == .string("granted,denied,prompt,granted,denied,denied,prompt,prompt")
+        )
+    }
+
     @Test func targetLifecycleNavigationHistoryAndDOMQueries() async throws {
         let host = HeadlessBrowserHost()
         defer { Task { await host.closeBrowser() } }

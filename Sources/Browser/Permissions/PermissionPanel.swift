@@ -270,18 +270,18 @@ final class PermissionPanel {
 
     private func pickAnswer(_ identifier: String, at index: Int) {
         guard let tab, case .site(let site) = subject,
-            let row = rows.first(where: { $0.capability.rawValue == identifier }),
+            let row = rows.first(where: { $0.identifier == identifier }),
             row.options.indices.contains(index)
         else { return }
+        let answer: SitePermissions.Answer?
         switch row.options[index].standing {
-        case .ask: tab.permissions.set(nil, for: row.capability, origin: site)
-        case .allowed: tab.permissions.set(.allow, for: row.capability, origin: site)
-        case .blocked:
-            tab.permissions.set(.block, for: row.capability, origin: site)
-            // Blocking a capability that runs now ends it.
-            tab.stopCapture([row.capability])
-        case .allowedThisVisit, .blockedThisVisit: break
+        case .ask: answer = nil
+        case .allowed: answer = .allow
+        case .blocked: answer = .block
+        case .allowedThisVisit, .blockedThisVisit: return
         }
+        tab.permissions.set(answer, for: row.capability, origin: site, embeddedOrigin: row.embeddedOrigin)
+        if answer == .block, row.capability.isCapture { tab.stopCapture([row.capability]) }
     }
 
     // MARK: - Preview

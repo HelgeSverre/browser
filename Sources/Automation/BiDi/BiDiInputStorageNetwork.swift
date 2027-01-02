@@ -497,7 +497,19 @@ extension BiDiRouter {
         guard let origin = params["origin"]?.stringValue else {
             throw AutomationError.invalidParams("Parameter 'origin' is required")
         }
-        try await permissionClients.set([name], to: state, origin: origin, for: client.id)
+        if name == "midi", let sysex = descriptor["sysex"], sysex.boolValue == nil {
+            throw AutomationError.invalidParams("Parameter 'sysex' must be a boolean")
+        }
+        if let embedded = params["embeddedOrigin"], embedded.stringValue == nil {
+            throw AutomationError.invalidParams("Parameter 'embeddedOrigin' must be a string")
+        }
+        let permission = AutomationPermission(
+            name,
+            origin: origin,
+            embeddedOrigin: params["embeddedOrigin"]?.stringValue,
+            sysex: descriptor["sysex"]?.boolValue ?? false
+        )
+        try await permissionClients.set([permission], to: state, for: client.id)
         return [:]
     }
 

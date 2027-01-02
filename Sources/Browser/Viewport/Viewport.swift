@@ -405,6 +405,14 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
+    /// Host callbacks and frame presentation can queue work even after the page went idle.
+    func documentTasksChanged() {
+        guard !inputPaused else { return }
+        recheckTasks = true
+        wake?.yield()
+        resumePageTasks()
+    }
+
     func resumePageTasks() {
         guard hasPage, pageTasks == nil else { return }
         // Navigation pauses the input queue. Reconcile the committed realm
@@ -675,7 +683,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             let (deadline, fetching) = await content.observeTasks(wake)
             if Task.isCancelled || !inputs.isEmpty { break }
             if let deadline, deadline <= .now { return true }
-            // A frame can be presented while the actor returns an idle snapshot.
+            // New work can arrive while the actor returns an idle snapshot.
             if recheckTasks { continue }
             guard deadline != nil || fetching else { return false }
             let alarm = deadline.map { time in
@@ -2053,11 +2061,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         if focusedTextControl != nil { inputContext?.invalidateCharacterCoordinates() }
         if frame.request.search == search { onSearchResults?(frame.searchResults) }
         // Resize listeners in any document can schedule work during layout.
-        if frame.taskDeadlineChanged && !inputPaused {
-            recheckTasks = true
-            wake?.yield()
-            resumePageTasks()
-        }
+        if frame.taskDeadlineChanged { documentTasksChanged() }
     }
 
     @objc private func scrollFromControl() {

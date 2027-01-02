@@ -12,20 +12,28 @@ final class PermissionLedger: @unchecked Sendable {
     @MainActor private let store: Store<SitePermissions>
     @MainActor private var observation: Profile.Observation?
     /// Called on the main actor after the remembered answers changed.
-    @MainActor var onChange: (() -> Void)?
+    @MainActor var onChange: ((SitePermissions, SitePermissions) -> Void)?
 
     @MainActor init(_ store: Store<SitePermissions>) {
         self.store = store
         answers = store.value
-        observation = store.observe { [weak self] _, new in
+        observation = store.observe { [weak self] old, new in
             guard let self else { return }
             self.lock.withLock { self.answers = new }
-            self.onChange?()
+            self.onChange?(old, new)
         }
     }
 
-    func answer(for capability: SitePermissions.Capability, site: String) -> SitePermissions.Answer? {
-        lock.withLock { answers.answer(for: capability, site: site) }
+    func answer(for capability: SitePermissions.Capability, scope: SitePermissions.Scope) -> SitePermissions
+        .Answer?
+    {
+        lock.withLock {
+            answers.answer(for: capability, site: scope.site, embeddedOrigin: scope.embeddedOrigin)
+        }
+    }
+
+    func embeddedOrigins(on site: String) -> [String] {
+        lock.withLock { answers.entries.compactMap { $0.site == site ? $0.embeddedOrigin : nil } }
     }
 
     func fallback(for capability: SitePermissions.Capability) -> SitePermissions.Fallback {
@@ -39,12 +47,12 @@ final class PermissionLedger: @unchecked Sendable {
     @MainActor func set(
         _ answer: SitePermissions.Answer?,
         for capability: SitePermissions.Capability,
-        site: String
+        scope: SitePermissions.Scope
     ) {
         if let answer {
-            store.remember(answer, for: capability, site: site)
+            store.remember(answer, for: capability, site: scope.site, embeddedOrigin: scope.embeddedOrigin)
         } else {
-            store.forget(capability, site: site)
+            store.forget(capability, site: scope.site, embeddedOrigin: scope.embeddedOrigin)
         }
     }
 }

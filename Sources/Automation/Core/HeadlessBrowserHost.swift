@@ -839,8 +839,10 @@ public actor HeadlessBrowserHost: AutomationBackend {
         await target.setGeolocation(geolocation)
     }
 
-    public func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
-        permissions.set(name, to: state, origin: origin)
+    public func setPermission(_ permission: AutomationPermission, to state: ScriptPermissionState)
+        async throws
+    {
+        permissions.set(permission, to: state)
     }
 
     public func resetPermissions() async throws {

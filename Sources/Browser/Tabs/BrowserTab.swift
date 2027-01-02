@@ -224,6 +224,7 @@ final class BrowserTab: Hashable {
         viewport.mediaMenuHooks.saveFolder = { [weak self] in self?.downloadFolder }
         permissions.onChange = { [weak self] in
             guard let self else { return }
+            viewport.documentTasksChanged()
             host?.tab(self, changed: .permissions)
         }
         viewport.onDocumentUpdate = { [weak self] update in

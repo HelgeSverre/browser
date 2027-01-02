@@ -71,20 +71,28 @@ extension CDPRouter {
 
         case "grantPermissions":
             let origin = try params.optionalString("origin")
-            let names = try params.requireStringArray("permissions")
-                .flatMap(AutomationPermissions.names(forProtocolType:))
-            try await permissionClients.set(names, to: .granted, origin: origin, for: context.clientId)
+            let permissions = try params.requireStringArray("permissions").flatMap { type in
+                AutomationPermissions.names(forProtocolType: type).map {
+                    AutomationPermission($0, origin: origin, sysex: type == "midiSysex")
+                }
+            }
+            try await permissionClients.set(permissions, to: .granted, for: context.clientId)
             return .object([:])
 
         case "setPermission":
-            guard let name = try params.requireObject("permission")["name"]?.stringValue else {
-                throw CDPError.invalidParams("Parameter 'permission' requires a name")
-            }
+            let descriptor = CDPParams(try params.requireObject("permission"))
+            let name = try descriptor.requireString("name")
             guard let state = ScriptPermissionState(rawValue: try params.requireString("setting")) else {
                 throw CDPError.invalidParams("Parameter 'setting' must be granted, denied or prompt")
             }
             let origin = try params.optionalString("origin")
-            try await permissionClients.set([name], to: state, origin: origin, for: context.clientId)
+            let permission = AutomationPermission(
+                name,
+                origin: origin,
+                embeddedOrigin: try params.optionalString("embeddedOrigin"),
+                sysex: try descriptor.optionalBool("sysex") ?? false
+            )
+            try await permissionClients.set([permission], to: state, for: context.clientId)
             return .object([:])
 
         case "resetPermissions":
