@@ -196,7 +196,8 @@ extension ScriptBridge {
         if isRendered && !affectsSheets {
             if node.isText {
                 previousChildren =
-                    clientGeometry?.hasCurrentLayout == true ? targetParent.children : nil
+                    canRetainCharacterDataChange(on: node, replacingWith: text)
+                        && clientGeometry?.hasRetainedLayout == true ? targetParent.children : nil
             } else {
                 previousChildren = previous
             }

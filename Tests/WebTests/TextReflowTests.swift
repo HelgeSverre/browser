@@ -1,0 +1,169 @@
+import DOM
+import Foundation
+import Graphics
+import JavaScript
+import Layout
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite("Text reflow retention")
+struct TextReflowTests {
+    @Test func textThatChangesEmptinessOrAutoDirectionRebuilds() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                span:empty { display:block; width:80px }
+                span:dir(rtl) { text-align:right }
+                </style><span id=empty>x</span><span id=direction dir=auto>a</span>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        let size = CGSize(width: 200, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        _ = initial.paint(scroll: 0)
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        _ = try context.evaluate(
+            """
+            document.querySelector('#empty').firstChild.data = '';
+            document.querySelector('#empty').getBoundingClientRect().width;
+            """
+        )
+        #expect(trace.entries.last?.kind == .full)
+
+        _ = try context.evaluate(
+            """
+            document.querySelector('#direction').firstChild.data = 'א';
+            document.querySelector('#direction').getBoundingClientRect().width;
+            """
+        )
+        #expect(trace.entries.last?.kind == .full)
+    }
+
+    @Test func retainedTextReflowComposesWithIndependentStyleWrites() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; font: 16px sans-serif; }
+                  #outer { display: flex; width: 220px; }
+                  #grid { display: grid; position: relative; width: 130px; }
+                  #label { display: block; overflow-wrap: anywhere; }
+                  #marker { position: absolute; left: 0; top: 0; width: 8px; height: 8px; }
+                  #surface { position: absolute; left: 0; top: 12px; width: 8px; background: black; }
+                  #following { margin: 0; }
+                </style>
+                <div id=outer><main id=grid><span id=label>one</span><button id=marker></button><canvas id=surface></canvas></main><p id=following>following</p></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        let size = CGSize(width: 240, height: 200)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        _ = initial.paint(scroll: 0)
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        _ = try context.evaluate(
+            """
+            const marker = document.querySelector('#marker');
+            const surface = document.querySelector('#surface');
+            const label = document.querySelector('#label');
+            marker.style.left = '36px';
+            surface.style.left = '24px';
+            label.setAttribute('aria-valuenow', '1');
+            label.setAttribute('aria-valuetext', 'one');
+            label.firstChild.data = 'a label long enough to wrap onto a second line';
+            [label.getBoundingClientRect().height, marker.getBoundingClientRect().left,
+             surface.getBoundingClientRect().left, label.getAttribute('aria-valuetext')].join(',');
+            """
+        )
+        #expect(trace.entries.last?.kind == .text)
+        let retained = try #require(page.clientGeometry?.interactionLayout())
+        let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(retained, fresh, document: page.document)
+
+        // nodeValue follows the same retained path after the updated tree has
+        // been presented, including the independent style batch before it.
+        let presented = page.makeLayout(viewport: size)
+        _ = presented.paint(scroll: 0)
+        _ = try context.evaluate(
+            """
+            marker.style.left = '72px';
+            surface.style.left = '42px';
+            label.setAttribute('aria-valuenow', '2');
+            label.setAttribute('aria-valuetext', 'two');
+            label.firstChild.nodeValue = 'short';
+            label.getBoundingClientRect().height;
+            """
+        )
+        #expect(trace.entries.last?.kind == .text)
+        let retainedAgain = try #require(page.clientGeometry?.interactionLayout())
+        let freshAgain = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(retainedAgain, freshAgain, document: page.document)
+    }
+
+    @Test func presentedTextCandidateAppliesWithoutAnIntermediateGeometryRead() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                main { display:grid; position:relative; width:120px }
+                span { display:block }
+                i { position:absolute; top:0; left:0; width:4px; height:4px }
+                </style><main><i id=marker></i><span id=label>one</span></main>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        let size = CGSize(width: 180, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        func presentInitialFrame() {
+            let layout = page.makeLayout(viewport: size)
+            _ = layout.paint(scroll: 0)
+        }
+        presentInitialFrame()
+        let context = try #require(try page.scriptRealm(using: session)).context
+        _ = try context.evaluate(
+            """
+            document.querySelector('#marker').style.left = '40px';
+            document.querySelector('#label').firstChild.data = 'two';
+            """
+        )
+        #expect(trace.entries.isEmpty)
+        let retained = page.makeLayout(viewport: size).paint(scroll: 0)
+        let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(retained, fresh, document: page.document)
+        #expect(trace.entries.isEmpty)
+    }
+
+    private func assertMatchesFreshLayout(_ retained: LayoutResult, _ fresh: LayoutResult, document: Node) {
+        let retainedText = retained.displayList.commands.compactMap { command -> (String, Color, CGPoint)? in
+            guard case .text(let value, _, let color, let origin, _) = command else { return nil }
+            return (value, color, origin)
+        }
+        let freshText = fresh.displayList.commands.compactMap { command -> (String, Color, CGPoint)? in
+            guard case .text(let value, _, let color, let origin, _) = command else { return nil }
+            return (value, color, origin)
+        }
+        #expect(retainedText.elementsEqual(freshText, by: ==))
+        for node in document.descendants {
+            let id = ObjectIdentifier(node)
+            #expect(retained.frames[id] == fresh.frames[id])
+        }
+        #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+        #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+    }
+}
