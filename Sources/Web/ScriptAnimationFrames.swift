@@ -8,9 +8,12 @@ final class ScriptAnimationFrames {
         let callback: JSCallback
     }
 
+    /// The standard script task budget also remains 60 Hz. Visible rendering
+    /// cadence is tracked separately below.
     static let interval = Duration.seconds(1.0 / 60)
     private let clock: PerformanceClock
     private let supported: () -> Bool
+    private var frameInterval = ScriptAnimationFrames.interval
     private var lastHandle: UInt32 = 0
     private var pending: [Request] = []
     private var revealRequested = false
@@ -21,6 +24,20 @@ final class ScriptAnimationFrames {
     init(clock: PerformanceClock, supported: @escaping () -> Bool = { true }) {
         self.clock = clock
         self.supported = supported
+    }
+
+    /// The visible host supplies its current display cadence. Detached and
+    /// headless documents retain the interoperable 60 Hz fallback.
+    func setInterval(_ next: Duration?) {
+        let next = next ?? Self.interval
+        guard next > .zero, next != frameInterval else { return }
+        frameInterval = next
+        // A rate transition begins a fresh cadence. Preserve a deadline that
+        // is already sooner so changing displays never postpones a callback.
+        earliestNextFrame = nil
+        if let deadline = nextDeadline {
+            nextDeadline = min(deadline, clock.now() + next)
+        }
     }
 
     private func requireOwner() throws {
@@ -57,7 +74,7 @@ final class ScriptAnimationFrames {
         let now = clock.now()
         // Work in a callback or its microtasks uses part of the frame interval.
         // After a missed opportunity, queue one fresh frame without catching up.
-        nextDeadline = earliestNextFrame.map { max(now, $0) } ?? now + Self.interval
+        nextDeadline = earliestNextFrame.map { max(now, $0) } ?? now + frameInterval
     }
 
     /// Cancelling a script callback must not cancel the document's reveal.
@@ -92,8 +109,8 @@ final class ScriptAnimationFrames {
         // A late wake spends part of the next frame's budget. Keep the
         // scheduled cadence unless a whole opportunity has already passed,
         // in which case start a fresh interval without replaying missed frames.
-        let next = deadline + Self.interval
-        earliestNextFrame = next > instant ? next : instant + Self.interval
+        let next = deadline + frameInterval
+        earliestNextFrame = next > instant ? next : instant + frameInterval
         let timestamp = timestamp(at: instant)
         // Snapshot this opportunity in reverse so each callback can be removed
         // before invocation. Cancellation still sees the rest of the batch.
@@ -105,7 +122,7 @@ final class ScriptAnimationFrames {
             if context.interruptionRequested {
                 pending.insert(contentsOf: delivering.reversed(), at: 0)
                 delivering.removeAll()
-                nextDeadline = clock.now() + Self.interval
+                nextDeadline = clock.now() + frameInterval
                 return
             }
             let request = delivering.removeLast()
@@ -117,5 +134,11 @@ final class ScriptAnimationFrames {
             // The event loop performs the final checkpoint at the end of the task.
             if !delivering.isEmpty { events.afterCallback() }
         }
+    }
+}
+
+extension ScriptBridge {
+    func setAnimationFrameInterval(_ interval: Duration?) {
+        animationFrames.setInterval(interval)
     }
 }

@@ -199,6 +199,7 @@ actor Content {
     var automationState: LiveContentAutomation?
     private var layout: LayoutEngine?
     private var paintedLayout: LayoutEngine?
+    private var animationFrameInterval: Duration?
     private var textSelection = ViewportSelection()
     nonisolated let compositor = WindowCompositor()
     nonisolated let visibility = Page.Visibility()
@@ -365,6 +366,7 @@ actor Content {
         page?.unload(session: session, replacingWith: loaded)
         page?.close()
         page = loaded
+        loaded.setAnimationFrameInterval(animationFrameInterval)
         loaded.checkSpelling = { text, reply in
             Task { @MainActor in
                 NSSpellChecker.shared.requestChecking(
@@ -449,6 +451,14 @@ actor Content {
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
         page?.observeTasks(wake, waitForPaint: true) ?? (nil, false)
+    }
+
+    /// Store the current window cadence before navigation so the document that
+    /// arrives next does not spend its first animation frame at the fallback rate.
+    func setAnimationFrameInterval(_ interval: Duration?) {
+        guard animationFrameInterval != interval else { return }
+        animationFrameInterval = interval
+        page?.setAnimationFrameInterval(interval)
     }
 
     /// The console of the document shown. Another document has another one.

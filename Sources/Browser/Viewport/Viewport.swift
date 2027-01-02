@@ -699,6 +699,24 @@ final class Viewport: NSView, NSMenuItemValidation {
         return !Task.isCancelled
     }
 
+    private var screenAnimationFrameInterval: Duration? {
+        guard !isHiddenOrHasHiddenAncestor,
+            let interval = window?.screen?.minimumRefreshInterval,
+            interval.isFinite, interval > 0
+        else { return nil }
+        return .seconds(interval)
+    }
+
+    /// A display move or mode change updates the visible document cadence.
+    /// Headless and detached documents retain the Web fallback.
+    private func updateDocumentAnimationFrameInterval() {
+        let interval = screenAnimationFrameInterval
+        Task { [weak self, content] in
+            await content.setAnimationFrameInterval(interval)
+            self?.wake?.yield()
+        }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         requestFrame()
@@ -744,6 +762,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard let window else {
             screenMetrics = nil
             webExposedScreenArea = nil
+            updateDocumentAnimationFrameInterval()
             return
         }
         center.addObserver(self, selector: #selector(displayChanged), name: changed, object: window)
@@ -756,15 +775,18 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func viewDidHide() {
         super.viewDidHide()
         updateAnimationLink()
+        updateDocumentAnimationFrameInterval()
     }
 
     override func viewDidUnhide() {
         super.viewDidUnhide()
         updateAnimationLink()
+        updateDocumentAnimationFrameInterval()
     }
 
     @objc private func displayChanged() {
         screenMetrics = window?.screen?.webMetrics
+        updateDocumentAnimationFrameInterval()
         updateWebExposedScreenArea()
         requestFrame()
     }
