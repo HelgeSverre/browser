@@ -607,9 +607,34 @@ struct DOMRectTests {
                 session: session
             )
         )
-        #expect(multipleTargets.retainedStyleMutation == nil)
+        #expect(multipleTargets.retainedStyleMutation != nil)
         #expect(multipleTargets.applyLayout(to: &layout))
-        #expect(layout == nil)
+        let retained = try #require(layout)
+        let retainedPaint = retained.paint(scroll: 0)
+        let freshPaint = page.buildLayout(
+            viewport: viewport,
+            scale: 1,
+            scrollbarStyle: .overlay
+        ).paint(scroll: 0)
+        func textRuns(_ result: LayoutResult) -> [(String, Color, CGPoint)] {
+            result.displayList.commands.compactMap {
+                guard case .text(let value, _, let color, let origin, _) = $0 else { return nil }
+                return (value, color, origin)
+            }
+        }
+        // A new layout creates new pseudo-element nodes, so compare DOM frames by
+        // identity and compare the generated content by its painted output.
+        for node in page.document.descendants {
+            let id = ObjectIdentifier(node)
+            #expect(retainedPaint.frames[id] == freshPaint.frames[id])
+        }
+        #expect(textRuns(retainedPaint).elementsEqual(textRuns(freshPaint), by: ==))
+        #expect(retainedPaint.hitRegions.map(\.rect) == freshPaint.hitRegions.map(\.rect))
+        let retainedFills = retainedPaint.displayList.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(retainedFills.contains(Color(20.0 / 255, 40.0 / 255, 60.0 / 255, 1)))
     }
 
     @Test func workersConvertInputsAndRecomputeSignedBounds() async {
