@@ -189,6 +189,29 @@ struct TextReflowTests {
         let marker = try #require(page.document.descendants.first { $0["id"] == "marker" })
         #expect(retained.frames[ObjectIdentifier(marker)]?.origin.x == 44)
         #expect(retained.displayList.commands.contains { if case .image = $0 { true } else { false } })
+
+        // A second safe batch must reuse the matches retained from the first
+        // update. The changed controls and label still need new matches.
+        let presented = page.makeLayout(viewport: size)
+        _ = presented.paint(scroll: 0)
+        _ = try context.evaluate(
+            """
+            (() => {
+              const one = document.querySelector('#one'), two = document.querySelector('#two');
+              one.classList.remove('active'); two.classList.add('active');
+              one.setAttribute('aria-pressed', 'false'); two.setAttribute('aria-pressed', 'true');
+              document.querySelector('#label').firstChild.data = 'short again';
+              document.querySelector('#marker').style.left = '88px';
+              document.querySelector('#surface').getContext('2d').fillRect(0, 0, 1, 1);
+            })();
+            """
+        )
+        let retainedAgain = page.makeLayout(viewport: size)
+        #expect(retainedAgain === presented)
+        let paintedAgain = retainedAgain.paint(scroll: 0)
+        let freshAgain = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(paintedAgain, freshAgain, document: page.document)
+        #expect(paintedAgain.frames[ObjectIdentifier(marker)]?.origin.x == 88)
     }
 
     @Test(arguments: [true, false])
