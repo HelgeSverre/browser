@@ -160,13 +160,14 @@ struct BrowserAudioVoiceProcessing: Equatable, Sendable {
                 UInt32(MemoryLayout<UInt32>.size)
             )
         )
+        // Voice Processing I/O has separate devices for playback (bus 0) and capture (bus 1).
         var deviceID = deviceID
         try check(
             AudioUnitSetProperty(
                 unit,
                 kAudioOutputUnitProperty_CurrentDevice,
                 kAudioUnitScope_Global,
-                0,
+                1,
                 &deviceID,
                 UInt32(MemoryLayout<AudioDeviceID>.size)
             )
@@ -180,6 +181,19 @@ struct BrowserAudioVoiceProcessing: Equatable, Sendable {
                 1,
                 &format,
                 UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+            )
+        )
+        // The echo reference and microphone must run at the same client rate.
+        // Keep the playback device's channel layout and sample format.
+        var rate = format.mSampleRate
+        try check(
+            AudioUnitSetProperty(
+                unit,
+                kAudioUnitProperty_SampleRate,
+                kAudioUnitScope_Input,
+                0,
+                &rate,
+                UInt32(MemoryLayout<Float64>.size)
             )
         )
         try apply(to: unit)
@@ -324,7 +338,7 @@ final class BrowserVoiceInput: @unchecked Sendable {
         lock.withLock { self.settings = settings }
     }
 
-    private static func makeVoiceProcessingUnit() throws -> AudioUnit {
+    static func makeVoiceProcessingUnit() throws -> AudioUnit {
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_VoiceProcessingIO,

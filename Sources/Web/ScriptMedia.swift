@@ -146,6 +146,8 @@ public enum ScriptMediaCaptureError: Error, Sendable {
     case notAllowed
     case notFound
     case notReadable
+    /// The selected microphone's processing unit failed before capture started.
+    case audioProcessingUnavailable
 }
 
 /// The document a media request comes from. The user sees and answers for its site, while the
@@ -198,6 +200,34 @@ public protocol ScriptMediaCaptureProvider: AnyObject, Sendable {
     ) throws -> [(
         kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
     )]
+}
+
+extension ScriptMediaCaptureProvider {
+    fileprivate func capture(
+        _ requests: [ScriptMediaCaptureKind: MediaConstraints],
+        devices: [ScriptMediaDevice],
+        requester: ScriptMediaRequester
+    ) throws -> [(
+        kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
+    )] {
+        let kinds = Set(requests.keys)
+        var selections: [ScriptMediaCaptureKind: ScriptCaptureSelection] = [:]
+        for (kind, request) in requests {
+            selections[kind] = try request.select(from: devices.filter { $0.kind == kind })
+        }
+        do {
+            return try startCapture(for: kinds, requester: requester, selections: selections)
+        } catch ScriptMediaCaptureError.audioProcessingUnavailable {
+            // Keep the selected microphone and reapply all requirements to its remaining modes.
+            guard let request = requests[.audio], let selected = selections[.audio],
+                selected.audio?.echoCancellation == true,
+                let device = devices.first(where: { $0.kind == .audio && $0.deviceID == selected.deviceID }),
+                let fallback = try? request.select(from: [device], unprocessedAudioOnly: true)
+            else { throw ScriptMediaCaptureError.notReadable }
+            selections[.audio] = fallback
+            return try startCapture(for: kinds, requester: requester, selections: selections)
+        }
+    }
 }
 
 public struct ScriptMediaDevice: Sendable {
@@ -1431,16 +1461,10 @@ enum ScriptMedia {
                                 kinds: kinds,
                                 requester: requester
                             )
-                            var selections: [ScriptMediaCaptureKind: ScriptCaptureSelection] = [:]
-                            for (kind, request) in requests {
-                                selections[kind] = try request.select(
-                                    from: devices.filter { $0.kind == kind }
-                                )
-                            }
-                            let captures = try provider.startCapture(
-                                for: kinds,
-                                requester: requester,
-                                selections: selections
+                            let captures = try provider.capture(
+                                requests,
+                                devices: devices,
+                                requester: requester
                             )
                             let tracks = captures.map { capture in
                                 let device = devices.first {
@@ -1546,7 +1570,8 @@ enum ScriptMedia {
         return switch error as? ScriptMediaCaptureError {
         case .notAllowed: JSHostException("NotAllowedError", "Media capture was not granted")
         case .notFound: JSHostException("NotFoundError", "No requested media input is available")
-        case .notReadable: JSHostException("NotReadableError", "The requested media input is unavailable")
+        case .notReadable, .audioProcessingUnavailable:
+            JSHostException("NotReadableError", "The requested media input is unavailable")
         case nil: error
         }
     }

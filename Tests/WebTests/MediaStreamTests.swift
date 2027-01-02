@@ -51,6 +51,7 @@ struct MediaStreamTests {
         private let recordedRequesters = Mutex<[ScriptMediaRequester]>([])
         var requesters: [ScriptMediaRequester] { recordedRequesters.withLock { $0 } }
         let source = TestCaptureSource()
+        var processingAvailable = true
         private(set) var selectedDeviceIDs: [ScriptMediaCaptureKind: String] = [:]
         private let completesOnBackgroundQueue: Bool
 
@@ -119,6 +120,9 @@ struct MediaStreamTests {
             source: (any ScriptMediaCaptureSource)?
         )] {
             selectedDeviceIDs = selections.mapValues(\.deviceID)
+            if !processingAvailable, selections[.audio]?.audio?.echoCancellation == true {
+                throw ScriptMediaCaptureError.audioProcessingUnavailable
+            }
             source.videoSettings = selections[.video]?.video
             source.audioSettings = selections[.audio]?.audio
             return kinds.map { ($0, selectedDeviceIDs[$0] ?? "first", "Test input", source) }
@@ -407,6 +411,39 @@ struct MediaStreamTests {
         #expect(page.title == "live")
         #expect(provider.source.stopped)
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func unavailableProcessingRespectsRequiredAudioConstraints() async throws {
+        let provider = TestCaptureProvider(granted: true)
+        provider.processingAvailable = false
+        let page = Page(
+            html: """
+                <script>
+                async function capture(options) {
+                  try {
+                    const audio = {deviceId: {exact: "second"}, ...options};
+                    const stream = await navigator.mediaDevices.getUserMedia({audio});
+                    const track = stream.getAudioTracks()[0];
+                    const settings = track.getSettings();
+                    track.stop();
+                    return [settings.deviceId, settings.echoCancellation, settings.noiseSuppression].join();
+                  } catch (e) { return e.name; }
+                }
+                (async () => {
+                  document.title = [
+                    await capture({echoCancellation: true}),
+                    await capture({echoCancellation: {exact: true}}),
+                    await capture({echoCancellation: true, noiseSuppression: {exact: true}})
+                  ].join("|");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "second,false,false|NotReadableError|NotReadableError")
     }
 
     @Test func audioSettingsRespectRequiredFormatsAndSharedSourceProcessing() async throws {

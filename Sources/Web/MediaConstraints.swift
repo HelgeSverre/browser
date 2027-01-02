@@ -130,7 +130,8 @@ struct MediaConstraints {
         from devices: [ScriptMediaDevice],
         current: ScriptVideoSettings? = nil,
         currentAudio: ScriptAudioSettings? = nil,
-        sharing: [MediaConstraints] = []
+        sharing: [MediaConstraints] = [],
+        unprocessedAudioOnly: Bool = false
     ) throws -> ScriptCaptureSelection {
         guard let first = devices.first else { throw ScriptMediaCaptureError.notFound }
         let video = first.kind == .video
@@ -142,6 +143,7 @@ struct MediaConstraints {
                 ? [Candidate(device: device)]
                 : device.videoModes.map { Candidate(device: device, mode: $0) }
         }
+        if unprocessedAudioOnly { candidates.removeAll { $0.audio?.echoCancellation != false } }
         var needsMode = false
         func filter(_ set: MediaConstraintSet, advanced: Bool) throws(UnsatisfiedConstraint) {
             // Apply requirements in a stable order. The constraint which

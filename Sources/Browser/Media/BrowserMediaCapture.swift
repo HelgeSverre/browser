@@ -429,7 +429,9 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
         }
         if let videoDevice { currentVideoSettings = activeVideoSettings(for: videoDevice) }
         if let settings = requestedAudioSettings, settings.echoCancellation == true {
-            try startVoiceInput(settings)
+            do { try startVoiceInput(settings) } catch {
+                throw ScriptMediaCaptureError.audioProcessingUnavailable
+            }
         } else {
             queue.async { [weak self] in self?.session.startRunning() }
         }
