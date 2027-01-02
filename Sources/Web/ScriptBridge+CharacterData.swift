@@ -28,7 +28,7 @@ extension ScriptBridge {
         // ordinary rebuild when an ancestor computes its direction from text.
         guard node.isText, node.domData.text.isEmpty == text.text.isEmpty,
             let parent = node.parent,
-            !([parent] + parent.elementAncestors).contains(where: { element in
+            !parent.elementAncestors.contains(where: { element in
                 element.tag == "bdi" || element["dir"]?.asciiLowercased == "auto"
             })
         else { return false }

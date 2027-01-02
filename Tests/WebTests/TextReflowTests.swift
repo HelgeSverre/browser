@@ -18,7 +18,9 @@ struct TextReflowTests {
                 <!doctype html><style>
                 span:empty { display:block; width:80px }
                 span:dir(rtl) { text-align:right }
-                </style><span id=empty>x</span><span id=direction dir=auto>a</span>
+                b { display:block; width:110px }
+                span:empty + b { width:55px }
+                </style><span id=empty>x</span><b>after</b><span id=direction dir=auto>a</span>
                 """,
             url: URL(string: "https://example.test/")!
         )
@@ -42,6 +44,22 @@ struct TextReflowTests {
         assertMatchesFreshLayout(retainedEmpty, freshEmpty, document: page.document)
         let empty = try #require(page.document.descendants.first { $0["id"] == "empty" })
         #expect(retainedEmpty.frames[ObjectIdentifier(empty)]?.width == 80)
+        let widths = try context.evaluate(
+            """
+            const label = document.querySelector('#empty'), sibling = label.nextElementSibling;
+            const read = () => sibling.getBoundingClientRect().width;
+            const observed = [read()];
+            label.textContent = 'other';
+            observed.push(read());
+            label.firstChild.data = 'updated';
+            label.firstChild.nodeValue = '';
+            observed.push(read());
+            label.firstChild.nodeValue = 'x';
+            observed.push(read());
+            observed.join(',');
+            """
+        )
+        #expect(widths.description == "55,110,55,110")
 
         _ = try context.evaluate(
             """
