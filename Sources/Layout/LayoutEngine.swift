@@ -1015,11 +1015,10 @@ public final class LayoutEngine {
         selectorTargets: Set<ObjectIdentifier>,
         hasClassMutation: Bool,
         classNames: Set<String>,
-        attributeNames: Set<String>,
-        usesQuirksMode: Bool
+        attributeNames: Set<String>
     ) -> GeometryStyleUpdate {
         let targets = inlineStyleTargets.union(selectorTargets)
-        guard !targets.isEmpty, !usesQuirksMode, !needsRebuildForPaint,
+        guard !targets.isEmpty, !needsRebuildForPaint,
             !engine.hasQueryContainers, !engine.hasAutoContentVisibility,
             engine.timeline?.needsBoxSync != true,
             !hasClassMutation || !classNames.isEmpty,

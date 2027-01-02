@@ -107,6 +107,12 @@ final class ScriptBridge {
                 }
                 if inlineStyleTargets.isEmpty { return layout.updateForGeometry() }
             }
+            if usesQuirksMode, inlineStyleTargets.isEmpty, selectorMutations.count == 1,
+                let mutation = selectorMutations.values.first, mutation.hasClassMutation,
+                mutation.attributeNames.isEmpty
+            {
+                return layout.updateForGeometry()
+            }
             if inlineStyleTargets.isEmpty, selectorMutations.count == 1,
                 let (target, mutation) = selectorMutations.first,
                 mutation.attributeNames.isEmpty,
@@ -127,8 +133,7 @@ final class ScriptBridge {
                 },
                 attributeNames: selectorMutations.values.reduce(into: Set<String>()) {
                     $0.formUnion($1.attributeNames)
-                },
-                usesQuirksMode: usesQuirksMode
+                }
             )
         }
     }

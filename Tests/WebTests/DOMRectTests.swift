@@ -908,6 +908,7 @@ struct DOMRectTests {
                   #card.wide { width: 180px; }
                   #card.linked + #sibling { width: 90px; }
                   #outer.\(quirks ? "MARKED" : "marked") #card { width: 210px; }
+                  #outer.ACTIVE #sibling { width: 85px; }
                   #outer:has(#card.flagged) #sibling { width: 70px; }
                   #sibling { width: 30px; height: 20px; }
                 </style>
@@ -970,6 +971,25 @@ struct DOMRectTests {
             ).description == "70"
         )
         #expect(trace.count == 5)
+
+        if quirks {
+            // A mixed-case ancestor class participates in the descendant's
+            // selector in quirks mode. A second direct class write makes this
+            // a batch, which must still rebuild instead of retaining the
+            // sibling's stale match.
+            #expect(
+                try context.evaluate(
+                    """
+                    (() => {
+                      document.querySelector('#outer').classList.add('active');
+                      document.querySelector('#card').classList.remove('flagged');
+                      return document.querySelector('#sibling').getBoundingClientRect().width;
+                    })();
+                    """
+                ).description == "85"
+            )
+            #expect(trace.count == 6)
+        }
     }
 
     @Test func independentButtonStylesReuseTheRetainedLayout() async throws {
