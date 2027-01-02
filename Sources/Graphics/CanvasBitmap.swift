@@ -226,28 +226,75 @@ package struct CanvasStroke {
 /// A canvas stores premultiplied sRGB bytes in row order. Each display list gets
 /// an immutable image, even when a later script overwrites part of the canvas.
 package final class CanvasBitmap {
+    /// CGContext does not own its caller-provided memory. Snapshots retain this
+    /// object through their data provider, while a later mutation switches the
+    /// canvas to a private copy.
+    private final class PixelStorage {
+        let count: Int
+        let bytes: UnsafeMutableRawPointer
+        var context: CGContext?
+
+        init(count: Int) {
+            self.count = count
+            bytes = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 16)
+            bytes.initializeMemory(as: UInt8.self, repeating: 0, count: count)
+        }
+
+        init(copying other: PixelStorage) {
+            count = other.count
+            bytes = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 16)
+            bytes.copyMemory(from: other.bytes, byteCount: count)
+        }
+
+        deinit {
+            context = nil
+            bytes.deallocate()
+        }
+    }
+
     private static let format = CGBitmapInfo(
         rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
     )
     private let width: Int
     private let height: Int
-    private var pixels = Data()
+    // A canvas can be drawn many times before its next presentation. Keeping a
+    // bitmap context avoids rebuilding Core Graphics state for every primitive.
+    // The storage is explicitly copied when a displayed image needs to retain
+    // the prior pixels, matching canvas snapshot semantics.
+    private var pixels: PixelStorage?
     private var snapshot: CGImage?
 
     // After a full clear every row is identical. Keep just one until a
     // nonuniform draw, pixel write or snapshot needs the full bitmap.
-    private var hasRepeatedRow: Bool { height > 1 && pixels.count == width * 4 }
+    private var hasRepeatedRow: Bool { height > 1 && pixels?.count == width * 4 }
+
+    private var hasPixels: Bool { pixels != nil }
+
+    /// Keep a previously returned image immutable while a later draw changes
+    /// the canvas. A context points at one storage allocation, so it follows
+    /// the copied pixels rather than an image's retained allocation.
+    private func prepareForMutation() {
+        guard snapshot != nil else { return }
+        if let pixels { self.pixels = PixelStorage(copying: pixels) }
+        snapshot = nil
+    }
+
+    private func replacePixels(length: Int) {
+        pixels = PixelStorage(count: length)
+    }
 
     private func expandRows() {
         guard hasRepeatedRow else { return }
+        prepareForMutation()
         let stride = width * 4
-        pixels.count = stride * height
-        pixels.withUnsafeMutableBytes { bytes in
-            guard let base = bytes.baseAddress else { return }
-            for row in 1..<height {
-                base.advanced(by: row * stride).copyMemory(from: base, byteCount: stride)
-            }
+        guard let pixels else { return }
+        let expanded = PixelStorage(count: stride * height)
+        let base = expanded.bytes
+        base.copyMemory(from: pixels.bytes, byteCount: stride)
+        for row in 1..<height {
+            base.advanced(by: row * stride).copyMemory(from: pixels.bytes, byteCount: stride)
         }
+        self.pixels = expanded
     }
 
     package init?(width: Int, height: Int) {
@@ -279,19 +326,36 @@ package final class CanvasBitmap {
         )
         let area = dirty.standardized.intersection(sourceRect).intersection(targetRect)
         guard !area.isEmpty else { return false }
-        if pixels.isEmpty { pixels = Data(count: width * height * 4) }
+        prepareForMutation()
+        if !hasPixels { replacePixels(length: width * height * 4) }
         expandRows()
-        snapshot = nil
+        guard let pixels else { return false }
         let count = Int(area.width) * 4
-        for row in Int(area.minY)..<Int(area.maxY) {
+        let rows = Int(area.minY)..<Int(area.maxY)
+        guard
+            rows.allSatisfy({ row in
+                let start = (row * sourceWidth + Int(area.minX)) * 4
+                let target = ((row + Int(destination.y)) * width + Int(area.minX + destination.x)) * 4
+                return start >= 0 && start <= source.count - count && target >= 0
+                    && target <= pixels.count - count
+            })
+        else { return false }
+        for row in rows {
             let start = (row * sourceWidth + Int(area.minX)) * 4
             let target = ((row + Int(destination.y)) * width + Int(area.minX + destination.x)) * 4
-            pixels.replaceSubrange(target..<(target + count), with: source[start..<(start + count)])
+            source.withUnsafeBufferPointer { sourceBytes in
+                guard let base = sourceBytes.baseAddress else { return }
+                pixels.bytes.advanced(by: target).copyMemory(
+                    from: base.advanced(by: start),
+                    byteCount: count
+                )
+            }
+            let bytes = pixels.bytes.assumingMemoryBound(to: UInt8.self)
             for offset in stride(from: target, to: target + count, by: 4) {
-                let alpha = Int(pixels[offset + 3])
+                let alpha = Int(bytes[offset + 3])
                 if alpha == 255 { continue }
                 for i in offset..<(offset + 3) {
-                    pixels[i] = UInt8((Int(pixels[i]) * alpha + 127) / 255)
+                    bytes[i] = UInt8((Int(bytes[i]) * alpha + 127) / 255)
                 }
             }
         }
@@ -301,17 +365,33 @@ package final class CanvasBitmap {
     /// Copy only overlapping rows. The caller provides transparent black for
     /// out-of-bounds samples. ImageData exposes straight-alpha components.
     package func read(x: Int, y: Int, width: Int, height: Int, into bytes: inout [UInt8]) {
+        guard width > 0, height > 0, width <= bytes.count / 4 / height else { return }
         let left = max(0, x)
         let right = min(self.width, x + width)
         let top = max(0, y)
         let bottom = min(self.height, y + height)
-        guard left < right, top < bottom, !pixels.isEmpty else { return }
+        guard left < right, top < bottom, let pixels else { return }
         let count = (right - left) * 4
         let rowBytes = hasRepeatedRow ? 0 : self.width * 4
-        for row in top..<bottom {
+        let sourceBytes = pixels.bytes.assumingMemoryBound(to: UInt8.self)
+        let rows = top..<bottom
+        guard
+            rows.allSatisfy({ row in
+                let source = row * rowBytes + left * 4
+                let start = ((row - y) * width + left - x) * 4
+                return source >= 0 && source <= pixels.count - count && start >= 0
+                    && start <= bytes.count - count
+            })
+        else { return }
+        for row in rows {
             let source = row * rowBytes + left * 4
             let start = ((row - y) * width + left - x) * 4
-            bytes.replaceSubrange(start..<(start + count), with: pixels[source..<(source + count)])
+            bytes.withUnsafeMutableBufferPointer { destination in
+                destination.baseAddress?.advanced(by: start).update(
+                    from: sourceBytes.advanced(by: source),
+                    count: count
+                )
+            }
             for offset in stride(from: start, to: start + count, by: 4) {
                 let alpha = Int(bytes[offset + 3])
                 if alpha == 255 || alpha == 0 { continue }
@@ -331,17 +411,20 @@ package final class CanvasBitmap {
     ) -> Bool {
         // CGContext.clip() ignores a missing path, while clipping the
         // canvas to the empty set must suppress all subsequent painting.
-        guard !clips.contains(where: { $0.path.isEmpty }),
-            let space = CGColorSpace(name: CGColorSpace.sRGB)
-        else { return false }
+        guard !clips.contains(where: { $0.path.isEmpty }) else { return false }
+        prepareForMutation()
         if !repeatsRow { expandRows() }
-        let height = repeatsRow && (pixels.isEmpty || hasRepeatedRow) ? 1 : self.height
-        if pixels.isEmpty { pixels = Data(count: width * height * 4) }
-        snapshot = nil
-        return pixels.withUnsafeMutableBytes { bytes in
+        let height = repeatsRow && (!hasPixels || hasRepeatedRow) ? 1 : self.height
+        if !hasPixels { replacePixels(length: width * height * 4) }
+        guard let pixels else { return false }
+        let context: CGContext
+        if let existing = pixels.context {
+            context = existing
+        } else {
             guard
-                let context = CGContext(
-                    data: bytes.baseAddress,
+                let space = CGColorSpace(name: CGColorSpace.sRGB),
+                let created = CGContext(
+                    data: pixels.bytes,
                     width: width,
                     height: height,
                     bitsPerComponent: 8,
@@ -351,17 +434,25 @@ package final class CanvasBitmap {
                 )
             else { return false }
             // Top-left Y-down coordinate space matching HTML Canvas 2D.
-            context.translateBy(x: 0, y: CGFloat(height))
-            context.scaleBy(x: 1, y: -1)
-            for clip in clips {
-                context.addPath(clip.path)
-                context.clip(using: clip.evenOdd ? .evenOdd : .winding)
-            }
-            context.setAlpha(CGFloat(alpha))
-            context.setBlendMode(blendMode)
-            body(context)
-            return true
+            created.translateBy(x: 0, y: CGFloat(height))
+            created.scaleBy(x: 1, y: -1)
+            pixels.context = created
+            context = created
         }
+        context.saveGState()
+        context.beginPath()
+        defer {
+            context.restoreGState()
+            context.beginPath()
+        }
+        for clip in clips {
+            context.addPath(clip.path)
+            context.clip(using: clip.evenOdd ? .evenOdd : .winding)
+        }
+        context.setAlpha(CGFloat(alpha))
+        context.setBlendMode(blendMode)
+        body(context)
+        return true
     }
 
     /// Operators for which a transparent source still changes the backdrop.
@@ -420,14 +511,14 @@ package final class CanvasBitmap {
         clips: [CanvasClipPath]
     ) -> Bool {
         guard !rect.isEmpty else { return false }
-        if pixels.isEmpty { return false }
+        if !hasPixels { return false }
         if clips.isEmpty, transform.b == 0, transform.c == 0 {
             let area = rect.applying(transform)
             if area.minX.isFinite, area.minY.isFinite, area.maxX.isFinite, area.maxY.isFinite,
                 area.contains(CGRect(x: 0, y: 0, width: width, height: height))
             {
                 snapshot = nil
-                pixels = Data(count: width * 4)
+                replacePixels(length: width * 4)
                 return true
             }
         }
@@ -529,7 +620,7 @@ package final class CanvasBitmap {
         var rect = CGRect.zero
         let repeatsRow: Bool
         if case .color = paint, clips.isEmpty, effects.isEmpty, blendMode == .normal,
-            pixels.isEmpty || hasRepeatedRow, path.isRect(&rect)
+            !hasPixels || hasRepeatedRow, path.isRect(&rect)
         {
             repeatsRow = rect.minY <= 0 && rect.maxY >= CGFloat(height)
         } else {
@@ -688,16 +779,30 @@ package final class CanvasBitmap {
 
     package var image: CGImage? {
         if let snapshot { return snapshot }
-        guard !pixels.isEmpty else { return nil }
+        guard hasPixels else { return nil }
         expandRows()
         snapshot = makeImage()
         return snapshot
     }
 
     private func makeImage() -> CGImage? {
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-            let provider = CGDataProvider(data: pixels as CFData)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let pixels
         else { return nil }
+        let retainedPixels = Unmanaged.passRetained(pixels)
+        guard
+            let provider = CGDataProvider(
+                dataInfo: retainedPixels.toOpaque(),
+                data: pixels.bytes,
+                size: pixels.count,
+                releaseData: { info, _, _ in
+                    guard let info else { return }
+                    Unmanaged<PixelStorage>.fromOpaque(info).release()
+                }
+            )
+        else {
+            retainedPixels.release()
+            return nil
+        }
         return CGImage(
             width: width,
             height: height,

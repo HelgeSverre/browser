@@ -133,18 +133,21 @@ import Testing
         let rtlStart = try #require(Int(rtl), Comment(rawValue: rtl))
         #expect(rtlStart < ltr)
 
-        func presentedBitmapBytes() throws -> [UInt8] {
+        func presentedBitmap() throws -> CGImage {
             let images = page.layout(viewport: CGSize(width: 120, height: 80)).displayList.commands.compactMap
             {
                 command -> CGImage? in
                 guard case .image(let image, _, _) = command else { return nil }
                 return image
             }
-            let bitmap = try #require(images.first)
+            return try #require(images.first)
+        }
+        func bytes(_ bitmap: CGImage) throws -> [UInt8] {
             let bytes = try #require(bitmap.dataProvider?.data) as Data
             return Array(bytes[..<8])
         }
-        #expect(try presentedBitmapBytes() == [255, 0, 0, 255, 0, 0, 255, 255])
+        let retainedBitmap = try presentedBitmap()
+        #expect(try bytes(retainedBitmap) == [255, 0, 0, 255, 0, 0, 255, 255])
         _ = try context.evaluate(
             """
             const bitmap = document.querySelector('#bitmap').getContext('2d');
@@ -152,8 +155,45 @@ import Testing
             bitmap.fillRect(0, 0, 2, 1);
             """
         )
-        #expect(try presentedBitmapBytes() == [0, 255, 0, 255, 0, 255, 0, 255])
+        #expect(try bytes(retainedBitmap) == [255, 0, 0, 255, 0, 0, 255, 255])
+        #expect(try bytes(presentedBitmap()) == [0, 255, 0, 255, 0, 255, 0, 255])
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func repeatedSpriteDrawsKeepSnapshotsAndDrawingStateIndependent() async throws {
+        let page = Page(
+            html: """
+                <canvas id=source width=2 height=1></canvas>
+                <canvas id=destination width=4 height=4></canvas>
+                <canvas id=snapshot width=4 height=4></canvas>
+                <script>
+                  const source = document.querySelector('#source').getContext('2d');
+                  source.fillStyle = 'red'; source.fillRect(0, 0, 1, 1);
+                  source.fillStyle = 'blue'; source.fillRect(1, 0, 1, 1);
+                  const destination = document.querySelector('#destination').getContext('2d');
+                  const snapshot = document.querySelector('#snapshot').getContext('2d');
+                  const sprite = document.querySelector('#source');
+                  const pixel = (context, x, y) => Array.from(context.getImageData(x, y, 1, 1).data).join(',');
+                  destination.drawImage(sprite, 0, 0, 1, 1, 0, 0, 2, 2);
+                  destination.globalAlpha = .5;
+                  destination.drawImage(sprite, 1, 0, 1, 1, 2, 0, 2, 2);
+                  snapshot.drawImage(destination.canvas, 0, 0);
+                  destination.save();
+                  destination.beginPath(); destination.rect(0, 2, 1, 1); destination.clip();
+                  destination.drawImage(sprite, 0, 0, 1, 1, 0, 2, 2, 2);
+                  destination.restore();
+                  destination.globalAlpha = 1;
+                  destination.drawImage(sprite, 1, 0, 1, 1, 2, 2, 2, 2);
+                  const kept = [pixel(snapshot, 0, 0), pixel(snapshot, 3, 0)].join('|');
+                  const current = [pixel(destination, 1, 3), pixel(destination, 3, 3)].join('|');
+                  document.title = kept + ';' + current;
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "255,0,0,255|0,0,255,128;0,0,0,0|0,0,255,255")
     }
 
     @Test(arguments: [false, true], [false, true])
