@@ -1016,7 +1016,9 @@ private struct Compound: Sendable {
     var ancestorKeys: [AncestorFilter.Key] { requiredSelectors.flatMap(\.ancestorKeys) }
 
     func mentionsAnyClass(in names: Set<String>) -> Bool {
-        classes.contains(where: names.contains)
+        classes.contains { name in
+            names.contains { matchesASCII(name, $0, caseInsensitive: true) }
+        }
             || conditions.contains { $0.mentionsAnyClass(in: names) }
     }
 
@@ -1141,7 +1143,8 @@ private enum Condition: Sendable {
             guard name.asciiLowercased == "class" else { return false }
             // A case-sensitive token selector depends on the same token as
             // a class selector. Other comparisons can observe raw spelling.
-            return op != "~=" || mode == .insensitive || names.contains(value)
+            return op != "~=" || mode == .insensitive
+                || names.contains { matchesASCII(value, $0, caseInsensitive: true) }
         case .alternatives(let selectors, _), .has(let selectors):
             return selectors.contains { $0.mentionsAnyClass(in: names) }
         case .nthOf(_, _, let filter):
