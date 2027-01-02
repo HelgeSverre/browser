@@ -5,7 +5,8 @@ import Testing
 @testable import WebRTC
 
 struct VP8EncoderTests {
-    @Test func slowEncodingReducesSendResolutionAndRecoversWithKeyFrames() throws {
+    @Test(arguments: [true, false])
+    func slowEncodingReducesSendResolutionAndRecoversWithKeyFrames(hasDuration: Bool) throws {
         let buffer = try makePixelBuffer(width: 320, height: 160, format: kCVPixelFormatType_32BGRA)
         try withLockedBuffer(buffer) {
             let base = try #require(CVPixelBufferGetBaseAddress(buffer))
@@ -28,7 +29,7 @@ struct VP8EncoderTests {
             let timestamp = try RTCMediaTime(value: index, timescale: 30)
             let duration = try RTCMediaTime(value: 1, timescale: 30)
             let encoded = try encoder.encode(
-                .init(pixelBuffer: buffer, timestamp: timestamp, duration: duration)
+                .init(pixelBuffer: buffer, timestamp: timestamp, duration: hasDuration ? duration : nil)
             )
             #expect(encoded.timestamp == UInt32(index * 3000))
             return encoded

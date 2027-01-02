@@ -42,8 +42,8 @@ struct VP8ForwardTransform {
         var coefficients = [Int](repeating: 0, count: 25 * 16)
         var lumaDC = [Int](repeating: 0, count: 16)
 
-        // Reuse fixed-size scratch space rather than slicing and allocating
-        // multiple arrays for each 4×4 block.
+        // Reuse fixed-size scratch space across the 24 blocks. This keeps
+        // allocation out of the per-block transform and quantization loops.
         var skipped = true
         for block in 0..<24 {
             let offset = block * 16
