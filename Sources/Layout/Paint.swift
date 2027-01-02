@@ -1444,6 +1444,36 @@ final class PaintPass {
         let bounds = topInset > 0 ? space.snapped(local) : bounds
         let radii = topInset > 0 ? box.cornerRadii(in: local.size) : radii
 
+        let cachedDecorations = box.cachedDecorations
+        let cacheable = canReuseDecorations(
+            of: box,
+            local: local,
+            bounds: bounds,
+            viewport: viewport,
+            insideBorders: insideBorders,
+            fixedArea: fixedArea
+        )
+        if cacheable, let cached = cachedDecorations,
+            cached.generation == box.styleGeneration,
+            cached.color == box.color,
+            cached.local == local,
+            cached.bounds == bounds,
+            cached.radii == radii,
+            cached.viewport == viewport,
+            cached.scale == scale,
+            cached.lengths == box.lengths,
+            cached.border == box.border,
+            cached.padding == box.padding
+        {
+            result.displayList.commands.append(contentsOf: cached.commands)
+            return
+        }
+        // A style or geometry change can leave an entry ineligible before this
+        // box is released. Return its reservation as soon as it stops matching.
+        cachedDecorations?.releaseReservation()
+        if cachedDecorations != nil { box.cachedDecorations = nil }
+        let commandStart = result.displayList.commands.count
+
         let shadows = box.shadows(in: bounds, radii: radii)
         for shadow in shadows where !shadow.inset {
             let margin = shadow.blur * 1.5
@@ -1566,6 +1596,60 @@ final class PaintPass {
         if case .shape(let shape) = box.markerContent {
             box.paintMarker(shape, in: bounds, commands: &result.displayList.commands)
         }
+        let commandCount = result.displayList.commands.count - commandStart
+        let hasNestedCommands = result.displayList.commands[commandStart...].contains {
+            if case .group = $0 { return true }
+            return false
+        }
+        if cacheable, commandCount > 0, !hasNestedCommands {
+            engine.cacheDecorations(for: box, commandCount: commandCount) {
+                BoxDecorationCache(
+                    generation: box.styleGeneration,
+                    color: box.color,
+                    local: local,
+                    bounds: bounds,
+                    radii: radii,
+                    viewport: viewport,
+                    scale: scale,
+                    lengths: box.lengths,
+                    border: box.border,
+                    padding: box.padding,
+                    commands: Array(result.displayList.commands[commandStart...])
+                )
+            }
+        }
+    }
+
+    /// Only reuse commands whose inputs are completely represented by the cache key.
+    /// Background images can finish loading, `background-clip:text` follows descendants,
+    /// and native or table decorations carry external state, so each takes the regular path.
+    private func canReuseDecorations(
+        of box: Box,
+        local: CGRect,
+        bounds: CGRect,
+        viewport: CGRect,
+        insideBorders: Bool,
+        fixedArea: CGRect?
+    ) -> Bool {
+        guard
+            box.cachedDecorations != nil
+                || box.hasBackground || !box["box-shadow"].isEmpty && box["box-shadow"] != "none"
+                || box.border.horizontal > 0 || box.border.vertical > 0,
+            !local.isEmpty, !bounds.isEmpty, !viewport.isInfinite,
+            !insideBorders, fixedArea == nil,
+            box !== canvasSource,
+            !box.hasBackgroundImage,
+            !box["background-clip"].lowercased().contains("text"),
+            box["border-image-source"].isEmpty || box["border-image-source"] == "none",
+            box.tableBackgrounds.isEmpty,
+            box.collapsedBorder == nil,
+            box.nativeCheckable == nil,
+            box.markerContent == nil,
+            box.columnRules.isEmpty,
+            box.framesetRules.isEmpty,
+            box.legendLayout == nil
+        else { return false }
+        return true
     }
 
     private func paintBoxContents(

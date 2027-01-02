@@ -145,6 +145,89 @@ final class BoxShadowCache {
     }
 }
 
+/// Decoration commands belong to one box and are independent from its contents.
+/// Keep the cache deliberately narrow. Image, text-mask, table and native-control
+/// decorations have inputs outside the box's own computed style or geometry.
+private final class DecorationCacheBudget {
+    private let capacity: Int
+    private var reserved = 0
+
+    init(capacity: Int) {
+        self.capacity = capacity
+    }
+
+    func canReserve(_ count: Int) -> Bool {
+        count >= 0 && reserved + count <= capacity
+    }
+
+    func reserve(_ count: Int) -> Bool {
+        guard count >= 0, reserved + count <= capacity else { return false }
+        reserved += count
+        return true
+    }
+
+    func release(_ count: Int) {
+        reserved = max(0, reserved - count)
+    }
+}
+
+final class BoxDecorationCache {
+    let generation: UInt64
+    let color: Color
+    let local: CGRect
+    let bounds: CGRect
+    let radii: CornerRadii
+    let viewport: CGRect
+    let scale: Double
+    let lengths: CSSLength
+    let border: Edges
+    let padding: Edges
+    let commands: [DrawCommand]
+    private weak var budget: DecorationCacheBudget?
+    private(set) var reservationCount = 0
+
+    init(
+        generation: UInt64,
+        color: Color,
+        local: CGRect,
+        bounds: CGRect,
+        radii: CornerRadii,
+        viewport: CGRect,
+        scale: Double,
+        lengths: CSSLength,
+        border: Edges,
+        padding: Edges,
+        commands: [DrawCommand]
+    ) {
+        self.generation = generation
+        self.color = color
+        self.local = local
+        self.bounds = bounds
+        self.radii = radii
+        self.viewport = viewport
+        self.scale = scale
+        self.lengths = lengths
+        self.border = border
+        self.padding = padding
+        self.commands = commands
+    }
+
+    fileprivate func reserve(in budget: DecorationCacheBudget) -> Bool {
+        guard reservationCount == 0, budget.reserve(commands.count) else { return false }
+        self.budget = budget
+        reservationCount = commands.count
+        return true
+    }
+
+    func releaseReservation() {
+        budget?.release(reservationCount)
+        budget = nil
+        reservationCount = 0
+    }
+
+    deinit { releaseReservation() }
+}
+
 final class Box {
     let node: Node
     let isGenerated: Bool
@@ -250,6 +333,7 @@ final class Box {
     var inlineTextCache: InlineTextCache?
     var inlineLayoutCache: InlineLayoutCache?
     var cachedBoxShadows: BoxShadowCache?
+    var cachedDecorations: BoxDecorationCache?
     var cachedFixedContainingBlock:
         (
             generation: UInt64, inline: Bool, hasTransformEffect: Bool, value: Bool
@@ -1717,6 +1801,24 @@ final class Engine {
     var hasStackingLevels: Bool { hasPositionedBoxes || timeline?.changesStacking == true }
     var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
+    /// Bound retained paint commands across a document. Cached decoration slices have no
+    /// nested command arrays, and each cache returns its reservation when replaced or released.
+    private static let maximumDecorationCacheCommands = 4_096
+    private static let maximumCommandsPerDecoration = 32
+    private let decorationCacheBudget = DecorationCacheBudget(capacity: maximumDecorationCacheCommands)
+
+    func cacheDecorations(
+        for box: Box,
+        commandCount: Int,
+        make: () -> BoxDecorationCache
+    ) {
+        guard commandCount <= Self.maximumCommandsPerDecoration,
+            decorationCacheBudget.canReserve(commandCount)
+        else { return }
+        let cache = make()
+        guard cache.reserve(in: decorationCacheBudget) else { return }
+        box.cachedDecorations = cache
+    }
 
     func expireEffects(in root: Box) -> Bool {
         guard let timeline else { return false }
