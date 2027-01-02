@@ -37,24 +37,21 @@ extension ScriptMIDI.Port {
         var exclusive = false
         let invalid = JSError.type("Expected complete MIDI messages")
         for byte in bytes {
-            switch byte {
-            case 0xF8, 0xFA...0xFC, 0xFE, 0xFF: continue
-            case 0...0x7F:
+            switch MIDIByte(byte) {
+            case .realTime: continue
+            case .data:
                 if exclusive { continue }
                 guard remaining > 0 else { throw invalid }
                 remaining -= 1
-            case 0xF7 where exclusive: exclusive = false
-            default:
+            case .endExclusive where exclusive: exclusive = false
+            case .message(let length):
                 guard !exclusive, remaining == 0 else { throw invalid }
-                switch byte {
-                case 0x80...0xBF, 0xE0...0xEF, 0xF2: remaining = 2
-                case 0xC0...0xDF, 0xF1, 0xF3: remaining = 1
-                case 0xF0:
-                    guard sysex else { throw ScriptMIDI.denied }
-                    exclusive = true
-                case 0xF6: break
-                default: throw invalid
-                }
+                remaining = length - 1
+            case .startExclusive:
+                guard !exclusive, remaining == 0 else { throw invalid }
+                guard sysex else { throw ScriptMIDI.denied }
+                exclusive = true
+            case .reserved, .endExclusive: throw invalid
             }
         }
         guard remaining == 0, !exclusive else { throw invalid }

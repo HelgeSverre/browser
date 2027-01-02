@@ -33,6 +33,15 @@ time a task becomes ready. Convert receipt time through the receiving realm’s
 `PerformanceClock.timestamp(at:)`. Input chunks can contain partial or multiple
 messages. The binding handles framing and SysEx permission for each access.
 
+For an input split across deliveries, use the receipt time of the chunk that
+completes the message. Dispatch real-time messages immediately with their own
+receipt times, preserving any partial message. This follows the
+[input algorithm](https://www.w3.org/TR/2026/WD-webmidi-20261222/#midiinput-interface)
+and matches how [Chromium drains its input queue](https://github.com/chromium/chromium/blob/main/content/browser/media/midi_host.cc#L250-L313).
+Expand running status on input so each event contains a complete message.
+Only channel messages establish running status. A system common status or
+SysEx cancels it, even if the access cannot receive SysEx.
+
 Convert a send timestamp relative to the sender’s time origin once. Submit
 validated, owned bytes to an open output. Send past deadlines immediately and
 keep equal deadlines in submission order. Retain future work by session and

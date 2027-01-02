@@ -6,7 +6,7 @@ import Testing
 @testable import Web
 
 struct MIDIAccessTests {
-    private let input = MIDIEndpoint(id: "a", direction: .input, name: "Keys")
+    let input = MIDIEndpoint(id: "a", direction: .input, name: "Keys")
     private let output = MIDIEndpoint(id: "b", direction: .output, kind: .virtualCable)
     private let synth = MIDIEndpoint(
         id: "c",
@@ -16,7 +16,7 @@ struct MIDIAccessTests {
         version: "2"
     )
 
-    private final class Window {
+    final class Window {
         let page = Page(html: "<script>var log = []</script>", url: URL(string: "https://page.test/")!)
         let host = NavigatorCoordinationTests.ObservablePermissionProvider()
         let session = BrowserSession()
@@ -29,8 +29,12 @@ struct MIDIAccessTests {
         )
         var exclusive: ScriptPermissionKey { ordinary.midi(sysex: true) }
 
-        init(_ endpoints: [MIDIEndpoint], grant: Bool = true) async throws {
-            devices = TestMIDIDevices(endpoints)
+        convenience init(_ endpoints: [MIDIEndpoint], grant: Bool = true) async throws {
+            try await self.init(devices: TestMIDIDevices(endpoints), grant: grant)
+        }
+
+        init(devices: TestMIDIDevices, grant: Bool = true) async throws {
+            self.devices = devices
             if grant { host.set(.granted, for: exclusive) }
             page.permissions = host
             page.midiDevices = devices
@@ -359,13 +363,17 @@ struct MIDIAccessTests {
             navigator.requestMIDIAccess().then(async a => {
               access = a;
               port = await a.inputs.get("a").open();
+              port.onmidimessage = e => log.push(e.data.join());
               a.outputs.get("b").send([0xf8], performance.now() + 100);
               a.onstatechange = e => log.push(e.port.id);
             });
             """
         )
         let context = try #require(window.page.scripts?.context)
+        window.devices.inject([0xB0, 5], from: input.id)
+        try await window.run()
         window.devices.deliveryPaused = true
+        window.devices.inject([42, 0xF8], from: input.id)
         try await window.run("log = []; port.close().then(() => log.push('closed'), e => log.push(e.name))")
         window.devices.endpoints = [output]
         window.page.detach()

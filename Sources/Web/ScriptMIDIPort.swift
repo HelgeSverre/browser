@@ -19,9 +19,12 @@ extension ScriptMIDI {
         private weak var object: JSObject?
         var access: Access? { owner.hostState as? Access }
         private(set) var connected = false
-        private(set) var connection = Connection.closed
-        /// The input binding owns framing state for one open connection only.
-        var onInput: (([UInt8], ContinuousClock.Instant) -> Void)?
+        private(set) var connection = Connection.closed {
+            didSet {
+                if connection != .open { input = MIDIInputStream() }
+            }
+        }
+        var input = MIDIInputStream()
         private var commands: [Command] = []
         private var waiting: Reply?
         private var scheduled = false
@@ -149,7 +152,6 @@ extension ScriptMIDI {
             let command = commands.removeFirst()
             let changed = connection != next
             connection = next
-            if next == .closed { onInput = nil }
             if next == .open {
                 for send in command.output {
                     access.client?.session.send(send.bytes, to: endpoint.id, at: send.deadline)
@@ -171,7 +173,6 @@ extension ScriptMIDI {
         /// Discard its eventual reply without applying it to a replacement handle.
         func unplug() {
             connected = false
-            onInput = nil
             if connection == .open { connection = .pending }
             if waiting != nil {
                 staleReplies += 1
@@ -198,7 +199,6 @@ extension ScriptMIDI {
 
         func end(_ reason: JSHostException) -> Bool {
             let changed = connected || connection != .closed
-            onInput = nil
             connected = false
             connection = .closed
             waiting = nil

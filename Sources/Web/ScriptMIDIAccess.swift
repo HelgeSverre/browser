@@ -95,10 +95,23 @@ extension ScriptMIDI {
             case .opened(let id), .closed(let id), .openFailed(let id, _):
                 try (ports[id]?.port?.hostState as? Port)?.complete(event)
             case .input(let id, let bytes, let received):
-                guard let port = ports[id]?.port?.hostState as? Port,
-                    port.endpoint.direction == .input, port.connection == .open
+                guard let wrapper = ports[id]?.port, let port = wrapper.hostState as? Port,
+                    port.endpoint.direction == .input, port.connection == .open,
+                    let midi, let prototype = midi.interfaces?.messageEvent
                 else { return }
-                port.onInput?(bytes, received)
+                for byte in bytes {
+                    guard let message = port.input.receive(byte, sysex: options.sysex),
+                        port.listeners.observes("midimessage")
+                    else { continue }
+                    // A previous handler can revoke permission before the change task runs.
+                    guard midi.isCurrent, midi.allowed(options) else { return }
+                    let event = DOMEvent(type: "midimessage")
+                    event.created = received
+                    try bridge.events.dispatch(event, on: wrapper, prototype: prototype) {
+                        Interfaces.eventData[$0] = try bridge.context.makeUint8Array(copying: message)
+                    }
+                    guard !ended, port.connection == .open else { return }
+                }
             }
         }
 
@@ -153,7 +166,8 @@ extension ScriptMIDI {
         }
 
         func notify(_ port: JSObject) throws {
-            guard let object, let bridge = midi?.bridge, let prototype = midi?.interfaces?.event else {
+            guard let object, let bridge = midi?.bridge, let prototype = midi?.interfaces?.connectionEvent
+            else {
                 return
             }
             for target in [port, object] {
