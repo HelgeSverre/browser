@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Virtual MIDI port check</title>
+<p>Checking MIDI device access and delivery.</p>
+<script>
+const session = location.search.slice(1);
+const post = (event, data) => fetch('/' + event, {method:'POST', body:JSON.stringify(data)});
+function check(value, description) {
+  if (!value) throw new Error(description);
+}
+const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
+async function until(predicate, description) {
+  const limit = performance.now() + 5000;
+  while (!predicate()) {
+    check(performance.now() < limit, description);
+    await sleep(20);
+  }
+}
+const request = sysex => navigator.requestMIDIAccess({sysex});
+const status = async sysex => (await navigator.permissions.query({name:'midi',sysex})).state;
+function port(map, suffix) {
+  const matches = [...map.values()].filter(p => p.name === session + suffix);
+  check(matches.length === 1 && matches[0].manufacturer === 'Virtual Piano', 'Missing test port ' + suffix);
+  return matches[0];
+}
+async function run() {
+  check(isSecureContext, 'Expected a trustworthy origin');
+  if (location.pathname === '/leave') return post('left', await status(true));
+  if (location.pathname === '/refuse') {
+    for (const step of ['dismissed','denied']) {
+      const result = await request(false).then(a => a, e => e.name);
+      check(result === 'NotAllowedError', step + ' exposed access');
+      await post(step, await status(false));
+    }
+    return;
+  }
+  const basic = await request(false);
+  const i = port(basic.inputs,' Keys'), o = port(basic.outputs,' Monitor');
+  check(!basic.sysexEnabled && await status(true) === 'prompt', 'Ordinary grant');
+  const extended = await request(true);
+  const j = port(extended.inputs,' Keys'), p = port(extended.outputs,' Monitor');
+  check(extended.sysexEnabled && !basic.sysexEnabled && o.id === p.id && j.id === i.id, 'Independent grants');
+  const ordinary = [], exclusive = [];
+  i.onmidimessage = e => ordinary.push([[...e.data],e.timeStamp,performance.now()]);
+  j.onmidimessage = e => exclusive.push([[...e.data],e.timeStamp,performance.now()]);
+  await Promise.all([i.open(),j.open(),o.open(),p.open()]);
+  let denied = false;
+  try { o.send([240,125,1,247]) } catch(e) { denied = e.name === 'NotAllowedError' }
+  check(denied,'Ordinary SysEx');
+  const now = performance.now(), due = now+300;
+  p.send([192,1]);
+  p.send([192,3],due);
+  p.send([192,4],due);
+  p.send([192,2],now+150);
+  p.send([240,125,1,2,3,4,5,6,247],now+450);
+  o.send([192,80],due);
+  o.clear();
+  o.send([192,81],now+550);
+  await o.close();
+  await o.open();
+  await post('listening');
+  await until(()=>ordinary.length>=2 && exclusive.length>=3,'Missing input '+JSON.stringify([ordinary,exclusive]));
+  await sleep(600);
+  await post('input',{ordinary,exclusive});
+  const changes = [];
+  o.onstatechange = e => changes.push(['port',e.port.state,e.port.connection]);
+  basic.onstatechange = e => { if(e.port === o) changes.push(['access',o.state,o.connection]) };
+  o.send([192,82],performance.now()+1000);
+  await post('unplug');
+  await until(()=> !basic.inputs.has(i.id) && !basic.outputs.has(o.id) && o.connection==='pending','Removal');
+  check(i.state==='disconnected' && i.connection==='pending', 'Input pending');
+  let disconnected;
+  try { o.send([192,83]) } catch(e) { disconnected=e.name }
+  check(disconnected==='InvalidStateError','Disconnected send');
+  await post('plug');
+  await until(()=>basic.inputs.get(i.id)===i && basic.outputs.get(o.id)===o &&
+      [i,j,o,p].every(x=>x.connection==='open'), 'Reopen '+JSON.stringify(changes));
+  o.send([192,5]);
+  await post('reopened',changes);
+  await until(()=>ordinary.length === 3,'Input after reconnect');
+  await sleep(1050);
+  p.send([192,84],performance.now()+3000);
+  await post('revoke');
+  await until(()=>!extended.outputs.size,'SysEx revocation');
+  check(basic.outputs.has(o.id),'Lost ordinary grant');
+  o.send([192,6]);
+  o.send([192,85],performance.now()+3000);
+  await post('reset');
+  await until(()=>!basic.outputs.size,'Ordinary revocation');
+  await post('revoked',[await status(false),await status(true)]);
+  const a = await request(false);
+  const final = port(a.outputs,' Monitor');
+  await final.open();
+  final.send([192,7]);
+  final.send([192,86],performance.now()+3000);
+  request(true).then(()=>post('error','Unexpected grant'),()=>{});
+  await post('pending');
+  location.href='/leave';
+}
+run().catch(e=>post('error',String(e)));
+</script>

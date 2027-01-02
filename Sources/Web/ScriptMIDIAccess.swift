@@ -10,9 +10,30 @@ extension ScriptMIDI {
         let outputs: JSObject
         weak var midi: ScriptMIDI?
         weak var object: JSObject?
-        private(set) var client: MIDIDeviceClient?
+        var grant: Grant?
+        var client: MIDIDeviceClient? { grant?.client }
+        var allowed: Bool {
+            guard !ended, let grant, let midi, grant.revoked == nil else { return false }
+            return midi.bridge != nil ? midi.allowed(options) : grant.allowed
+        }
         private(set) var ended = false
         private var discovery: JSHostPromise?
+
+        /// A handler can transfer access before its current native packet has been consumed.
+        struct Remainder: Sendable {
+            let id: String
+            let bytes: ArraySlice<UInt8>
+            let received: ContinuousClock.Instant
+            let ready: ContinuousClock.Instant
+        }
+        private(set) var remainder: Remainder?
+
+        func take(before deadline: ContinuousClock.Instant?) -> MIDIDeviceEvent? {
+            guard let remainder else { return client?.take(before: deadline) }
+            if let deadline, remainder.ready > deadline { return nil }
+            self.remainder = nil
+            return .input(remainder.id, bytes: Array(remainder.bytes), received: remainder.received)
+        }
         /// Maps own connected ports. Keep a weak identity for a disconnected port held by script.
         private struct Reference { weak var port: JSObject? }
         private var ports: [String: Reference] = [:]
@@ -20,20 +41,20 @@ extension ScriptMIDI {
         init(
             options: Options,
             midi: ScriptMIDI,
-            promise: JSHostPromise,
+            promise: JSHostPromise?,
             object: JSObject,
             interfaces: Interfaces,
-            bridge: ScriptBridge
+            realm: Realm
         ) {
             self.options = options
             self.midi = midi
             self.object = object
             discovery = promise
-            inputs = bridge.context.makeHostObject(prototype: interfaces.inputs)
+            inputs = realm.context.makeHostObject(prototype: interfaces.inputs)
             inputs.hostState = PortMap(.input, owner: object)
-            outputs = bridge.context.makeHostObject(prototype: interfaces.outputs)
+            outputs = realm.context.makeHostObject(prototype: interfaces.outputs)
             outputs.hostState = PortMap(.output, owner: object)
-            listeners = bridge.events.listeners.forSingleTarget()
+            listeners = realm.events.listeners.forSingleTarget()
             listeners.didChange = { [weak self] in self?.updateLifetime() }
         }
 
@@ -52,8 +73,7 @@ extension ScriptMIDI {
         }
 
         func releaseReferences() {
-            client?.close()
-            client = nil
+            grant = nil
             listeners.removeAll()
         }
 
@@ -64,21 +84,33 @@ extension ScriptMIDI {
 
         func start(wake: @escaping @Sendable () -> Void) throws {
             updateLifetime()
-            if let devices = midi?.devices {
-                client = MIDIDeviceClient(devices, wake: wake)
-            } else {
+            guard let midi, let gate = midi.bridge?.permissionGate, let provider = gate.provider else {
+                return end(revoked: true)
+            }
+            let client = midi.devices.map { MIDIDeviceClient($0, wake: wake) }
+            let grant = Grant(
+                scope: midi.scope,
+                options: options,
+                gate: gate,
+                provider: provider,
+                client: client
+            )
+            self.grant = grant
+            midi.issued.add(grant)
+            grant.observe(wake)
+            if client == nil {
                 // A host without a MIDI transport has no endpoints to enumerate.
                 try receive(.endpoints([]))
             }
         }
 
         func receive(_ event: MIDIDeviceEvent) throws {
-            guard !ended, let object, let bridge = midi?.bridge else { return }
+            guard !ended, let object, let realm = midi?.realm else { return }
             switch event {
             case .failed(let reason):
                 let error = reason == .unsupported ? "NotSupportedError" : "InvalidStateError"
                 if let discovery {
-                    try bridge.context.reject(
+                    try realm.context.reject(
                         discovery,
                         because: JSHostException(error, "MIDI initialization failed")
                     )
@@ -86,10 +118,10 @@ extension ScriptMIDI {
                 }
                 end(revoked: false)
             case .endpoints(let endpoints):
-                try synchronize(endpoints, in: bridge)
+                try synchronize(endpoints, in: realm)
                 if let discovery {
                     self.discovery = nil
-                    try bridge.context.resolve(discovery, with: .object(object))
+                    try realm.context.resolve(discovery, with: .object(object))
                     updateLifetime()
                 }
             case .opened(let id), .closed(let id), .openFailed(let id, _):
@@ -99,23 +131,32 @@ extension ScriptMIDI {
                     port.endpoint.direction == .input, port.connection == .open,
                     let midi, let prototype = midi.interfaces?.messageEvent
                 else { return }
-                for byte in bytes {
+                for (index, byte) in bytes.enumerated() {
                     guard let message = port.input.receive(byte, sysex: options.sysex),
                         port.listeners.observes("midimessage")
                     else { continue }
                     // A previous handler can revoke permission before the change task runs.
-                    guard midi.isCurrent, midi.allowed(options) else { return }
+                    guard midi.isCurrent, allowed else { return }
                     let event = DOMEvent(type: "midimessage")
                     event.created = received
-                    try bridge.events.dispatch(event, on: wrapper, prototype: prototype) {
-                        Interfaces.eventData[$0] = try bridge.context.makeUint8Array(copying: message)
+                    if index + 1 < bytes.count {
+                        remainder = Remainder(
+                            id: id,
+                            bytes: bytes[(index + 1)...],
+                            received: received,
+                            ready: realm.events.clock.now()
+                        )
+                    }
+                    defer { remainder = nil }
+                    try realm.events.dispatch(event, on: wrapper, prototype: prototype) {
+                        Interfaces.eventData[$0] = try realm.context.makeUint8Array(copying: message)
                     }
                     guard !ended, port.connection == .open else { return }
                 }
             }
         }
 
-        private func synchronize(_ endpoints: [MIDIEndpoint], in bridge: ScriptBridge) throws {
+        private func synchronize(_ endpoints: [MIDIEndpoint], in realm: Realm) throws {
             guard let object, let midi, let interfaces = midi.interfaces,
                 let inputMap = inputs.hostState as? PortMap, let outputMap = outputs.hostState as? PortMap
             else { return }
@@ -138,12 +179,12 @@ extension ScriptMIDI {
                     wrapper = existing
                 } else {
                     let prototype = endpoint.direction == .input ? interfaces.input : interfaces.output
-                    wrapper = bridge.context.makeHostObject(prototype: prototype)
+                    wrapper = realm.context.makeHostObject(prototype: prototype)
                     wrapper.hostState = Port(
                         endpoint: endpoint,
                         owner: object,
                         object: wrapper,
-                        events: bridge.events
+                        events: realm.events
                     )
                     ports[endpoint.id] = Reference(port: wrapper)
                 }
@@ -165,13 +206,41 @@ extension ScriptMIDI {
             for wrapper in changed { try notify(wrapper) }
         }
 
+        func snapshots() -> [Port.Snapshot] {
+            var ordered: [JSObject] = []
+            for map in [inputs, outputs] {
+                ordered += (map.hostState as? PortMap)?.entries.map(\.port) ?? []
+            }
+            ordered += ports.values.compactMap(\.port).filter { ($0.hostState as? Port)?.connected == false }
+            return ordered.compactMap { ($0.hostState as? Port)?.snapshot }
+        }
+
+        func restore(_ contents: Transfer.Contents, realm: Realm, interfaces: Interfaces) {
+            guard let object else { return }
+            grant = contents.grant
+            remainder = contents.remainder
+            for state in contents.ports {
+                let endpoint = state.endpoint
+                let prototype = endpoint.direction == .input ? interfaces.input : interfaces.output
+                let wrapper = realm.context.makeHostObject(prototype: prototype)
+                let port = Port(endpoint: endpoint, owner: object, object: wrapper, events: realm.events)
+                wrapper.hostState = port
+                ports[endpoint.id] = Reference(port: wrapper)
+                if state.connected {
+                    let map = endpoint.direction == .input ? inputs : outputs
+                    (map.hostState as? PortMap)?.entries.append((endpoint.id, wrapper))
+                }
+                port.restore(state)
+            }
+        }
+
         func notify(_ port: JSObject) throws {
-            guard let object, let bridge = midi?.bridge, let prototype = midi?.interfaces?.connectionEvent
+            guard let object, let realm = midi?.realm, let prototype = midi?.interfaces?.connectionEvent
             else {
                 return
             }
             for target in [port, object] {
-                try bridge.events.dispatch(DOMEvent(type: "statechange"), on: target, prototype: prototype) {
+                try realm.events.dispatch(DOMEvent(type: "statechange"), on: target, prototype: prototype) {
                     Interfaces.eventPort[$0] = .object(port)
                 }
             }
@@ -184,10 +253,11 @@ extension ScriptMIDI {
         func invalidate(revoked: Bool) -> ScriptPermissionGate.Notify? {
             guard !ended else { return nil }
             ended = true
-            client?.close()
-            client = nil
+            remainder = nil
+            grant?.revoke()
+            grant = nil
             let reason = revoked ? ScriptMIDI.denied : ScriptMIDI.aborted
-            if let discovery { try? midi?.bridge?.context.reject(discovery, because: reason) }
+            if let discovery { try? midi?.realm?.context.reject(discovery, because: reason) }
             discovery = nil
             let wrappers = ports.values.compactMap(\.port)
             ports.removeAll()

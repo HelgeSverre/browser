@@ -79,3 +79,46 @@ leaves three cases open to interpretation. The binding follows these rules.
 also resolves close, retries on reconnection and dispatches once at each
 target in this order. The injected session additionally reports open failure,
 so a busy device can exercise the failed retry without hardware.
+
+## CoreMIDI and scheduling
+
+The macOS shell supplies the provider to tabs and live automation. Constructing it
+does no discovery. The first authorized connection starts a process client.
+Only live sessions refresh their endpoint snapshots. A port ID is a random
+value mapped to a direction and CoreMIDI unique ID for the process lifetime.
+When no unique ID exists, reconnect identity lasts only as long as the native
+reference. A virtual destination advertising General MIDI, sampler or drum
+machine support is treated as a software synthesizer. CoreMIDI has no general
+synth flag. Unmarked virtual destinations are treated as cables.
+
+Each session retains future output locally until its deadline. Once submitted
+to CoreMIDI a packet cannot be recalled per client. The adapter never uses
+a destination-wide flush. A cancellation observed between fragments of a
+started SysEx stream submits a final empty SysEx7 fragment. A per-open token
+keeps callbacks from a previous input connection out of a reopened input.
+
+## Ownership across realms
+
+The [editor’s draft](https://webaudio.github.io/web-midi-api/) marks access
+transferable and leaves MIDI-specific transfer steps unspecified.
+[Chromium’s IDL](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/modules/webmidi/midi_access.idl)
+only exposes access in Window, so it provides no comparable worker transfer.
+The following choices apply here.
+
+- Secure windows and workers expose the interfaces. Only a window can request
+  access. An authorized session belongs to a single document and its same-origin
+  dedicated worker tree. Another document, an opaque or foreign worker and a
+  shared worker cannot redeem the capability. Sending through a MessagePort
+  follows the same rule. Revocation, policy loss or navigation invalidates
+  even a grant in transit. The original request determines SysEx and software
+  access for its whole lifetime.
+- Serialization requires a transfer list. Validation and serialization failure
+  leave the original usable. On commit, empty the old maps, close and disconnect
+  retained wrappers, reject pending sender promises with AbortError and drop
+  their listeners. Rebuild fresh maps, ports and event targets in the receiver.
+  The session, pending commands, input decoder, queued packets and scheduled
+  output follow the owner. Terminating the current owner closes that session.
+- Following the [worker time origin proposal](https://github.com/WebAudio/web-midi-api/pull/299),
+  convert input receipt times against the receiving realm’s clock. Convert
+  output deadlines once, against the sending realm’s clock, so a later transfer
+  cannot move an already scheduled message.

@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+if [[ -z "${BROWSER_BENCHMARK_LOCK_HELD:-}" ]]; then
+    exec agent/with-benchmark-lock agent/qa/midi/check
+fi
+mkdir -p agent/output/qa
+if [[ ! -x agent/output/qa/shellqa || agent/qa/shellqa.swift -nt agent/output/qa/shellqa ]]; then
+    swiftc -O agent/qa/shellqa.swift -o agent/output/qa/shellqa > agent/output/qa/midi-driver.log 2>&1
+fi
+exec node agent/qa/midi/run.mjs

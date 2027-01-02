@@ -1735,6 +1735,7 @@ extension Page {
         networkLog: NetworkLog? = nil,
         mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         permissions: (any ScriptPermissionProvider)? = nil,
+        midiDevices: (any MIDIDeviceProvider)? = nil,
         waitingFor completion: LoadCompletion = .windowLoad(),
         automation: PageAutomationOptions = PageAutomationOptions(),
         progress: @escaping ProgressHandler = { _ in },
@@ -1764,6 +1765,7 @@ extension Page {
             page.location.history = history
             page.mediaCapture = mediaCapture
             page.permissions = permissions
+            page.midiDevices = midiDevices
             page.applyAutomationOptions(automation)
             var hints = ClientHintContext.navigation
             hints.preferences =
@@ -1792,7 +1794,8 @@ extension Page {
                 visibility: visibility,
                 downloadFolder: downloadFolder,
                 mediaCapture: mediaCapture,
-                permissions: permissions
+                permissions: permissions,
+                midiDevices: midiDevices
             ),
             options: Page.LoadOptions(
                 scripting: true,

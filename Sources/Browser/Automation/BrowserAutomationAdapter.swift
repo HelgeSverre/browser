@@ -1561,6 +1561,7 @@ extension Content {
             networkLog: networkLog,
             mediaCapture: snapshot.mediaCapture,
             permissions: snapshot.permissions,
+            midiDevices: CoreMIDIDevices(),
             waitingFor: .interactive,
             automation: makeAutomationOptions(
                 targetId: snapshot.targetId,
@@ -1653,6 +1654,7 @@ extension Content {
                 networkLog: networkLog,
                 mediaCapture: snapshot.mediaCapture,
                 permissions: snapshot.permissions,
+                midiDevices: CoreMIDIDevices(),
                 waitingFor: completion,
                 automation: options,
                 isolation: self

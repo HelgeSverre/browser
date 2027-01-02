@@ -13,9 +13,9 @@ extension ScriptMIDI {
         static let eventPort = JSHostSlot("port")
         static let eventData = JSHostSlot("data")
 
-        init(in bridge: ScriptBridge) {
-            let context = bridge.context
-            let events = bridge.events
+        init(in realm: Realm) {
+            let context = realm.context
+            let events = realm.events
             inputs = Self.installMap(.input, in: context)
             outputs = Self.installMap(.output, in: context)
             access = context.installHostInterface("MIDIAccess", inheriting: events.targetPrototype) {
@@ -67,7 +67,9 @@ extension ScriptMIDI {
                     return .undefined
                 }
                 interface.method("clear", length: 0) { receiver, _ in
-                    try Port.require(receiver, direction: .output).clear()
+                    let port = try Port.require(receiver, direction: .output)
+                    guard port.access?.allowed == true else { throw ScriptMIDI.denied }
+                    port.clear()
                     return .undefined
                 }
             }
@@ -75,7 +77,7 @@ extension ScriptMIDI {
                 "MIDIConnectionEvent",
                 member: "port",
                 slot: Self.eventPort,
-                in: bridge
+                in: realm
             ) { _, value in
                 _ = try Port.require(value)
             }
@@ -83,7 +85,7 @@ extension ScriptMIDI {
                 "MIDIMessageEvent",
                 member: "data",
                 slot: Self.eventData,
-                in: bridge
+                in: realm
             ) { context, value in
                 _ = try context.uint8ArrayByteLength(
                     value,
@@ -97,11 +99,11 @@ extension ScriptMIDI {
             _ name: String,
             member: String,
             slot: JSHostSlot,
-            in bridge: ScriptBridge,
+            in realm: Realm,
             validate: @escaping (JSContext, JSValue) throws -> Void
         ) -> JSObject {
-            let context = bridge.context
-            let events = bridge.events
+            let context = realm.context
+            let events = realm.events
             let interface = context.installHostInterface(
                 name,
                 length: 1,

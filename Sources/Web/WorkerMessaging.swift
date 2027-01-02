@@ -185,11 +185,15 @@ private final class WorkerEndpoint {
         let mailbox = WorkerMailbox()
         self.mailbox = mailbox
         console = request.policy.network?.console
+        let origin = URLRecord.parse(request.client.absoluteString)?.origin
+        let sameOrigin =
+            origin != nil && origin != "null" && origin == URLRecord.parse(request.url.absoluteString)?.origin
         runtime = DedicatedWorkerRuntime(
             isSecureContext: request.policy.isSecureContext,
             allowsHighEntropyValues: request.policy.network?.clientHints.policy?.allowsHighEntropyValues
                 ?? true,
             storageKey: interfaces.ports.storageKey,
+            midiScope: sameOrigin ? interfaces.ports.midi?.scope ?? UUID() : UUID(),
             console: console,
             hasDocumentOwner: hasDocumentOwner,
             onClose: { mailbox.close() },

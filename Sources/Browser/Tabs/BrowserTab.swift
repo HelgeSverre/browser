@@ -716,7 +716,8 @@ final class BrowserTab: Hashable {
                         preferences: preferences,
                         downloadFolder: folder,
                         mediaCapture: captureProvider,
-                        permissions: permissions
+                        permissions: permissions,
+                        midiDevices: CoreMIDIDevices()
                     ),
                     history: history,
                     context: context,

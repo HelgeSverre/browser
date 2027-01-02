@@ -4,7 +4,7 @@ import JavaScript
 extension ScriptMIDI {
     final class Port: ScriptEventTarget {
         enum Connection: String { case closed, open, pending }
-        private enum Reply { case opening, closing, reopening }
+        enum Reply { case opening, closing, reopening }
         /// Adjacent requests of one kind share a device operation, including its failure.
         private struct Command {
             let open: Bool
@@ -25,6 +25,39 @@ extension ScriptMIDI {
             }
         }
         var input = MIDIInputStream()
+        struct Snapshot: Sendable {
+            let endpoint: MIDIEndpoint
+            let connected: Bool
+            let connection: Connection
+            let input: MIDIInputStream
+            let commands: [(open: Bool, output: [Send])]
+            let waiting: Reply?
+            let staleReplies: Int
+        }
+
+        var snapshot: Snapshot {
+            Snapshot(
+                endpoint: endpoint,
+                connected: connected,
+                connection: connection,
+                input: input,
+                commands: commands.map { ($0.open, $0.output) },
+                waiting: waiting,
+                staleReplies: staleReplies
+            )
+        }
+
+        func restore(_ snapshot: Snapshot) {
+            connected = snapshot.connected
+            connection = snapshot.connection
+            input = snapshot.input
+            commands = snapshot.commands.map { Command(open: $0.open, output: $0.output) }
+            waiting = snapshot.waiting
+            staleReplies = snapshot.staleReplies
+            updateLifetime()
+            schedule()
+        }
+
         private var commands: [Command] = []
         private var waiting: Reply?
         private var scheduled = false
@@ -78,7 +111,7 @@ extension ScriptMIDI {
 
         func request(open: Bool, promise: JSHostPromise? = nil, output: Send? = nil) throws {
             guard let access, let midi = access.midi, midi.isCurrent else { throw ScriptMIDI.aborted }
-            guard !access.ended, midi.allowed(access.options) else { throw ScriptMIDI.denied }
+            guard access.allowed else { throw ScriptMIDI.denied }
             if let output, connection == .open, commands.isEmpty {
                 access.client?.session.send(output.bytes, to: endpoint.id, at: output.deadline)
                 return
@@ -94,7 +127,7 @@ extension ScriptMIDI {
         private func schedule() {
             guard !scheduled, waiting == nil, !commands.isEmpty, let midi = access?.midi else { return }
             scheduled = true
-            midi.bridge?.timers.queueTask(for: self) { [weak self] _ in
+            midi.realm?.timers.queueTask(for: self) { [weak self] _ in
                 guard let self else { return }
                 self.scheduled = false
                 try self.run()
@@ -105,7 +138,7 @@ extension ScriptMIDI {
             guard waiting == nil, let command = commands.first, let access, let midi = access.midi,
                 let session = access.client?.session
             else { return }
-            guard midi.isCurrent, midi.allowed(access.options) else {
+            guard midi.isCurrent, access.allowed else {
                 return access.end(revoked: midi.isCurrent)
             }
             if command.open {
@@ -148,12 +181,14 @@ extension ScriptMIDI {
         }
 
         private func finish(_ next: Connection, error: JSHostException? = nil) throws {
-            guard let object, let access, let context = access.midi?.bridge?.context else { return }
+            guard let object, let access, let context = access.midi?.realm?.context else { return }
             let command = commands.removeFirst()
             let changed = connection != next
             connection = next
             if next == .open {
-                for send in command.output {
+                // The open reply may arrive after several deadlines. Stable ordering
+                // preserves call order for ties even when all sends are now due.
+                for send in command.output.sorted(by: { $0.deadline < $1.deadline }) {
                     access.client?.session.send(send.bytes, to: endpoint.id, at: send.deadline)
                 }
             }
@@ -203,7 +238,7 @@ extension ScriptMIDI {
             connection = .closed
             waiting = nil
             staleReplies = 0
-            if let bridge = access?.midi?.bridge {
+            if let bridge = access?.midi?.realm {
                 bridge.timers.cancelTasks(for: self)
                 for command in commands {
                     for promise in command.promises { try? bridge.context.reject(promise, because: reason) }

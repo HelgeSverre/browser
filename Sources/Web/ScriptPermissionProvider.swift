@@ -209,7 +209,7 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         return state(for: key(for: name, sysex: sysex))
     }
 
-    private func key(for name: String, sysex: Bool) -> ScriptPermissionKey {
+    func key(for name: String, sysex: Bool) -> ScriptPermissionKey {
         ScriptPermissionKey(name: name, site: site(), origin: origin(), sysex: sysex)
     }
 

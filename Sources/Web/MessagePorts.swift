@@ -210,6 +210,7 @@ final class MessagePorts {
     var storageKey = LocalStorage.Key()
     /// Recreates transferred offscreen canvases.
     weak var canvases: CanvasRealm?
+    weak var midi: ScriptMIDI?
     var closing = false
     private var active: [Registration] = []
 
@@ -292,6 +293,9 @@ final class MessagePorts {
                 let port = try wrap(transfer.receive())
                 ports.append(port)
                 return port
+            case let transfer as ScriptMIDI.Transfer:
+                guard let midi else { throw JSStructuredCloneError.unsupportedValue }
+                return try midi.receive(transfer)
             case let transfer as OffscreenCanvas.Transfer:
                 guard let canvases else { throw JSStructuredCloneError.unsupportedValue }
                 return canvases.receive(transfer)
