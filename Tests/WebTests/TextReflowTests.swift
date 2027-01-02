@@ -223,7 +223,7 @@ struct TextReflowTests {
                 <!doctype html><style>
                 body { margin:0 } main { position:relative; width:150px }
                 button { position:absolute; top:0; width:60px; height:24px; color:navy }
-                #one { left:0 } #two { left:70px } #three { left:0; top:28px }
+                #one { left:0 } #two { left:70px } #three { left:0; top:50% }
                 button.active { color:purple; transform:translateY(2px) }
                 button[aria-pressed=true] { background-color:rgb(170, 220, 255) }
                 #label { display:block; overflow-wrap:anywhere; padding-top:28px }

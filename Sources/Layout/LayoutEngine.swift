@@ -1130,6 +1130,7 @@ public final class LayoutEngine {
             engine.topLayerBoxes.isEmpty, engine.timeline?.animatedTargets.isEmpty != false,
             engine.sheet.positionTryRules.isEmpty,
             let firstTarget = targets.first, let sharedParent = found[firstTarget]?.parent,
+            !isInOutOfFlowSubtree(sharedParent),
             sharedParent.node.namespace == .html,
             sharedParent.displayKind == .block, sharedParent.positioning != .static,
             !sharedParent.isAnonymousBox, !sharedParent.isGenerated,
@@ -1163,6 +1164,21 @@ public final class LayoutEngine {
             replacement.parent.children[replacement.index] = replacement.box
         }
         return (sharedParent, retaining)
+    }
+
+    /// Normal-flow layout reaches a positioned parent's final size before the
+    /// retained-sibling validation. An out-of-flow parent is sized later by
+    /// `positionOutOfFlowBoxes`, so retain neither it nor any descendant.
+    private func isInOutOfFlowSubtree(_ target: Box) -> Bool {
+        var pending = [(box: root, hasOutOfFlowAncestor: false)]
+        while let entry = pending.popLast() {
+            let hasOutOfFlowAncestor = entry.hasOutOfFlowAncestor || entry.box.outOfFlow
+            if entry.box === target { return hasOutOfFlowAncestor }
+            for child in entry.box.children {
+                pending.append((child, hasOutOfFlowAncestor))
+            }
+        }
+        return true
     }
 
     private func canRetainPosition(of box: Box, in parent: Box) -> Bool {
