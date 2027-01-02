@@ -147,7 +147,7 @@ struct TextReflowTests {
         let page = Page(
             html: """
                 <!doctype html><style>
-                main { position:relative; width:150px }
+                body { margin:0 } main { position:relative; width:150px }
                 button { position:absolute; top:0; width:60px; height:24px; color:navy }
                 #one { left:0 } #two { left:70px }
                 button.active { color:purple; transform:translateY(2px) }
@@ -164,7 +164,7 @@ struct TextReflowTests {
         let size = CGSize(width: 180, height: 120)
         try await page.prepare(session: session, viewport: .init(size: size))
         let initial = page.makeLayout(viewport: size)
-        let initialResult = initial.paint(scroll: 0)
+        _ = initial.paint(scroll: 0)
         let context = try #require(try page.scriptRealm(using: session)).context
         _ = try context.evaluate(
             """
@@ -187,10 +187,7 @@ struct TextReflowTests {
         let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
         assertMatchesFreshLayout(retained, fresh, document: page.document)
         let marker = try #require(page.document.descendants.first { $0["id"] == "marker" })
-        #expect(
-            retained.frames[ObjectIdentifier(marker)]?.origin.x
-                != initialResult.frames[ObjectIdentifier(marker)]?.origin.x
-        )
+        #expect(retained.frames[ObjectIdentifier(marker)]?.origin.x == 44)
         #expect(retained.displayList.commands.contains { if case .image = $0 { true } else { false } })
     }
 
