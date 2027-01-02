@@ -170,7 +170,7 @@ final class InlineLayoutCache {
     let decoratedInlines: Set<ObjectIdentifier>
     let inlineLayers: Set<ObjectIdentifier>
     let unshiftedBaselines: (first: Double, last: Double)?
-    let firstLineBaseline: Double?
+    let lineBaselines: (first: Double, last: Double)?
     let overflowWidth: Double
     let startOverflow: Double
     let ellipsized: EllipsizedContent?
@@ -208,7 +208,7 @@ final class InlineLayoutCache {
         decoratedInlines = container.decoratedInlines
         inlineLayers = container.inlineLayers
         unshiftedBaselines = container.unshiftedBaselines
-        firstLineBaseline = container.firstLineBaseline
+        lineBaselines = container.lineBaselines
         overflowWidth = container.overflowExtent.width
         startOverflow = container.startOverflow
         ellipsized = container.ellipsized
@@ -244,7 +244,11 @@ final class InlineLayoutCache {
         container.decoratedInlines = decoratedInlines
         container.inlineLayers = inlineLayers
         container.unshiftedBaselines = unshiftedBaselines
-        if container.firstLineBaseline == nil { container.firstLineBaseline = firstLineBaseline }
+        if let lineBaselines {
+            container.lineBaselines = (
+                container.lineBaselines?.first ?? lineBaselines.first, lineBaselines.last
+            )
+        }
         container.ellipsized = ellipsized
         if startOverflow > 0 { container.startOverflow = max(container.startOverflow, startOverflow) }
         if overflowWidth > 0 {

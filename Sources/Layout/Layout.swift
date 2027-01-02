@@ -311,8 +311,8 @@ final class Box {
     /// The box of a `::marker` or its text.
     var isMarkerPart = false
     var isOutsideMarker = false
-    /// The baseline of the first line that this box lays out itself, below its content edge.
-    var firstLineBaseline: Double?
+    /// Baselines of in-flow lines below the content edge, including lines with no glyphs.
+    var lineBaselines: (first: Double, last: Double)?
     var font: CTFont { fontCascade.primary }
     private(set) var fontCascade: FontCascade
     let scale: Double
@@ -2017,6 +2017,7 @@ final class Engine {
         box.decoratedInlines.removeAll(keepingCapacity: true)
         box.inlineLayers.removeAll(keepingCapacity: true)
         box.unshiftedBaselines = nil
+        box.lineBaselines = nil
         if box.isTopLayer && box.displayKind != .none {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
             if let backdrop = box.backdrop {
@@ -3048,7 +3049,7 @@ final class Engine {
             box.framesetRules.removeAll(keepingCapacity: true)
             box.columnFragments = nil
             box.legendLayout = nil
-            box.firstLineBaseline = nil
+            box.lineBaselines = nil
             box.lines.removeAll(keepingCapacity: true)
             box.textStrokes.removeAll(keepingCapacity: true)
             box.emphasisMarks.removeAll(keepingCapacity: true)
