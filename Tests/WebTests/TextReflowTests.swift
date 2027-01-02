@@ -147,16 +147,18 @@ struct TextReflowTests {
         let page = Page(
             html: """
                 <!doctype html><style>
-                body { margin:0 } main { position:relative; width:150px }
+                body { margin:0 } main { position:relative; width:150px; height:100px; container-type:inline-size }
+                @container (width > 100px) { #label { color:green } }
                 button { position:absolute; top:0; width:60px; height:24px; color:navy }
-                #one { left:0 } #two { left:70px }
+                #one { left:0 } #two { left:70px } #three { left:0; top:28px }
                 button.active { color:purple; transform:translateY(2px) }
                 button[aria-pressed=true] { background-color:rgb(170, 220, 255) }
                 #label { display:block; overflow-wrap:anywhere; padding-top:28px }
                 #marker { position:absolute; top:60px; width:4px; height:4px; background:red }
-                #surface { position:absolute; top:68px; width:4px; height:4px }
+                #surface { position:absolute; top:68px; left:0; width:4px; height:4px }
                 </style><main><button id=one aria-pressed=false>one</button>
-                <button id=two class=active aria-pressed=true>two</button><span id=label>short</span><i id=marker></i><canvas id=surface width=1 height=1></canvas></main>
+                <button id=two class=active aria-pressed=true>two</button>
+                <button id=three aria-pressed=false>unchanged</button><span id=label>short</span><i id=marker></i><canvas id=surface width=1 height=1></canvas></main><p id=following>following</p>
                 """,
             url: URL(string: "https://example.test/")!
         )
@@ -212,6 +214,49 @@ struct TextReflowTests {
         let freshAgain = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
         assertMatchesFreshLayout(paintedAgain, freshAgain, document: page.document)
         #expect(paintedAgain.frames[ObjectIdentifier(marker)]?.origin.x == 88)
+    }
+
+    @Test func mixedRetainedUpdateFallsBackWhenTheContainingBlockGrows() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0 } main { position:relative; width:150px }
+                button { position:absolute; top:0; width:60px; height:24px; color:navy }
+                #one { left:0 } #two { left:70px } #three { left:0; top:28px }
+                button.active { color:purple; transform:translateY(2px) }
+                button[aria-pressed=true] { background-color:rgb(170, 220, 255) }
+                #label { display:block; overflow-wrap:anywhere; padding-top:28px }
+                #marker { position:absolute; top:60px; left:0; width:4px; height:4px; background:red }
+                </style><main><button id=one aria-pressed=false>one</button><button id=two class=active aria-pressed=true>two</button><button id=three aria-pressed=false>unchanged</button><span id=label>short</span><i id=marker></i></main><p id=following>following</p>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 180, height: 180)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        _ = initial.paint(scroll: 0)
+        let context = try #require(try page.scriptRealm(using: session)).context
+        _ = try context.evaluate(
+            """
+            const one = document.querySelector('#one'), two = document.querySelector('#two');
+            one.classList.add('active'); two.classList.remove('active');
+            one.setAttribute('aria-pressed', 'true'); two.setAttribute('aria-pressed', 'false');
+            document.querySelector('#marker').style.left = '44px';
+            document.querySelector('#label').firstChild.data = 'a label long enough to wrap onto another line';
+            """
+        )
+        let retainedLayout = page.makeLayout(viewport: size)
+        #expect(retainedLayout === initial)
+        let retained = retainedLayout.paint(scroll: 0)
+        let fresh = page.buildLayout(viewport: size, scale: 1, scrollbarStyle: .overlay).paint(scroll: 0)
+        assertMatchesFreshLayout(retained, fresh, document: page.document)
+        let following = try #require(page.document.descendants.first { $0["id"] == "following" })
+        #expect(
+            retained.frames[ObjectIdentifier(following)]?.minY
+                == fresh.frames[ObjectIdentifier(following)]?.minY
+        )
     }
 
     @Test(arguments: [true, false])

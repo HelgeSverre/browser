@@ -2986,7 +2986,12 @@ final class Engine {
         definiteHeight.dependents.removeAll(keepingCapacity: true)
     }
 
-    func relayoutForAnimation(_ root: Box) {
+    @discardableResult
+    func relayoutForAnimation(
+        _ root: Box,
+        retaining positioned: Set<ObjectIdentifier> = [],
+        validatingRetainedLayout: (() -> Bool)? = nil
+    ) -> Bool {
         scrollGeometry = nil
         sticky?.reset()
         hasScrollContainers = false
@@ -2996,7 +3001,10 @@ final class Engine {
         if capitalizesText { markWordStarts(in: root) }
         root.propagateOverflowToViewport(offsets: scrollOffsets)
         layout(root, width: viewport.width, height: viewport.height)
-        if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
+        guard validatingRetainedLayout?() != false else { return false }
+        if hasAbsoluteBoxes || hasFixedBoxes {
+            positionOutOfFlowBoxes(in: root, retaining: positioned)
+        }
         positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
         clearLayoutMeasurements()
         // Flex and grid can measure an item several times. Clamp positions only
@@ -3013,6 +3021,29 @@ final class Engine {
         timeline?.updateReferenceBoxes(root)
         requestPendingFonts()
         flushTextMetrics()
+        return true
+    }
+
+    /// Lay out the in-flow tree while retaining absolute siblings whose
+    /// containing block is unchanged. The caller has already rejected every
+    /// source of static positioning, scrolling and anchor dependency.
+    func relayoutRetainedStyleSubtrees(
+        _ root: Box,
+        parent: Box,
+        retaining: [Box]
+    ) -> Bool {
+        let previousContainingSize = parent.containingPaddingBox(in: parent.frame).size
+        discardOtherContainerContents()
+        if case .rebuild? = timeline?.update(root, sheet: sheet, viewport: viewport, fonts: fonts) {
+            return false
+        }
+        return relayoutForAnimation(
+            root,
+            retaining: Set(retaining.map(ObjectIdentifier.init))
+        ) { [self] in
+            !hasScrollContainers
+                && parent.containingPaddingBox(in: parent.frame).size == previousContainingSize
+        }
     }
 
     func requestPendingFonts() {

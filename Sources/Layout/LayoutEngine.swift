@@ -1101,9 +1101,113 @@ public final class LayoutEngine {
         }
 
         isolatedDisplayChange = nil
-        root = engine.reflow(root, rebuilding: outerTargets)
-        reflowAfterStyleChange()
+        if let replacement = replaceRetainedStyleSubtrees(found, targets: outerTargets),
+            engine.relayoutRetainedStyleSubtrees(
+                root,
+                parent: replacement.parent,
+                retaining: replacement.retaining
+            )
+        {
+            textIndex = nil
+            hasUnpaintedStyleUpdates = true
+        } else {
+            root = engine.reflow(root, rebuilding: outerTargets)
+            reflowAfterStyleChange()
+        }
         return .reflow
+    }
+
+    /// A mixed style and text update commonly changes a few absolute controls
+    /// beside one in-flow text subtree. Keep the unaffected absolute siblings
+    /// when all changed in-flow children share a positioned parent. The layout
+    /// pass below verifies that parent did not resize before it reuses them.
+    private func replaceRetainedStyleSubtrees(
+        _ found: [ObjectIdentifier: (box: Box, parent: Box)],
+        targets: Set<ObjectIdentifier>
+    ) -> (parent: Box, retaining: [Box])? {
+        guard !engine.usesCounters, !engine.capitalizesText, !engine.hasStickyBoxes,
+            !engine.hasFixedBoxes, !engine.hasScrollContainers, !engine.hasAutoContentVisibility,
+            engine.topLayerBoxes.isEmpty, engine.timeline?.animatedTargets.isEmpty != false,
+            engine.sheet.positionTryRules.isEmpty,
+            let firstTarget = targets.first, let sharedParent = found[firstTarget]?.parent,
+            sharedParent.node.namespace == .html,
+            sharedParent.displayKind == .block, sharedParent.positioning != .static,
+            !sharedParent.isAnonymousBox, !sharedParent.isGenerated,
+            !sharedParent.isInlineContainer, !sharedParent.isTable,
+            sharedParent.childrenBeforeFlattening == nil,
+            found.values.allSatisfy({ $0.parent === sharedParent }),
+            sharedParent.children.allSatisfy({ child in
+                !child.outOfFlow || canRetainPosition(of: child, in: sharedParent)
+            })
+        else { return nil }
+
+        var replacements: [(parent: Box, index: Int, box: Box)] = []
+        let retaining = sharedParent.children.filter { child in
+            !targets.contains(ObjectIdentifier(child.node)) && child.outOfFlow
+        }
+        guard !retaining.isEmpty else { return nil }
+        for target in targets {
+            guard let entry = found[target], entry.parent.childrenBeforeFlattening == nil,
+                let index = entry.parent.children.firstIndex(where: { $0 === entry.box })
+            else { return nil }
+            let replacement = engine.build(entry.box.node, parent: entry.parent)
+            guard Self.sameRetainedSubtreeStructure(entry.box, replacement),
+                !hasOutOfFlowDescendant(replacement)
+            else { return nil }
+            if replacement.outOfFlow {
+                guard canRetainPosition(of: replacement, in: sharedParent) else { return nil }
+            }
+            replacements.append((entry.parent, index, replacement))
+        }
+        for replacement in replacements {
+            replacement.parent.children[replacement.index] = replacement.box
+        }
+        return (sharedParent, retaining)
+    }
+
+    private func canRetainPosition(of box: Box, in parent: Box) -> Bool {
+        let area = parent.containingPaddingBox(in: parent.frame)
+        return box.outOfFlow && box.positioning == .absolute
+            && !box.isTopLayer
+            && !box.isGenerated
+            && !box.isOutsideMarker
+            && box.value("left", area.width) != nil
+            && box.value("top", area.height) != nil
+            && !hasAnchorDependence(box)
+            && !hasOutOfFlowDescendant(box)
+            && !hasTransformDescendant(box)
+    }
+
+    private func hasAnchorDependence(_ box: Box) -> Bool {
+        var pending = [box]
+        while let current = pending.popLast() {
+            let style = current.style
+            if let name = style["anchor-name"], !name.isEmpty, name != "none" { return true }
+            if let anchor = style["position-anchor"], !anchor.isEmpty, anchor != "auto" { return true }
+            if let fallbacks = style["position-try-fallbacks"], !fallbacks.isEmpty, fallbacks != "none" {
+                return true
+            }
+            pending.append(contentsOf: current.children)
+        }
+        return false
+    }
+
+    private func hasOutOfFlowDescendant(_ box: Box) -> Bool {
+        var pending = box.children
+        while let child = pending.popLast() {
+            if child.outOfFlow { return true }
+            pending.append(contentsOf: child.children)
+        }
+        return false
+    }
+
+    private func hasTransformDescendant(_ box: Box) -> Bool {
+        var pending = box.children
+        while let child = pending.popLast() {
+            if child.hasTransformEffect || child.style.hasTransformProperties { return true }
+            pending.append(contentsOf: child.children)
+        }
+        return false
     }
 
     private static func canReflowRetainedStyleSubtree(_ changed: Set<String>) -> Bool {
