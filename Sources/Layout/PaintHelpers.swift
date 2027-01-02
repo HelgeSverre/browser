@@ -79,7 +79,19 @@ extension Box {
         let value = self["box-shadow"]
         guard !value.isEmpty, value != "none" else { return [] }
         let activeBorder = border ?? self.border
-        return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
+        let lengthContext = lengths
+        if let cachedBoxShadows,
+            cachedBoxShadows.generation == styleGeneration,
+            cachedBoxShadows.value == value,
+            cachedBoxShadows.color == color,
+            cachedBoxShadows.rect == rect,
+            cachedBoxShadows.radii == radii,
+            cachedBoxShadows.border == activeBorder,
+            cachedBoxShadows.lengths == lengthContext
+        {
+            return cachedBoxShadows.shadows
+        }
+        let shadows: [BoxShadow] = splitTopLevel(value, separator: ",").reversed().compactMap { entry in
             let tokens = splitWhitespace(entry)
             let inset = tokens.contains("inset")
             var sizes: [Double] = []
@@ -100,6 +112,17 @@ extension Box {
                 inset: inset
             )
         }
+        cachedBoxShadows = BoxShadowCache(
+            generation: styleGeneration,
+            value: value,
+            color: color,
+            rect: rect,
+            radii: radii,
+            border: activeBorder,
+            lengths: lengthContext,
+            shadows: shadows
+        )
+        return shadows
     }
 }
 

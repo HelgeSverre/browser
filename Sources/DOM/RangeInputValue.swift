@@ -3,6 +3,11 @@ import Foundation
 enum HTMLNumber {
     static func parse(_ raw: String?, strict: Bool = false) -> Double? {
         guard let raw else { return nil }
+        if raw.utf8.allSatisfy({ $0 == 45 || $0 == 46 || (48...57).contains($0) }),
+            !strict || raw.last != ".", let value = Double(raw), value.isFinite
+        {
+            return value
+        }
         let token: Substring?
         if strict {
             token = raw.wholeMatch(of: /-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/)?.0

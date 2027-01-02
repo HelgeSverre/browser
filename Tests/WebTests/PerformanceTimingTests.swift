@@ -81,7 +81,8 @@ import Testing
         #expect(page.console.snapshot.last?.text == "0/1")
     }
 
-    @Test func frameWorkUsesTheTimeUntilTheNextOpportunity() async throws {
+    @Test(arguments: [Duration.zero, .milliseconds(3), .milliseconds(50)])
+    func frameWorkUsesTheTimeUntilTheNextOpportunity(lateness: Duration) async throws {
         let start = ContinuousClock.now
         let clock = Mutex(start)
         let page = Page(
@@ -110,11 +111,13 @@ import Testing
 
         let first = try #require(page.nextTaskDeadline)
         let interval = first - start
-        clock.withLock { $0 = first }
+        clock.withLock { $0 = first + lateness }
         #expect(try await page.runDueTask(session: session)?.title == "one")
         #expect(try await page.runDueTask(session: session) == nil)
         let second = try #require(page.nextTaskDeadline)
-        #expect(second == first + interval)
+        // A slightly late wake uses the remaining budget. A missed frame starts a new interval.
+        let expected = lateness < interval ? first + interval : first + lateness + interval
+        #expect(second == expected)
         clock.withLock { $0 = second }
         #expect(try await page.runDueTask(session: session)?.title == "two")
         // The previous callback took longer than a frame. Its microtask's
