@@ -965,6 +965,20 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             const cam = await navigator.permissions.query({ name: "camera" });
             assertEq(cam.state, "denied", "camera denied");
 
+            const reads = [];
+            const midi = await navigator.permissions.query({
+              get name() { reads.push("name"); return "midi"; },
+              get sysex() { reads.push("sysex"); return undefined; }
+            });
+            assertEq(reads.join(), "name,name,sysex", "base then MIDI dictionary");
+            assertEq(midi.name, "midi", "MIDI permission name");
+            assertEq(midi.state, "prompt", "no MIDI decision");
+            let reason;
+            try {
+              await navigator.permissions.query({name: "midi", get sysex() { throw 17; }});
+            } catch (e) { reason = e; }
+            assertEq(reason, 17, "reject with the getter exception");
+
             const pushOk = await navigator.permissions.query({ name: "push", userVisibleOnly: true });
             assertEq(pushOk.state, "denied", "push denied");
 
@@ -987,13 +1001,249 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(result == "ok", Comment(rawValue: result))
     }
 
+    /// Answers are exact. The gate under test supplies the permission hierarchy.
+    private final class ObservablePermissionProvider: ScriptPermissionProvider {
+        typealias Reply = @Sendable (ScriptPermissionState) -> Void
+        private struct State {
+            var answers: [ScriptPermissionKey: ScriptPermissionState] = [:]
+            var queries: [ScriptPermissionKey] = []
+            var prompts: [(key: ScriptPermissionKey, reply: Reply)] = []
+            var observers: [UUID: @Sendable () -> Void] = [:]
+        }
+        private let state = Mutex(State())
+
+        var queries: [ScriptPermissionKey] { state.withLock { $0.queries } }
+        var prompts: [ScriptPermissionKey] { state.withLock { $0.prompts.map(\.key) } }
+        var hasObservers: Bool { state.withLock { !$0.observers.isEmpty } }
+
+        func permissionState(for name: String, site: String) -> ScriptPermissionState? { nil }
+
+        func permissionState(for key: ScriptPermissionKey) -> ScriptPermissionState? {
+            state.withLock {
+                $0.queries.append(key)
+                return $0.answers[key] ?? .prompt
+            }
+        }
+
+        func requestPermission(_ request: ScriptPermissionRequest, completion: @escaping Reply) {
+            state.withLock { $0.prompts.append((request.key, completion)) }
+        }
+
+        func reply(_ answer: ScriptPermissionState, to key: ScriptPermissionKey) throws {
+            let reply = state.withLock { state -> Reply? in
+                guard let index = state.prompts.firstIndex(where: { $0.key == key }) else { return nil }
+                return state.prompts.remove(at: index).reply
+            }
+            let complete = try #require(reply)
+            if answer != .prompt { set(answer, for: key) }
+            complete(answer)
+        }
+
+        func set(_ answer: ScriptPermissionState, for key: ScriptPermissionKey) {
+            let observers = state.withLock { state in
+                state.answers[key] = answer
+                return Array(state.observers.values)
+            }
+            for notify in observers { notify() }
+        }
+
+        func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID {
+            let id = UUID()
+            state.withLock { $0.observers[id] = handler }
+            return id
+        }
+
+        func removePermissionObserver(_ token: UUID) {
+            state.withLock { $0.observers[token] = nil }
+        }
+    }
+
+    @Test(arguments: [
+        (true, "", false, false, true),
+        (false, "", false, false, false),
+        (false, "midi", false, false, true),
+        (false, "midi *", true, false, false),
+        (true, "midi *", false, true, false),
+    ])
+    func midiChecksFramePolicyBeforeConsultingTheRequestingOriginsGrant(
+        sameOrigin: Bool,
+        allow: String,
+        sandbox: Bool,
+        deny: Bool,
+        allowed: Bool
+    ) async throws {
+        let top = uniqueOrigin()
+        let child = (sameOrigin ? top : uniqueOrigin()).appendingPathComponent("frame")
+        let host = ObservablePermissionProvider()
+        let key = ScriptPermissionKey(
+            name: "midi",
+            site: HTTPOrigin(top)!.serialized,
+            origin: HTTPOrigin(child)!.serialized,
+            sysex: false
+        )
+        host.set(.granted, for: key)
+        var headers = ["Content-Type": "text/html"]
+        if deny { headers["Permissions-Policy"] = "midi=()" }
+        CoordinationStubProtocol.register(
+            child.absoluteString,
+            headers: headers,
+            body: """
+                <script>
+                  navigator.permissions.query({ name: "midi" }).then(s => parent.postMessage(s.state, "*"));
+                </script>
+                """
+        )
+        let result = try await runPage(
+            """
+            const frame = document.createElement("iframe");
+            frame.allow = "\(allow)";
+            if (\(sandbox)) frame.sandbox = "allow-scripts";
+            frame.src = "\(child.absoluteString)";
+            const reply = new Promise(resolve => onmessage = e => resolve(e.data));
+            document.body.append(frame);
+            document.title = await reply;
+            """,
+            url: top,
+            session: CoordinationStubProtocol.makeSession(),
+            configure: { $0.permissions = host }
+        )
+        #expect(result == (allowed ? "granted" : "denied"))
+        #expect(allowed ? host.queries.contains(key) : host.queries.isEmpty)
+        #expect(host.prompts.isEmpty)
+    }
+
+    @Test func midiStatusesTrackOnlyEffectiveChangesToTheirOwnOriginAndStrength() async throws {
+        let site = "https://page.test"
+        let ordinary = ScriptPermissionKey(name: "midi", site: site, origin: site, sysex: false)
+        let exclusive = ScriptPermissionKey(name: "midi", site: site, origin: site, sysex: true)
+        let host = ObservablePermissionProvider()
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  const query = descriptor => navigator.permissions.query(descriptor);
+                  Promise.all([query({name:"midi"}), query({name:"midi", sysex:1})]).then(states => {
+                    document.title = states.map(s => s.name + "/" + s.state).join(",");
+                    states.forEach((s, i) => s.onchange = () => document.title += "|" + i + ":" + s.state);
+                  });
+                </script>
+                """,
+            url: URL(string: site)!
+        )
+        defer { page.close() }
+        page.permissions = host
+        try await page.prepare(session: session)
+        func changes() async throws -> String {
+            while try await page.runDueTask(session: session) != nil {}
+            return page.title
+        }
+        let initial = "midi/prompt,midi/prompt"
+        #expect(try await changes() == initial)
+        host.set(
+            .granted,
+            for: ScriptPermissionKey(name: "midi", site: site, origin: "https://else.test", sysex: true)
+        )
+        #expect(try await changes() == initial)
+        host.set(.granted, for: ordinary)
+        #expect(try await changes() == initial + "|0:granted")
+        host.set(.granted, for: exclusive)
+        let both = initial + "|0:granted|1:granted"
+        #expect(try await changes() == both)
+        host.set(.prompt, for: ordinary)
+        #expect(try await changes() == both)
+        host.set(.denied, for: ordinary)
+        let blocked = both + "|0:denied|1:denied"
+        #expect(try await changes() == blocked)
+        host.set(.prompt, for: exclusive)
+        host.set(.prompt, for: ordinary)
+        let reset = blocked + "|0:prompt|1:prompt"
+        #expect(try await changes() == reset)
+        host.set(.granted, for: exclusive)
+        let upgraded = reset + "|0:granted|1:granted"
+        #expect(try await changes() == upgraded)
+        page.updateProviders(mediaCapture: nil, permissions: nil)
+        let detached = upgraded + "|0:prompt|1:prompt"
+        #expect(try await changes() == detached)
+        #expect(!host.hasObservers)
+        page.updateProviders(mediaCapture: nil, permissions: host)
+        #expect(try await changes() == detached + "|0:granted|1:granted")
+    }
+
+    @Test func midiRequestsShareOnlyMatchingPromptsAndDiscardLateAnswers() throws {
+        let site = "https://page.test"
+        let host = ObservablePermissionProvider()
+        var origin = site
+        var allowed = false
+        let gate = ScriptPermissionGate(
+            site: { site },
+            origin: { origin },
+            isAllowed: { _ in allowed },
+            hasTransientActivation: { false },
+            now: { .now }
+        )
+        gate.provider = host
+        var answers: [String] = []
+        func ask(_ label: String, sysex: Bool = false) -> ScriptPermissionState? {
+            gate.resolve("midi", sysex: sysex) { answers.append("\(label):\($0)") }
+        }
+        func drain() {
+            while gate.nextDeadline != nil { gate.deliver(before: nil) }
+        }
+
+        #expect(ask("blocked") == .denied)
+        #expect(host.queries.isEmpty && host.prompts.isEmpty)
+        allowed = true
+        let ordinary = ScriptPermissionKey(name: "midi", site: site, origin: site, sysex: false)
+        let exclusive = ScriptPermissionKey(name: "midi", site: site, origin: site, sysex: true)
+        #expect(ask("first") == .prompt)
+        #expect(ask("again") == .prompt)
+        #expect(ask("strong", sysex: true) == .prompt)
+        origin = "https://frame.test"
+        let frame = ScriptPermissionKey(name: "midi", site: site, origin: origin, sysex: false)
+        #expect(ask("frame") == .prompt)
+        #expect(host.prompts == [ordinary, exclusive, frame])
+        try host.reply(.denied, to: exclusive)
+        try host.reply(.granted, to: ordinary)
+        try host.reply(.prompt, to: frame)
+        #expect(answers.isEmpty)
+        drain()
+        #expect(answers == ["strong:denied", "first:granted", "again:granted", "frame:prompt"])
+
+        #expect(ask("retry") == .prompt)
+        #expect(ask("upgrade", sysex: true) == .prompt)
+        try host.reply(.denied, to: frame)
+        try host.reply(.granted, to: frame.midi(sysex: true))
+        drain()
+        #expect(answers.suffix(2) == ["retry:denied", "upgrade:denied"])
+
+        host.set(.prompt, for: frame)
+        host.set(.prompt, for: frame.midi(sysex: true))
+        #expect(ask("old") == .prompt)
+        let replacement = ObservablePermissionProvider()
+        gate.provider = replacement
+        #expect(ask("late") == .prompt)
+        #expect(replacement.prompts == [frame])
+        try host.reply(.granted, to: frame)
+        drain()
+        #expect(answers.last == "old:denied")
+        let beforeClose = answers
+        gate.cancelAll()
+        try replacement.reply(.granted, to: frame)
+        drain()
+        #expect(answers == beforeClose)
+    }
+
     @Test func hostPermissionProviderAnswersWindowQueries() async throws {
-        let provider = TestPermissionProvider(["geolocation": .granted, "notifications": .denied])
+        let provider = TestPermissionProvider([
+            "geolocation": .granted, "notifications": .denied, "midi": .granted,
+        ])
         let result = try await runPage(
             """
             const state = async name => (await navigator.permissions.query({ name })).state;
             assertEq(await state("geolocation"), "granted", "host answer");
             assertEq(await state("notifications"), "denied", "host answer");
+            const exclusive = await navigator.permissions.query({name: "midi", sysex: true});
+            assertEq(exclusive.state, "prompt", "a name-only host cannot grant SysEx");
             assertEq(await state("clipboard-read"), "prompt", "no host opinion keeps the default");
             assertEq(await state("camera"), "denied", "capture stays with the media provider");
             assertEq(await state("persistent-storage"), "prompt", "other names keep their default");
@@ -1106,12 +1356,13 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             """
             const located = await new Promise(resolve => navigator.geolocation.getCurrentPosition(
               () => resolve("position"), error => resolve(error.code)));
-            document.title = [isSecureContext, located, await Notification.requestPermission()].join("|");
+            const midi = await navigator.permissions.query({name:"midi", sysex:true});
+            document.title = [isSecureContext, located, await Notification.requestPermission(), midi.state].join("|");
             """,
             url: URL(string: "http://example.test/")!,
             configure: { $0.permissions = provider }
         )
-        #expect(result == "false|1|denied")
+        #expect(result == "false|1|denied|denied")
         #expect(provider.requests.isEmpty)
     }
 
@@ -1429,55 +1680,12 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
     }
 
     @Test func permissionStatusUpdatesStateAndFiresChangeEvents() async throws {
-        final class ObservableProvider: ScriptPermissionProvider, @unchecked Sendable {
-            private let lock = NSLock()
-            private var states: [String: ScriptPermissionState]
-            private var observers: [UUID: @Sendable () -> Void] = [:]
-            private(set) var removedTokens = 0
-
-            init(_ states: [String: ScriptPermissionState]) {
-                self.states = states
-            }
-
-            func permissionState(for name: String, site: String) -> ScriptPermissionState? {
-                lock.withLock { states[name] }
-            }
-
-            func requestPermission(
-                _ request: ScriptPermissionRequest,
-                completion: @escaping @Sendable (ScriptPermissionState) -> Void
-            ) {
-                completion(lock.withLock { states[request.name] ?? .prompt })
-            }
-
-            func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID {
-                let token = UUID()
-                lock.withLock { observers[token] = handler }
-                return token
-            }
-
-            func removePermissionObserver(_ token: UUID) {
-                lock.withLock {
-                    if observers.removeValue(forKey: token) != nil { removedTokens += 1 }
-                }
-            }
-
-            func setState(_ state: ScriptPermissionState, for name: String) {
-                let handlers = lock.withLock { () -> [@Sendable () -> Void] in
-                    states[name] = state
-                    return Array(observers.values)
-                }
-                for handler in handlers { handler() }
-            }
-
-            func notifyOnly() {
-                let handlers = lock.withLock { Array(observers.values) }
-                for handler in handlers { handler() }
-            }
-        }
-
-        let first = ObservableProvider(["geolocation": .prompt])
-        let second = ObservableProvider(["geolocation": .granted])
+        let url = uniqueOrigin(prefix: "perm-change")
+        let site = HTTPOrigin(url)!.serialized
+        let key = ScriptPermissionKey(name: "geolocation", site: site, origin: site, sysex: false)
+        let first = ObservablePermissionProvider()
+        let second = ObservablePermissionProvider()
+        second.set(.granted, for: key)
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -1491,7 +1699,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
                 });
                 </script>
                 """,
-            url: uniqueOrigin(prefix: "perm-change")
+            url: url
         )
         page.permissions = first
         try await page.prepare(session: session)
@@ -1505,7 +1713,8 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(initial.result.value == .string("prompt"))
 
         // Notification with unchanged state does not fire change.
-        first.notifyOnly()
+        #expect(first.hasObservers)
+        first.set(.prompt, for: key)
         _ = try await page.runDueTask(session: session, input: nil)
         let unchanged = try await page.automationEvaluate(
             expression: "window.events.join(',') + '|' + window.statusObj.state",
@@ -1517,7 +1726,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(unchanged.result.value == .string("|prompt"))
 
         // State change fires both onchange and addEventListener.
-        first.setState(.granted, for: "geolocation")
+        first.set(.granted, for: key)
         _ = try await page.runDueTask(session: session, input: nil)
         let granted = try await page.automationEvaluate(
             expression: "window.events.join(',') + '|' + window.statusObj.state",
@@ -1529,14 +1738,14 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(granted.result.value == .string("on:change:granted,add:change:granted|granted"))
 
         // Swapping to a new provider with a different state fires change and detaches the old observer.
-        first.setState(.denied, for: "geolocation")
+        first.set(.denied, for: key)
         _ = try await page.runDueTask(session: session, input: nil)
         page.updateProviders(mediaCapture: nil, permissions: second)
         _ = try await page.runDueTask(session: session, input: nil)
-        #expect(first.removedTokens == 1)
+        #expect(!first.hasObservers && second.hasObservers)
 
         // Mutating the old provider no longer affects the page.
-        first.setState(.denied, for: "geolocation")
+        first.set(.denied, for: key)
         _ = try await page.runDueTask(session: session, input: nil)
         let afterSwap = try await page.automationEvaluate(
             expression: "window.events.join(',') + '|' + window.statusObj.state",
@@ -1553,6 +1762,6 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         )
 
         page.close()
-        #expect(second.removedTokens == 1)
+        #expect(!second.hasObservers)
     }
 }
