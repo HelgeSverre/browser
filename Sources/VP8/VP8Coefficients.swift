@@ -291,9 +291,17 @@ struct VP8CoefficientDecoder {
     /// The fixed-point inverse transform from RFC 6386 §14.4.
     static func inverseDCT(_ input: [Int]) -> [Int] {
         precondition(input.count == 16)
+        var block = SIMD16<Int>(repeating: 0)
+        for i in 0..<16 { block[i] = input[i] }
+        var output = [Int](repeating: 0, count: 16)
+        inverseDCT(block, into: &output, offset: 0)
+        return output
+    }
+
+    static func inverseDCT(_ input: SIMD16<Int>, into output: inout [Int], offset start: Int) {
         let cosineMinusOne = 20_091
         let sine = 35_468
-        var intermediate = [Int](repeating: 0, count: 16)
+        var intermediate = SIMD16<Int>(repeating: 0)
         for column in 0..<4 {
             let a = input[column] + input[8 + column]
             let b = input[column] - input[8 + column]
@@ -308,7 +316,6 @@ struct VP8CoefficientDecoder {
             intermediate[4 + column] = b + c
             intermediate[8 + column] = b - c
         }
-        var output = [Int](repeating: 0, count: 16)
         for row in 0..<4 {
             let offset = row * 4
             let a = intermediate[offset] + intermediate[offset + 2]
@@ -319,12 +326,11 @@ struct VP8CoefficientDecoder {
             let d =
                 intermediate[offset + 1] + ((intermediate[offset + 1] * cosineMinusOne) >> 16)
                 + ((intermediate[offset + 3] * sine) >> 16)
-            output[offset] = (a + d + 4) >> 3
-            output[offset + 3] = (a - d + 4) >> 3
-            output[offset + 1] = (b + c + 4) >> 3
-            output[offset + 2] = (b - c + 4) >> 3
+            output[start + offset] = (a + d + 4) >> 3
+            output[start + offset + 3] = (a - d + 4) >> 3
+            output[start + offset + 1] = (b + c + 4) >> 3
+            output[start + offset + 2] = (b - c + 4) >> 3
         }
-        return output
     }
 
     /// The fixed-point inverse Walsh-Hadamard transform from RFC 6386 §14.3.

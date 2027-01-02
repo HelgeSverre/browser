@@ -5,6 +5,67 @@ import Testing
 @testable import WebRTC
 
 struct VP8EncoderTests {
+    @Test func slowEncodingReducesSendResolutionAndRecoversWithKeyFrames() throws {
+        let buffer = try makePixelBuffer(width: 320, height: 160, format: kCVPixelFormatType_32BGRA)
+        try withLockedBuffer(buffer) {
+            let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+            base.initializeMemory(
+                as: UInt8.self,
+                repeating: 128,
+                count: CVPixelBufferGetBytesPerRow(buffer) * 160
+            )
+        }
+        let encoder = RTCVP8Encoder()
+        var elapsed = 0.0
+        var cost = 0.12
+        encoder.now = {
+            defer { elapsed += cost }
+            return elapsed
+        }
+        var index: Int64 = 0
+        func send() throws -> RTPFrame {
+            defer { index += 1 }
+            let timestamp = try RTCMediaTime(value: index, timescale: 30)
+            let duration = try RTCMediaTime(value: 1, timescale: 30)
+            let encoded = try encoder.encode(
+                .init(pixelBuffer: buffer, timestamp: timestamp, duration: duration)
+            )
+            #expect(encoded.timestamp == UInt32(index * 3000))
+            return encoded
+        }
+        var decoder = VP8Decoder()
+        let first = try #require(try decoder.decode(Array(send().payload)))
+        #expect(first.width == 320)
+        var reduced = false
+        for _ in 0..<15 {
+            let frame = try send()
+            let picture = try #require(try decoder.decode(Array(frame.payload)))
+            if picture.width < first.width {
+                #expect(frame.payload[0] & 1 == 0)
+                #expect(abs(picture.width - picture.height * 2) <= 2)
+                reduced = true
+                break
+            }
+        }
+        #expect(reduced)
+        #expect(CVPixelBufferGetWidth(buffer) == 320)
+
+        cost = 0.001
+        var restored = false
+        for _ in 0..<60 {
+            let frame = try send()
+            if frame.payload[0] & 1 == 0 {
+                var fresh = VP8Decoder()
+                let decoded = try #require(try fresh.decode(Array(frame.payload)))
+                if decoded.width == 320 && decoded.height == 160 {
+                    restored = true
+                    break
+                }
+            }
+        }
+        #expect(restored)
+    }
+
     @Test(arguments: [kCVPixelFormatType_422YpCbCr8, kCVPixelFormatType_422YpCbCr8_yuvs])
     func convertsPacked422AndAveragesChromaAcrossRows(format: OSType) throws {
         let buffer = try makePixelBuffer(width: 4, height: 3, format: format)
