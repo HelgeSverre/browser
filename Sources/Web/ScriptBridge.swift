@@ -107,22 +107,10 @@ final class ScriptBridge {
                 }
                 if inlineStyleTargets.isEmpty { return layout.updateForGeometry() }
             }
-            if usesQuirksMode, inlineStyleTargets.isEmpty, selectorMutations.count == 1,
-                let mutation = selectorMutations.values.first, mutation.hasClassMutation,
-                mutation.attributeNames.isEmpty
-            {
-                return layout.updateForGeometry()
-            }
-            if inlineStyleTargets.isEmpty, selectorMutations.count == 1,
-                let (target, mutation) = selectorMutations.first,
-                mutation.attributeNames.isEmpty,
-                let isolated = layout.updateForIsolatedClassMutation(
-                    target: target,
-                    changedNames: mutation.classNames,
-                    usesQuirksMode: usesQuirksMode
+            if let mutation = isolatedClassMutation {
+                return layout.updateForGeometry(
+                    classMutation: (mutation.target, mutation.names, mutation.usesQuirksMode)
                 )
-            {
-                return isolated
             }
             return layout.reflowStyleSubtrees(
                 inlineStyleTargets: inlineStyleTargets,
@@ -135,6 +123,14 @@ final class ScriptBridge {
                     $0.formUnion($1.attributeNames)
                 }
             )
+        }
+
+        var isolatedClassMutation: (target: ObjectIdentifier, names: Set<String>, usesQuirksMode: Bool)? {
+            guard inlineStyleTargets.isEmpty, selectorMutations.count == 1,
+                let (target, mutation) = selectorMutations.first,
+                mutation.hasClassMutation, mutation.attributeNames.isEmpty
+            else { return nil }
+            return (target, mutation.classNames, usesQuirksMode)
         }
     }
 

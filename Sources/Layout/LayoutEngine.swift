@@ -801,6 +801,10 @@ public final class LayoutEngine {
         attributeSelectors.contains(name) || engine.generatedAttributes.contains(name)
     }
 
+    private func usesGeneratedStyleAttribute(_ name: String) -> Bool {
+        engine.generatedAttributes.contains(name)
+    }
+
     /// An attribute may affect other elements through selectors.
     package func updateAttributeStyles() -> AttributeStyleUpdate {
         if needsRebuildForPaint { return .rebuild }
@@ -1023,7 +1027,7 @@ public final class LayoutEngine {
             engine.timeline?.needsBoxSync != true,
             !hasClassMutation || !classNames.isEmpty,
             !hasClassMutation || engine.sheet.classMutationCanRetainOtherMatches(classNames),
-            !hasClassMutation || !usesStyleAttribute("class"),
+            !hasClassMutation || !usesGeneratedStyleAttribute("class"),
             attributeNames.isEmpty
                 || engine.sheet.attributeMutationCanRetainOtherMatches(attributeNames),
             inlineStyleTargets.isEmpty || !usesStyleAttribute("style")
