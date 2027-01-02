@@ -24,9 +24,19 @@ final class DocumentInbox<Message: Sendable>: Sendable {
         state.withLock { $0.wake = wake }
     }
 
-    func post(_ message: Message, at time: ContinuousClock.Instant) {
+    /// A newer sample may update the tail of the queue without moving its
+    /// deadline or overtaking an intervening event. The merger runs under the lock.
+    func post(
+        _ message: Message,
+        at time: ContinuousClock.Instant,
+        coalescingWithLast merge: (@Sendable (Message) -> Message?)? = nil
+    ) {
         let wake = state.withLock { state -> (@Sendable () -> Void)? in
             guard !Task.isCancelled else { return nil }
+            if let merge, let last = state.replies.last, let combined = merge(last.message) {
+                state.replies[state.replies.count - 1].message = combined
+                return nil
+            }
             state.replies.append((message, time))
             return state.wake
         }

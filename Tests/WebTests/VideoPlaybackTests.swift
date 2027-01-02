@@ -281,7 +281,7 @@ import Testing
     }
 
     @Test(arguments: [UInt64(0), 3])
-    func aNativeFrameDrivesQualityAndVideoFrameCallbacksWithoutAPaint(coalesced: UInt64) async throws {
+    func frameCallbacksReportTheLatestPresentationAndAccountForEveryPicture(coalesced: UInt64) async throws {
         let page = Page(
             html: """
                 <video muted autoplay src="clip.mp4" style="width: 32px"></video>
@@ -309,10 +309,19 @@ import Testing
         output.counts = VideoFrameCounts(dropped: 2, coalesced: coalesced)
         output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 16), hasAudio: false))
         while !output.playing { _ = try #require(try await page.runDueTask(session: session)) }
+        if coalesced > 0 {
+            // The compositor can present multiple pictures before the next script turn.
+            let video = try #require(page.document.descendants.first { $0.tag == "video" })
+            for time in [0.25, 0.5, 0.75] {
+                output.currentTime = time
+                #expect(bridge.video.frame(for: video) != nil)
+            }
+        }
         output.notify?(.playing)
         try await drain(page, session)
 
-        #expect(page.title == "0/1/\(3 + coalesced)/2")
+        let expected = coalesced == 0 ? "0/1/3/2" : "0.75/3/8/2"
+        #expect(page.title == expected)
         #expect(page.diagnostics.isEmpty)
     }
 

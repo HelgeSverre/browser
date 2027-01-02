@@ -97,6 +97,26 @@ import VideoToolbox
         #expect(frame != nil)
     }
 
+    @Test(arguments: [0, 6])
+    func appendingTheSameCodedFramesReplacesTheirBufferedIntervals(start: Int) throws {
+        let frames = try compressedVideoSamples()
+        let playback = SegmentPlayback { _ in }
+        defer { playback.stop() }
+        playback.playbackRate = 0
+        try playback.append([
+            retimed(frames[0], start: start, duration: 2),
+            retimed(frames[1], start: start + 2, duration: 2),
+        ])
+        try playback.append([
+            retimed(frames[0], start: start, duration: 2),
+            retimed(frames[1], start: start + 2, duration: 1),
+        ])
+        #expect(playback.buffered == [Double(start) / 60...Double(start + 3) / 60])
+        playback.seek(to: Double(start) / 60)
+        _ = playback.copyFrame()
+        #expect(playback.frameCountsSource()?.coalesced == 0)
+    }
+
     @Test func decodedPicturesOnlyMissFullPresentationIntervals() throws {
         var pixel: CVPixelBuffer?
         try #require(

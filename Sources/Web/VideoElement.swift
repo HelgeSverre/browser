@@ -56,8 +56,8 @@ final class VideoElement {
         node.mediaPlaybackState = state
     }
 
-    func recordPresentedFrame(counts: VideoFrameCounts? = nil) {
-        presentedVideoFrames &+= 1
+    func recordPresentedFrames(_ frames: UInt64, counts: VideoFrameCounts? = nil) {
+        presentedVideoFrames &+= frames
         droppedVideoFrames = max(droppedVideoFrames, counts?.dropped ?? 0)
         let (subtotal, overflow) = presentedVideoFrames.addingReportingOverflow(droppedVideoFrames)
         let (total, exceedsLimit) = subtotal.addingReportingOverflow(counts?.coalesced ?? 0)

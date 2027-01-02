@@ -18,6 +18,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         var samples: [CMSampleBuffer] = []
         var ranges: [ClosedRange<Double>] = []
         var next = 0
+        private var rangesNeedUpdate = false
 
         var firstPending: CMSampleBuffer? {
             samples.indices.contains(next) ? samples[next] : nil
@@ -26,7 +27,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         mutating func append(_ sample: CMSampleBuffer) {
             let stamp = decodeTime(of: sample)
             let insertion: Int
-            if let last = samples.last, decodeTime(of: last) <= stamp {
+            if let last = samples.last, decodeTime(of: last) < stamp {
                 insertion = samples.endIndex
                 samples.append(sample)
             } else {
@@ -40,18 +41,38 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
                         upper = middle
                     }
                 }
+                // A repeated media segment replaces the coded frames at those
+                // timestamps. Feeding both copies can break interframe decoding.
+                var index = lower
+                while index > 0, decodeTime(of: samples[index - 1]) == stamp {
+                    index -= 1
+                    let old = samples[index]
+                    if old.presentationTimeStamp == sample.presentationTimeStamp {
+                        samples[index] = sample
+                        if old.duration != sample.duration { rangesNeedUpdate = true }
+                        return
+                    }
+                }
                 insertion = lower
                 samples.insert(sample, at: insertion)
             }
             // A late historical append must remain available for a future
             // seek, but must not be fed into a renderer past that point.
             if insertion < next { next += 1 }
-            insertRange(for: sample)
+            if !rangesNeedUpdate { insertRange(for: sample) }
         }
 
-        private func decodeTime(of sample: CMSampleBuffer) -> Double {
+        // Recompute once per append if replacement changed the covered times.
+        mutating func updateRangesIfNeeded() {
+            guard rangesNeedUpdate else { return }
+            rangesNeedUpdate = false
+            ranges.removeAll(keepingCapacity: true)
+            for sample in samples { insertRange(for: sample) }
+        }
+
+        private func decodeTime(of sample: CMSampleBuffer) -> CMTime {
             let time = sample.decodeTimeStamp
-            return (time.isNumeric ? time : sample.presentationTimeStamp).seconds
+            return time.isNumeric ? time : sample.presentationTimeStamp
         }
 
         /// Insert in presentation order. B-frames can arrive out of order,
@@ -103,8 +124,8 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
                 $0.presentationTimeStamp.seconds < range.upperBound
                     && ($0.presentationTimeStamp + $0.duration).seconds > range.lowerBound
             }
-            ranges.removeAll(keepingCapacity: true)
-            for sample in samples { insertRange(for: sample) }
+            rangesNeedUpdate = true
+            updateRangesIfNeeded()
             seek(to: time, video: video)
         }
     }
@@ -335,6 +356,8 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
                 default: throw Failure.unsupportedFormat
                 }
             }
+            audio.updateRangesIfNeeded()
+            video.updateRangesIfNeeded()
             end = max(end ?? 0, lastSampleEnd)
             announceMetadata()
             service()

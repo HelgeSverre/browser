@@ -130,7 +130,7 @@ final class DocumentVideo {
         case select
         case dispatch(String)
         case output(VideoOutputEvent)
-        case presented(mediaTime: Double, counts: VideoFrameCounts?)
+        case presented(mediaTime: Double, counts: VideoFrameCounts?, frames: UInt64)
     }
 
     private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
@@ -472,7 +472,15 @@ final class DocumentVideo {
                 inbox.post((id, load, .output(event)), at: now())
             }
             let didPresent: @Sendable (Double, VideoFrameCounts?) -> Void = { [inbox] mediaTime, counts in
-                inbox.post((id, load, .presented(mediaTime: mediaTime, counts: counts)), at: now())
+                // The compositor keeps presenting while script is busy. Report the
+                // latest picture and count every presentation since the previous turn.
+                let frame = Task.presented(mediaTime: mediaTime, counts: counts, frames: 1)
+                inbox.post((id, load, frame), at: now()) { last in
+                    guard last.id == id, last.generation == load,
+                        case .presented(_, _, let frames) = last.task
+                    else { return nil }
+                    return (id, load, .presented(mediaTime: mediaTime, counts: counts, frames: frames &+ 1))
+                }
             }
             do {
                 let player: any VideoPlayback
@@ -546,9 +554,9 @@ final class DocumentVideo {
                 try track.element.node.dispatchEvent(DOMEvent(type: name))
             case .output(let event):
                 try handle(event, for: track, in: bridge, session: session)
-            case .presented(let mediaTime, let counts):
+            case .presented(let mediaTime, let counts, let frames):
                 guard track.element.readyState >= 2 else { return }
-                track.element.recordPresentedFrame(counts: counts)
+                track.element.recordPresentedFrames(frames, counts: counts)
                 bridge.needsPaint = true
                 bridge.videoFrames.notifyFrame(
                     for: track.element.node,
