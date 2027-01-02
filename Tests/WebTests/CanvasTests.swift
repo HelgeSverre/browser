@@ -373,6 +373,58 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func fullHeightCanvasFillsPreserveFractionalEdgesAndIndependentRows() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  function check(w,h) {
+                    function surface() {
+                      const c = document.createElement('canvas');
+                      c.width = w; c.height = h;
+                      return c.getContext('2d');
+                    }
+                    const a = surface(), b = surface(), copy = surface();
+                    const bytes = g => g.getImageData(0,0,w,h).data.join();
+                    const equal = () => bytes(a) === bytes(b);
+                    for (const g of [a,b]) {
+                      g.fillStyle = 'lime';
+                      g.fillRect(0,0,w,h);
+                      g.scale(2,2);
+                      g.clearRect(0,0,w/2,h/2);
+                      // The control paints the same rectangles under an explicit clip.
+                      if (g === b) {
+                        g.beginPath(); g.rect(0,0,w/2,h/2); g.clip();
+                      }
+                      g.globalAlpha = 0.75;
+                      g.fillStyle = 'red'; g.fillRect(.125,0,2.25,h/2);
+                      g.fillStyle = 'blue'; g.fillRect(1.5,-1,w/2,h);
+                    }
+                    if (!equal() || a.getImageData(1,h-1,1,1).data[3] !== 191) return false;
+                    const before = bytes(a);
+                    copy.drawImage(a.canvas,0,0);
+                    for (const g of [a,b]) {
+                      g.clearRect(0,0,w/2,h/2);
+                      g.fillRect(0,0,w/2,h/2);
+                      g.clearRect(0,.5,w/2,.5);
+                    }
+                    if (!equal() || bytes(copy) !== before || a.getImageData(1,1,1,1).data[3]) return false;
+                    for (const g of [a,b]) {
+                      g.clearRect(0,0,w/2,h/2);
+                      g.fillRect(.25,0,1,h/2);
+                      g.putImageData(copy.getImageData(0,0,2,1),0,h-1);
+                    }
+                    return equal();
+                  }
+                  document.title = [check(9,7),check(16,4)].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true")
+    }
+
     @Test func canvas2DDrawingStateTransformsPathsAndClipRenderAccurately() async throws {
         let page = Page(
             html: """
