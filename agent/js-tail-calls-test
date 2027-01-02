@@ -37,3 +37,16 @@ $store: 1204:	blr	x8
 1200:	bl	0x1000 <$read_element>
 1204:	blr	x8
 EOF_DISASM
+
+# The entry points for Swift handlers called through a C function pointer
+# can demangle with an @objc prefix even without an Objective-C method.
+entry='@objc runAdd(_:_:_:_:_:_:_:_:)'
+check 1 "$entry: 2000:	bl	0x1200 <$store>
+$store: 1200:	bl	0x2000 <$entry>
+2 functions, 2 calls that are no jumps" <<EOF_DISASM
+2000 <$entry>:
+2000:	bl	0x1200 <$store>
+2004:	br	x8
+1200 <$store>:
+1200:	bl	0x2000 <$entry>
+EOF_DISASM

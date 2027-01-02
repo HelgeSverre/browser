@@ -19,7 +19,7 @@ xcrun llvm-objdump -d --no-show-raw-insn "$binary" | xcrun swift-demangle --simp
         return line
     }
     # Match the entry point itself. A local helper can end in "in run...".
-    function instruction(name) { return name ~ /^(specialized )*run[A-Z][A-Za-z0-9]*\(_:_:_:_:_:_:_:_:\)$/ }
+    function instruction(name) { return name ~ /^(@objc )?(specialized )*run[A-Z][A-Za-z0-9]*\(_:_:_:_:_:_:_:_:\)$/ }
     /^[0-9a-f]+ <.*>:$/ {
         current = symbol($0)
         checked = instruction(current)
