@@ -390,7 +390,7 @@ final class ClientGeometry {
         previous: [Node]? = nil,
         reason: String = "dom",
         inlineStyleTarget target: Node? = nil,
-        classMutation: (target: Node, changedNames: Set<String>)? = nil
+        selectorMutation: ScriptBridge.SelectorMutation? = nil
     ) {
         if isFullyInvalidated, trace == nil, !hasResizeObservers {
             return
@@ -410,8 +410,8 @@ final class ClientGeometry {
             pendingTriggers.append(reason)
         }
         // The splice will resolve styles on new children from their final DOM state.
-        if reason == "style-attribute", parent == nil, target == nil || classMutation == nil,
-            let styled = target ?? classMutation?.target, recordChildStyleChange(on: styled)
+        if reason == "style-attribute", parent == nil, target == nil || selectorMutation == nil,
+            let styled = target ?? selectorMutation?.target, recordChildStyleChange(on: styled)
         {
             return
         }
@@ -436,7 +436,7 @@ final class ClientGeometry {
                 retainedHitNodes = currentHitNodes
             }
             measurement = nil
-            if classMutation != nil { beganWithInlineStyle = false }
+            if selectorMutation != nil { beganWithInlineStyle = false }
             if let target {
                 inlineStyleTargets?.insert(ObjectIdentifier(target))
             } else {
@@ -447,7 +447,7 @@ final class ClientGeometry {
                 styleMutation = ScriptBridge.RetainedStyleMutation(
                     after: styleMutation,
                     inline: target,
-                    classes: classMutation
+                    selectorMutation: selectorMutation
                 )
             }
             isFullyInvalidated = false

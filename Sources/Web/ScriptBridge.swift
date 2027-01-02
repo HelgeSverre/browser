@@ -31,6 +31,8 @@ final class ScriptBridgeRef {
 
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
+    typealias SelectorMutation = (target: Node, changedNames: Set<String>)
+
     struct RetainedStyleMutation: Sendable {
         let inlineStyleTarget: ObjectIdentifier?
         let classMutationTarget: ObjectIdentifier?
@@ -43,9 +45,9 @@ final class ScriptBridge {
         init?(
             after previous: Self?,
             inline: Node?,
-            classes: (target: Node, changedNames: Set<String>)?
+            selectorMutation: SelectorMutation?
         ) {
-            guard let node = inline ?? classes?.target else { return nil }
+            guard let node = inline ?? selectorMutation?.target else { return nil }
             let target = ObjectIdentifier(node)
             let first = previous?.inlineStyleTarget ?? previous?.classMutationTarget ?? target
             includesDescendants = previous?.includesDescendants == true || first != target
@@ -55,8 +57,11 @@ final class ScriptBridge {
                 else { return nil }
             }
             inlineStyleTarget = previous?.inlineStyleTarget ?? inline.map(ObjectIdentifier.init)
-            classMutationTarget = previous?.classMutationTarget ?? classes.map { ObjectIdentifier($0.target) }
-            classMutationNames = (previous?.classMutationNames ?? []).union(classes?.changedNames ?? [])
+            classMutationTarget =
+                previous?.classMutationTarget ?? selectorMutation.map { ObjectIdentifier($0.target) }
+            classMutationNames = (previous?.classMutationNames ?? []).union(
+                selectorMutation?.changedNames ?? []
+            )
             classMutationUsesQuirksMode =
                 previous?.classMutationUsesQuirksMode == true || node.nodeDocument?.quirksMode == true
         }
@@ -202,7 +207,7 @@ final class ScriptBridge {
         previous: [Node]? = nil,
         reason: String? = nil,
         inlineStyleTarget: Node? = nil,
-        classMutation: (target: Node, changedNames: Set<String>)? = nil
+        classMutation: SelectorMutation? = nil
     ) {
         let invalidationReason = reason ?? (parent != nil ? "child-list" : "dom")
         if invalidationReason == "style-attribute", parent == nil, previous == nil,
@@ -211,7 +216,7 @@ final class ScriptBridge {
             retainedStyleMutation = RetainedStyleMutation(
                 after: retainedStyleMutation,
                 inline: inlineStyleTarget,
-                classes: classMutation
+                selectorMutation: classMutation
             )
         } else {
             retainedStyleMutation = nil
@@ -222,7 +227,7 @@ final class ScriptBridge {
             previous: previous,
             reason: invalidationReason,
             inlineStyleTarget: inlineStyleTarget,
-            classMutation: classMutation
+            selectorMutation: classMutation
         )
     }
 
