@@ -76,15 +76,20 @@ final class ScriptMediaCaptureLease {
         (source as? CanvasCaptureSource)?.tracks.add(track)
     }
 
+    @discardableResult
+    func stopTracks() -> [ScriptMediaTrack] {
+        let live = tracks.allObjects.filter { !$0.ended }
+        for track in live { track.stop() }
+        return live
+    }
+
     func observeEnd(in bridge: ScriptBridge) {
         guard let source, cancelObservation == nil else { return }
         let requests = bridge.mediaEndRequests
         let now = bridge.timers.now
         let id = requests.register { [weak self, weak bridge] _ in
             guard let self, let bridge, !bridge.isClosed else { return }
-            let live = tracks.allObjects.filter { !$0.ended }
-            for track in live { track.stop() }
-            for track in live {
+            for track in stopTracks() {
                 if let wrapper = track.wrapperObject {
                     try? bridge.events.dispatch(DOMEvent(type: "ended"), on: wrapper)
                 }

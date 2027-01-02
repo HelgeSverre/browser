@@ -1426,6 +1426,8 @@ final class ScriptBridge {
         onHighlightsChange = nil
         fetches.cancelAll()
         rtcConnections.discard()
+        // Input tracks and their clones can outlive a peer connection or a detached document.
+        for lease in activeInputLeases.allObjects { lease.stopTracks() }
         for queue in mediaRequests { queue.cancelAll() }
         mediaPresentation.close()
         workers?.close()

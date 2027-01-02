@@ -314,6 +314,32 @@ struct MediaStreamTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test(arguments: ["audio", "video"], [false, true])
+    func discardingDocumentStopsCaptureWithLiveClones(kind: String, detach: Bool) async throws {
+        let provider = TestCaptureProvider(granted: true)
+        let page = Page(
+            html: """
+                <script>
+                navigator.mediaDevices.getUserMedia({ \(kind): true }).then(stream => {
+                  window.copy = stream.clone();
+                  stream.getTracks()[0].stop();
+                  location.hash = 'preview';
+                  document.title = copy.getTracks()[0].readyState;
+                });
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        try #require(page.title == "live")
+        #expect(!provider.source.stopped)
+
+        if detach { page.detach() } else { page.close() }
+        #expect(provider.source.stopped)
+    }
+
     @Test func userMediaSelectsARequestedInputAndReportsItsDeviceID() async throws {
         let provider = TestCaptureProvider()
         let page = Page(
