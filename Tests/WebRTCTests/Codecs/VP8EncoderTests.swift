@@ -5,6 +5,34 @@ import Testing
 @testable import WebRTC
 
 struct VP8EncoderTests {
+    @Test(arguments: [kCVPixelFormatType_422YpCbCr8, kCVPixelFormatType_422YpCbCr8_yuvs])
+    func convertsPacked422AndAveragesChromaAcrossRows(format: OSType) throws {
+        let buffer = try makePixelBuffer(width: 4, height: 3, format: format)
+        try withLockedBuffer(buffer) {
+            let pixels = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            for row in 0..<3 {
+                for pair in 0..<2 {
+                    let index = row * 2 + pair
+                    let y = UInt8(30 + index * 2)
+                    let cb = UInt8(70 + index * 3)
+                    let cr = UInt8(200 - index * 5)
+                    let bytes =
+                        format == kCVPixelFormatType_422YpCbCr8
+                        ? [cb, y, cr, y + 1] : [y, cb, y + 1, cr]
+                    for (offset, byte) in bytes.enumerated() {
+                        pixels[row * stride + pair * 4 + offset] = byte
+                    }
+                }
+            }
+        }
+
+        let planes = try VP8PixelBufferConverter.planes(from: buffer)
+        #expect(planes.y == Array(UInt8(30)...UInt8(41)))
+        #expect(planes.u == [73, 76, 82, 85])
+        #expect(planes.v == [195, 190, 180, 175])
+    }
+
     @Test func convertsVideoRangeNV12WithoutIncludingStridePadding() throws {
         let buffer = try makePixelBuffer(
             width: 3,

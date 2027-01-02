@@ -42,6 +42,41 @@ package struct VP8VideoPlanes: Equatable {
         return VP8VideoPlanes(width: width, height: height, y: y, u: u, v: v)
     }
 
+    /// Packed 4:2:2 has one chroma pair per two horizontal pixels. Average
+    /// vertically for 4:2:0, repeating the final row when the height is odd.
+    package static func packed422(
+        width: Int,
+        height: Int,
+        lumaFirst: Bool,
+        pixels: UnsafeBufferPointer<UInt8>,
+        stride: Int
+    ) -> Self {
+        let lumaOffset = lumaFirst ? 0 : 1
+        let chromaOffset = 1 - lumaOffset
+        let chromaWidth = (width + 1) / 2
+        var y = [UInt8]()
+        var u = [UInt8]()
+        var v = [UInt8]()
+        y.reserveCapacity(width * height)
+        u.reserveCapacity(chromaWidth * ((height + 1) / 2))
+        v.reserveCapacity(chromaWidth * ((height + 1) / 2))
+        for row in 0..<height {
+            let start = row * stride
+            for column in 0..<width {
+                y.append(pixels[start + column * 2 + lumaOffset])
+            }
+            guard row.isMultiple(of: 2) else { continue }
+            let next = row + 1 < height ? stride : 0
+            for pair in 0..<chromaWidth {
+                let cb = start + pair * 4 + chromaOffset
+                let cr = cb + 2
+                u.append(UInt8((Int(pixels[cb]) + Int(pixels[cb + next]) + 1) / 2))
+                v.append(UInt8((Int(pixels[cr]) + Int(pixels[cr + next]) + 1) / 2))
+            }
+        }
+        return VP8VideoPlanes(width: width, height: height, y: y, u: u, v: v)
+    }
+
     package static func bgra(
         width: Int,
         height: Int,
