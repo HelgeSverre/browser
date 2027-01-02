@@ -430,13 +430,13 @@ final class ClientGeometry {
         // A text update and independent inline styles can arrive in either order.
         // Keep the original tree through the batch, including provisional reads.
         if reason == "style-attribute", parent == nil, textChange != nil,
-            let target, selectorMutation == nil
-        {
-            styleMutation = ScriptBridge.RetainedStyleMutation(
+            let mutation = ScriptBridge.RetainedStyleMutation(
                 after: styleMutation,
                 inline: target,
-                selectorMutation: nil
+                selectorMutation: selectorMutation
             )
+        {
+            styleMutation = mutation
             return
         }
         // The splice will resolve styles on new children from their final DOM state.
@@ -953,8 +953,8 @@ final class ClientGeometry {
         return true
     }
 
-    /// Rebuild inline style targets and changed text together so wrapping,
-    /// intrinsic sizes, hit testing and following content share one reflow.
+    /// Rebuild inline style targets, selector edits and changed text together
+    /// so wrapping, intrinsic sizes, hit testing and following content share one reflow.
     private func reflowPendingText(in measurement: LayoutEngine, reader: String?) -> Bool {
         guard let change = textChange else { return true }
         defer {
@@ -974,15 +974,10 @@ final class ClientGeometry {
         {
             let start = trace.map { _ in ContinuousClock.now }
             if let mutation = styleMutation {
-                guard mutation.selectorMutations.isEmpty,
-                    case .reflow = measurement.reflowStyleSubtrees(
-                        inlineStyleTargets: mutation.inlineStyleTargets.union([
-                            ObjectIdentifier(change.parent)
-                        ]),
-                        selectorTargets: [],
-                        hasClassMutation: false,
-                        classNames: [],
-                        attributeNames: []
+                guard
+                    case .reflow = mutation.reflowStyleSubtrees(
+                        in: measurement,
+                        addingTextParent: ObjectIdentifier(change.parent)
                     )
                 else { return false }
             } else {

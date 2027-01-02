@@ -112,8 +112,15 @@ final class ScriptBridge {
                     classMutation: (mutation.target, mutation.names, mutation.usesQuirksMode)
                 )
             }
-            return layout.reflowStyleSubtrees(
-                inlineStyleTargets: inlineStyleTargets,
+            return reflowStyleSubtrees(in: layout)
+        }
+
+        func reflowStyleSubtrees(
+            in layout: LayoutEngine,
+            addingTextParent textParent: ObjectIdentifier? = nil
+        ) -> LayoutEngine.GeometryStyleUpdate {
+            layout.reflowStyleSubtrees(
+                inlineStyleTargets: textParent.map { inlineStyleTargets.union([$0]) } ?? inlineStyleTargets,
                 selectorTargets: Set(selectorMutations.keys),
                 hasClassMutation: selectorMutations.values.contains(where: \.hasClassMutation),
                 classNames: selectorMutations.values.reduce(into: Set<String>()) {
@@ -121,7 +128,8 @@ final class ScriptBridge {
                 },
                 attributeNames: selectorMutations.values.reduce(into: Set<String>()) {
                     $0.formUnion($1.attributeNames)
-                }
+                },
+                hasTextChange: textParent != nil
             )
         }
 
