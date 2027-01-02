@@ -29,7 +29,7 @@ const server = createServer(async (req,res)=>{
   console.log(key,data);
   if (key==='error') failure = Error(data);
   steps.set(key,{value:data && JSON.parse(data),res});
-  if (key!=='pending') res.end('ok');
+  if (key!=='pending' && key!=='revoked') res.end('ok');
 });
 async function until(predicate, description) {
   const end = Date.now()+15000;
@@ -66,6 +66,11 @@ async function stop(child) {
 }
 async function prompt(sysex) {
   // Keep serving the page while the child waits for the prompt.
+  await sleep(200);
+  const controls=steps.has('revoked') ? qa('tree') : '';
+  if(!controls.includes('#permission-prompt.allow') && controls.includes('#address-chip.0 label="MIDI')) {
+    qa('press','address-chip.0');
+  }
   await promisify(execFile)('agent/output/qa/shellqa',['wait','permission-prompt.allow','--seconds','10'],{
     env:{...process.env,QA_PID:String(browser.pid)},timeout:12000
   });
@@ -147,6 +152,7 @@ try {
   await reset('midi');
   assert.deepEqual(await step('revoked'),['prompt','prompt']);
   if(qa('tree').includes('#permission-prompt.done')) qa('press','permission-prompt.done');
+  steps.get('revoked').res.end('continue');
   await allow(false);
   await step('pending');
   await prompt(true);
