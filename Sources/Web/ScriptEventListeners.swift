@@ -42,6 +42,8 @@ final class ScriptEventListeners {
     // The scheduler checks for observation on each scroll. Index by event
     // type so that unrelated targets and event types do not require a scan.
     var didChange: (() -> Void)?
+    /// Some targets start their underlying device only on a new registration.
+    var didAdd: ((String) -> Void)?
     private var registrations: [String: [Key: Registration]] = [:] {
         didSet { didChange?() }
     }
@@ -164,6 +166,7 @@ final class ScriptEventListeners {
             registration.abort = abort
         }
         registrations[type, default: [:]][key] = registration
+        didAdd?(type)
     }
 
     func installHandler(_ type: String, on object: JSObject, target: DOMEventTarget) {
@@ -208,6 +211,7 @@ final class ScriptEventListeners {
             return
         }
         activate(type, on: target, value: value)
+        didAdd?(type)
     }
 
     func setContentHandler(_ type: String, on target: DOMEventTarget, compile: @escaping () -> JSValue?) {

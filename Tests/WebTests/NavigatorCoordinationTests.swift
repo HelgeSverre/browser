@@ -201,6 +201,11 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             const hasPermissions = "permissions" in navigator;
             const hasPermissionsIface = typeof Permissions === "function";
             const hasPermissionStatus = typeof PermissionStatus === "function";
+            assertEq(typeof Navigator.prototype.requestMIDIAccess, \(secure) ? "function" : "undefined", "request method");
+            for (const name of ["MIDIAccess", "MIDIInputMap", "MIDIOutputMap", "MIDIPort", "MIDIInput",
+                                "MIDIOutput", "MIDIConnectionEvent"]) {
+              assertEq(typeof window[name], \(secure) ? "function" : "undefined", name);
+            }
 
             assert(hasPermissions && hasPermissionsIface && hasPermissionStatus, "permissions always exposed");
             assert(navigator.permissions instanceof Permissions, "permissions instanceof");
@@ -234,6 +239,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
 
         let secure = DedicatedWorkerRuntime(isSecureContext: true)
         defer { secure.terminate() }
+        #expect(await secure.run("typeof navigator.requestMIDIAccess") == .value("undefined"))
         let secureCheck = await secure.run(
             """
             [
@@ -1002,7 +1008,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
     }
 
     /// Answers are exact. The gate under test supplies the permission hierarchy.
-    private final class ObservablePermissionProvider: ScriptPermissionProvider {
+    final class ObservablePermissionProvider: ScriptPermissionProvider {
         typealias Reply = @Sendable (ScriptPermissionState) -> Void
         private struct State {
             var answers: [ScriptPermissionKey: ScriptPermissionState] = [:]
@@ -1075,6 +1081,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         let top = uniqueOrigin()
         let child = (sameOrigin ? top : uniqueOrigin()).appendingPathComponent("frame")
         let host = ObservablePermissionProvider()
+        let devices = TestMIDIDevices([MIDIEndpoint(id: "a", direction: .input)])
         let key = ScriptPermissionKey(
             name: "midi",
             site: HTTPOrigin(top)!.serialized,
@@ -1089,7 +1096,10 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             headers: headers,
             body: """
                 <script>
-                  navigator.permissions.query({ name: "midi" }).then(s => parent.postMessage(s.state, "*"));
+                  navigator.permissions.query({ name: "midi" }).then(async s => {
+                    const outcome = await navigator.requestMIDIAccess().then(a => a.inputs.size, e => e.name);
+                    parent.postMessage(s.state + "/" + outcome, "*");
+                  });
                 </script>
                 """
         )
@@ -1105,10 +1115,53 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             """,
             url: top,
             session: CoordinationStubProtocol.makeSession(),
+            configure: {
+                $0.permissions = host
+                $0.midiDevices = devices
+            }
+        )
+        #expect(result == (allowed ? "granted/1" : "denied/NotAllowedError"))
+        #expect(devices.discoveries == (allowed ? 1 : 0))
+        #expect(allowed ? host.queries.contains(key) : host.queries.isEmpty)
+        #expect(host.prompts.isEmpty)
+    }
+
+    @Test func midiAccessRequestsReturnIndependentObjectsAndReadOptionsInDictionaryOrder() async throws {
+        let site = "https://page.test"
+        let host = ObservablePermissionProvider()
+        host.set(.granted, for: .init(name: "midi", site: site, origin: site, sysex: true))
+        let result = try await runPage(
+            """
+            const request = Navigator.prototype.requestMIDIAccess;
+            assertEq(request.length, 0, "optional options");
+            await assertRejects(request.call({}), "TypeError", "receiver");
+            await assertRejects(navigator.requestMIDIAccess(1), "TypeError", "dictionary");
+            const thrown = {};
+            try {
+              await navigator.requestMIDIAccess({get software() { throw thrown; }});
+              throw new Error("missing exception");
+            } catch (e) { assertEq(e, thrown, "getter exception"); }
+            const calls = [];
+            const first = navigator.requestMIDIAccess({
+              get sysex() { calls.push("sysex"); return 1; },
+              get software() { calls.push("software"); return false; }
+            });
+            const second = navigator.requestMIDIAccess(null);
+            first.then(() => calls.push("result"));
+            await Promise.resolve();
+            assertEq(calls.join(), "software,sysex", "discovery is a later task");
+            const [a, b] = await Promise.all([first, second]);
+            assert(a instanceof MIDIAccess && b instanceof EventTarget && a !== b, "fresh access");
+            assert(a.sysexEnabled && !b.sysexEnabled, "per request strength");
+            assert(a.inputs instanceof MIDIInputMap && a.outputs instanceof MIDIOutputMap, "typed maps");
+            assert(a.inputs !== b.inputs && a.inputs === a.inputs, "map identity");
+            assertEq(a.inputs.size + a.outputs.size, 0, "no endpoints");
+            await assertRejects(MIDIPort.prototype.open.call({}), "TypeError", "port receiver");
+            """,
+            url: URL(string: site)!,
             configure: { $0.permissions = host }
         )
-        #expect(result == (allowed ? "granted" : "denied"))
-        #expect(allowed ? host.queries.contains(key) : host.queries.isEmpty)
+        #expect(result == "ok", Comment(rawValue: result))
         #expect(host.prompts.isEmpty)
     }
 

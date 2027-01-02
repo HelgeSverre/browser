@@ -24,6 +24,7 @@ final class TestMIDIDevices: MIDIDeviceProvider {
         var now = ContinuousClock.now
         var busy: Set<String> = []
         var clients: [UUID: Client] = [:]
+        var discoveries = 0
         var pending = TaskQueue<Delivery>()
         var delivering = false
         var paused = false
@@ -56,6 +57,8 @@ final class TestMIDIDevices: MIDIDeviceProvider {
     }
 
     var output: [Transmission] { state.withLock { $0.output } }
+    var discoveries: Int { state.withLock { $0.discoveries } }
+    var activeSessions: Int { state.withLock { $0.clients.count } }
 
     var busy: Set<String> {
         get { state.withLock { $0.busy } }
@@ -127,6 +130,7 @@ final class TestMIDIDevices: MIDIDeviceProvider {
     func connect(_ receive: @escaping MIDIDeviceEvent.Receiver) -> any MIDIDeviceSession {
         let id = UUID()
         update { state in
+            state.discoveries += 1
             if let error = state.error {
                 state.pending.append((receive, .failed(error)))
             } else {

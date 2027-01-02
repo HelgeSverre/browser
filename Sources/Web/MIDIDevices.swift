@@ -80,6 +80,10 @@ final class MIDIDeviceClient {
 
     var nextDeadline: ContinuousClock.Instant? { events?.nextDeadline }
 
+    func observe(_ wake: @escaping @Sendable () -> Void) {
+        events?.observe(wake)
+    }
+
     func take(before deadline: ContinuousClock.Instant? = nil) -> MIDIDeviceEvent? {
         events?.take(before: deadline)?.message
     }

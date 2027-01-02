@@ -112,10 +112,11 @@ final class ScriptBridge {
     let audioOutputRequests = ScriptMediaRequests<Result<ScriptAudioOutputDevice, any Error>>()
     let webAudio = ScriptWebAudioTasks()
     let gamepads = ScriptGamepads()
+    let midi = ScriptMIDI()
     let mediaSession = ScriptMediaSession()
     lazy var mediaRequests: [any ScriptMediaRequestQueue] = [
         mediaCapturePermissions, displayCaptureRequests, audioOutputRequests, mediaEndRequests,
-        permissionGate, webAudio, gamepads, mediaSession,
+        permissionGate, midi, webAudio, gamepads, mediaSession,
     ]
     /// Set by the browser shell after it has recorded a per-origin media grant.
     /// It remains nil for every document until that explicit decision is made.
@@ -693,6 +694,7 @@ final class ScriptBridge {
             _ = self?.ensureMediaStreams()
         }
         if policy.isSecureContext {
+            midi.install(on: shared.navigator, in: self)
             context.defineLazyGlobals(schema: LazyWebAPIs.audioWorklet) { [weak self] _ in
                 self?.ensureWebAudio()
             }

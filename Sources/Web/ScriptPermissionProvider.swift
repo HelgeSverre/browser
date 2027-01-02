@@ -97,7 +97,7 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
             // A new host must not join a prompt still open on the previous one.
             waiting.removeAll()
             detachObserver()
-            guard changeHandler != nil else { return }
+            guard !handlers.isEmpty else { return }
             if let provider { attachObserver(to: provider) }
             // Skip initial setup, but refresh live statuses even when a host attaches after a gap.
             if hasQueriedState { changeInbox.post((), at: now()) }
@@ -106,8 +106,7 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
     private let replies = ScriptMediaRequests<ScriptPermissionState>()
     private let changeInbox = DocumentInbox<Void>()
     private var hasQueriedState = false
-    private var changeHandler: (() -> Void)?
-    private var closeHandler: (() -> Void)?
+    private var handlers: [(change: () -> Void, close: () -> Void)] = []
     private weak var observedProvider: (any ScriptPermissionProvider)?
     private var observerToken: UUID?
     /// The continuations that share one host request.
@@ -163,12 +162,11 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         while changeInbox.take(before: deadline) != nil {
             changed = true
         }
-        if changed { changeHandler?() }
+        if changed { for handler in handlers { handler.change() } }
     }
 
     func onStateChange(_ handler: @escaping () -> Void, onClose: @escaping () -> Void = {}) {
-        changeHandler = handler
-        closeHandler = onClose
+        handlers.append((handler, onClose))
         if let provider, observerToken == nil {
             attachObserver(to: provider)
         }
@@ -192,10 +190,8 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
 
     func cancelAll() {
         detachObserver()
-        changeHandler = nil
-        let close = closeHandler
-        closeHandler = nil
-        close?()
+        for handler in handlers { handler.close() }
+        handlers.removeAll()
         waiting.removeAll()
         replies.cancelAll()
         changeInbox.removeAll { _ in true }
@@ -230,6 +226,7 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         sysex: Bool = false,
         whenAsked decided: @escaping (ScriptPermissionState) -> Void
     ) -> ScriptPermissionState? {
+        hasQueriedState = true
         let key = key(for: name, sysex: sysex)
         guard let state = state(for: key) else { return nil }
         guard state == .prompt, let provider else { return state }
