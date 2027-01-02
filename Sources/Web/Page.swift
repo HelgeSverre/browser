@@ -2771,29 +2771,11 @@ public final class Page {
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
-            if needsLayout, !needsPaint, !animatedStylesChanged,
-                !styleAttributesChanged || presentedStyleLayout != nil,
+            if needsLayout, !animatedStylesChanged,
                 userActions.isEmpty, editedTextControls.isEmpty, refreshedLayout == nil, history == nil,
                 let current = layout,
                 retainedStyleMutation != nil || presentedStyleLayout?.id == ObjectIdentifier(current)
             {
-                if let mutation = retainedStyleMutation, !mutation.includesDescendants,
-                    mutation.inlineStyleTarget == nil,
-                    let target = mutation.classMutationTarget,
-                    let isolated = current.updateForIsolatedClassMutation(
-                        target: target,
-                        changedNames: mutation.classMutationNames,
-                        usesQuirksMode: mutation.classMutationUsesQuirksMode
-                    )
-                {
-                    switch isolated {
-                    case .unchanged, .paintOnly, .reflow: return true
-                    case .repositionedOutOfFlow: break
-                    case .rebuild:
-                        layout = nil
-                        return true
-                    }
-                }
                 switch retainedStyleMutation?.updateGeometry(in: current)
                     ?? current.updateForGeometry(inlineStyleTargets: presentedStyleLayout?.targets)
                 {
