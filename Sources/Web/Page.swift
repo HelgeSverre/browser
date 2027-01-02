@@ -2767,6 +2767,21 @@ public final class Page {
                 let current = layout,
                 retainedStyleMutation != nil || presentedStyleLayout?.id == ObjectIdentifier(current)
             {
+                if let mutation = retainedStyleMutation?.isolatedClassMutation,
+                    let isolated = current.updateForIsolatedClassMutation(
+                        target: mutation.target,
+                        changedNames: mutation.names,
+                        usesQuirksMode: mutation.usesQuirksMode
+                    )
+                {
+                    switch isolated {
+                    case .unchanged, .paintOnly, .reflow: return true
+                    case .repositionedOutOfFlow: break
+                    case .rebuild:
+                        layout = nil
+                        return true
+                    }
+                }
                 switch retainedStyleMutation?.updateGeometry(in: current)
                     ?? current.updateForGeometry(inlineStyleTargets: presentedStyleLayout?.targets)
                 {
