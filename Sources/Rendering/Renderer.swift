@@ -767,7 +767,7 @@ public struct WindowTarget: @unchecked Sendable {
 
     @MainActor public init(_ drawable: any CAMetalDrawable) {
         texture = drawable.texture
-        presentation = PresentationTrace(drawable: drawable)
+        presentation = PresentationTrace.enabled ? PresentationTrace(drawable: drawable) : nil
     }
 
     fileprivate func renderingStarted() {
@@ -788,22 +788,21 @@ private final class PresentationTrace: Sendable {
         var scheduled: CFTimeInterval?
     }
 
-    private static let enabled = ProcessInfo.processInfo.environment["BROWSER_PRESENTATION_TRACE"] == "1"
+    static let enabled = ProcessInfo.processInfo.environment["BROWSER_PRESENTATION_TRACE"] == "1"
     private static let writer = DispatchQueue(label: "browser.presentation-trace")
 
     private let drawableID: UInt64
     private let acquired: CFTimeInterval
     private let state = Mutex(State())
 
-    init?(drawable: any CAMetalDrawable) {
-        guard Self.enabled else { return nil }
+    init(drawable: any CAMetalDrawable) {
         drawableID = UInt64(drawable.drawableID)
         acquired = CACurrentMediaTime()
         drawable.addPresentedHandler { [self] drawable in
             let state = state.withLock { $0 }
             let row = String(
                 format:
-                    "presentation drawable=%llu acquired=%.6f render=%.6f scheduled=%.6f presented=%.6f\\n",
+                    "presentation drawable=%llu acquired=%.6f render=%.6f scheduled=%.6f presented=%.6f\n",
                 drawableID,
                 acquired,
                 state.renderingStarted ?? .nan,
