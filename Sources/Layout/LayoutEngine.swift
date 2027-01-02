@@ -840,13 +840,19 @@ public final class LayoutEngine {
         case .unchanged:
             return .unchanged
         case .reflow:
-            textIndex = nil
-            engine.layoutDocument(root)
-            hasUnpaintedStyleUpdates = true
+            reflowAfterStyleChange()
             return .reflow
         case .paintOnly, .repositionedOutOfFlow, .rebuild:
             return .rebuild
         }
+    }
+
+    /// Recompute geometry after updating boxes in place. Text and paint
+    /// still refer to the previous geometry until they are refreshed.
+    func reflowAfterStyleChange() {
+        textIndex = nil
+        engine.layoutDocument(root)
+        hasUnpaintedStyleUpdates = true
     }
 
     /// Classifies and applies isolated style/attribute updates for script
@@ -916,9 +922,7 @@ public final class LayoutEngine {
         case .reflow:
             if result.relayoutInPlace {
                 guard !needsRebuildForPaint else { return .rebuild }
-                textIndex = nil
-                engine.layoutDocument(root)
-                hasUnpaintedStyleUpdates = true
+                reflowAfterStyleChange()
                 if result.requiresPaintRebuild { needsRebuildForPaint = true }
                 return .reflow
             }

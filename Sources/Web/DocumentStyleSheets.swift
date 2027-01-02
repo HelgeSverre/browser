@@ -106,7 +106,7 @@ extension ScriptBridge {
         rendering node: Node,
         reason: String = "dom",
         inlineStyleTarget: Node? = nil,
-        classMutation: (target: Node, changedNames: Set<String>)? = nil
+        classMutation: SelectorMutation? = nil
     ) {
         guard isInRenderedDocument(node) else {
             if reason == "style-attribute" { clientGeometry?.recordChildStyleChange(on: node) }
@@ -125,7 +125,7 @@ extension ScriptBridge {
         for node: Node,
         reason: String = "dom",
         inlineStyleTarget: Node? = nil,
-        classMutation: (target: Node, changedNames: Set<String>)? = nil
+        classMutation: SelectorMutation? = nil
     ) {
         guard let page = framePage(rendering: node) else {
             invalidateLayout(
@@ -145,7 +145,7 @@ extension ScriptBridge {
             page.clientGeometry?.invalidate(
                 reason: reason,
                 inlineStyleTarget: inlineStyleTarget,
-                classMutation: classMutation
+                selectorMutation: classMutation
             )
         }
         frameContentChanged(page)
