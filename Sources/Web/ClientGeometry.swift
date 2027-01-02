@@ -427,39 +427,22 @@ final class ClientGeometry {
         if trace != nil, !pendingTriggers.contains(reason) {
             pendingTriggers.append(reason)
         }
-        // The splice will resolve styles on new children from their final DOM state.
-        if reason == "style-attribute", parent == nil, childListCandidate != nil,
-            let styled = target ?? selectorMutation?.target, recordChildStyleChange(on: styled)
-        {
-            return
-        }
-        // Text can be written before the independent marker and canvas styles.
-        // Keep those later writes with the retained presented tree; a style
-        // change without a target remains conservatively invalidated below.
+        // A text update and independent inline styles can arrive in either order.
+        // Keep the original tree through the batch, including provisional reads.
         if reason == "style-attribute", parent == nil, textChange != nil,
-            let candidate = textPresentedCandidate,
-            target != nil || selectorMutation != nil
+            let target, selectorMutation == nil
         {
-            clearChildListChanges()
-            if presentedCandidate == nil {
-                presentedCandidate = candidate
-                beganWithInlineStyle = target != nil
-                inlineStyleTargets = []
-                measurementCandidate = nil
-                retainedBoxes = currentBoxes
-                retainedHitRegions = currentHitRegions
-                retainedHitNodes = currentHitNodes
-            }
-            if selectorMutation != nil { beganWithInlineStyle = false }
-            if let target {
-                inlineStyleTargets?.insert(ObjectIdentifier(target))
-            }
             styleMutation = ScriptBridge.RetainedStyleMutation(
                 after: styleMutation,
                 inline: target,
-                selectorMutation: selectorMutation
+                selectorMutation: nil
             )
-            isFullyInvalidated = false
+            return
+        }
+        // The splice will resolve styles on new children from their final DOM state.
+        if reason == "style-attribute", parent == nil, target == nil || selectorMutation == nil,
+            let styled = target ?? selectorMutation?.target, recordChildStyleChange(on: styled)
+        {
             return
         }
         // Isolated style/attribute mutations can reuse the prior box tree when
@@ -500,14 +483,11 @@ final class ClientGeometry {
             isFullyInvalidated = false
             return
         }
-        // Keep a presented candidate through a text replacement. A script can
-        // update an independent marker and canvas before changing its label;
-        // the next geometry read must apply that batch before it reflows text.
+        // Only retain an earlier style batch when every write is accounted for.
         if let parent {
             if textChange?.parent === parent { return }
             let hasUntrackedPendingCandidate =
-                (presentedCandidate != nil || measurementCandidate != nil || textPresentedCandidate != nil)
-                && styleMutation == nil && inlineStyleTargets == nil
+                (presentedCandidate != nil || measurementCandidate != nil) && styleMutation == nil
             if textChange == nil, !hasUntrackedPendingCandidate, let previous, parent.isElement,
                 parent.root(composed: false).tag == "#document",
                 parent.elementAncestors.allSatisfy(Self.isOrdinaryContent),
@@ -516,13 +496,11 @@ final class ClientGeometry {
                         || (Self.isOrdinaryContent(child)
                             && child.children.allSatisfy { $0.tag == "#text" })
                 }),
-                let candidate = measurement ?? currentPresented ?? currentMeasurement
-                    ?? presentedCandidate ?? measurementCandidate ?? textPresentedCandidate
+                let candidate = currentPresented ?? currentMeasurement ?? presentedCandidate
+                    ?? measurementCandidate
             {
                 clearChildListChanges()
-                let wasPresented =
-                    currentPresented != nil || presentedCandidate != nil
-                    || textPresentedCandidate != nil
+                let wasPresented = currentPresented != nil || presentedCandidate != nil
                 presentedCandidate = nil
                 measurementCandidate = nil
                 retainedBoxes = nil
@@ -793,18 +771,8 @@ final class ClientGeometry {
 
     private func currentLayout(reader: String) -> LayoutEngine? {
         if let layout { return layout }
-        if let candidate = presentedTextCandidate {
-            textPresentedCandidate = nil
-            if reflowPendingText(in: candidate, reader: reader) {
-                presentedCandidate = nil
-                layout = candidate
-                return candidate
-            }
-            presentedCandidate = nil
-            measurementCandidate = nil
-            inlineStyleTargets = nil
-            styleMutation = nil
-            textChange = nil
+        if let candidate = presentedTextCandidate, applyPresentedTextCandidate(reader: reader) {
+            return candidate
         }
         if let measurement {
             guard textChange != nil else { return measurement }
@@ -975,28 +943,22 @@ final class ClientGeometry {
 
     /// Apply the pending text replacement to a tree which Page has verified
     /// is still the latest presentation for its viewport and resources.
-    func applyPresentedTextCandidate() -> Bool {
+    func applyPresentedTextCandidate(reader: String? = nil) -> Bool {
         guard let candidate = presentedTextCandidate else { return false }
         textPresentedCandidate = nil
-        guard reflowPendingText(in: candidate, reader: nil) else {
-            presentedCandidate = nil
-            measurementCandidate = nil
-            inlineStyleTargets = nil
-            styleMutation = nil
-            textChange = nil
-            return false
-        }
-        presentedCandidate = nil
+        guard reflowPendingText(in: candidate, reader: reader) else { return false }
         layout = candidate
         return true
     }
 
-    /// Apply a same-parent text replacement to a retained layout. Pending
-    /// independent style writes are resolved first so a script can update a
-    /// marker, drawing surface and text label in one turn without discarding
-    /// the previously presented tree.
+    /// Rebuild inline style targets and changed text together so wrapping,
+    /// intrinsic sizes, hit testing and following content share one reflow.
     private func reflowPendingText(in measurement: LayoutEngine, reader: String?) -> Bool {
         guard let change = textChange else { return true }
+        defer {
+            styleMutation = nil
+            inlineStyleTargets = nil
+        }
         textChange = nil
         let styled = connectedStyleTargets
         styledChildren.removeAll(keepingCapacity: true)
@@ -1009,31 +971,19 @@ final class ClientGeometry {
             })
         {
             let start = trace.map { _ in ContinuousClock.now }
-            let mutation = styleMutation
-            styleMutation = nil
-            let targets = inlineStyleTargets
-            inlineStyleTargets = nil
-            var reflowedStyles = false
-            if mutation != nil || targets != nil {
-                // Apply independent inline writes and the changed text parent
-                // in one retained reflow. GeometryDamage rejects a replaced
-                // canvas or grid item in its narrower in-place paths, but a
-                // rebuilt subtree followed by ordinary flow is still safe.
-                guard mutation?.selectorMutations.isEmpty != false else { return false }
-                let styleTargets = mutation?.inlineStyleTargets ?? targets ?? []
-                guard !styleTargets.isEmpty,
+            if let mutation = styleMutation {
+                guard mutation.selectorMutations.isEmpty,
                     case .reflow = measurement.reflowStyleSubtrees(
-                        inlineStyleTargets: styleTargets.union([ObjectIdentifier(change.parent)]),
+                        inlineStyleTargets: mutation.inlineStyleTargets.union([
+                            ObjectIdentifier(change.parent)
+                        ]),
                         selectorTargets: [],
                         hasClassMutation: false,
                         classNames: [],
-                        attributeNames: [],
-                        usesQuirksMode: mutation?.usesQuirksMode == true
+                        attributeNames: []
                     )
                 else { return false }
-                reflowedStyles = true
-            }
-            if !reflowedStyles, !measurement.reflowTextSubtree(in: change.parent) {
+            } else {
                 measurement.reflowText(in: change.parent)
             }
             if let trace, let reader, let start {

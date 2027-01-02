@@ -24,7 +24,7 @@ extension ScriptBridge {
 
     func canRetainCharacterDataChange(on node: Node, replacingWith text: DOMString) -> Bool {
         // :empty changes only when a text node crosses the empty boundary.
-        // :dir(auto) can observe its first strong character, so preserve the
+        // An element with dir=auto can observe its first strong character, so preserve the
         // ordinary rebuild when an ancestor computes its direction from text.
         guard node.isText, node.domData.text.isEmpty == text.text.isEmpty,
             let parent = node.parent,
